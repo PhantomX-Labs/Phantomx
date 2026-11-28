@@ -197,6 +197,37 @@ QVariantList WalletBridge::poiStatusRows() const {
   add(QStringLiteral("Connection"), QStringLiteral("Connected Peers"), on ? QString::number(service_->connectionCount()) : QStringLiteral("—"));
   add(QStringLiteral("Connection"), QStringLiteral("PoI RPC"), na(s.value("poi_status").toString()), s.value("poi_available").toBool() ? QStringLiteral("Available") : QStringLiteral("Not Available"), s.value("poi_available").toBool() ? QStringLiteral("success") : QStringLiteral("muted"));
 
+  // Pool section shown by PoiPage.qml. Every value is derived from observed
+  // pool responses or this wallet's own accounting; nothing is inferred from
+  // declared bandwidth and no unavailable value is presented as live PoI.
+  const QString poolApi = s.value(QStringLiteral("pool_api_url")).toString().trimmed();
+  const QString workerId = s.value(QStringLiteral("pool_worker_id")).toString().trimmed();
+  const QString registration = s.value(QStringLiteral("pool_status")).toString().trimmed();
+  const QString session = s.value(QStringLiteral("pool_session_status")).toString().trimmed();
+  const qint64 lastSeen = s.value(QStringLiteral("pool_last_seen_ms")).toLongLong();
+  const qint64 poolAgeSeconds = lastSeen > 0 ? std::max<qint64>(0, (QDateTime::currentMSecsSinceEpoch() - lastSeen) / 1000) : -1;
+  const bool registered = registration == QStringLiteral("Registered") || registration == QStringLiteral("Session authorized");
+  const bool authorized = session == QStringLiteral("Authorized");
+  const bool connected = running && enabled && !workerId.isEmpty() && registered && poolAgeSeconds >= 0 && poolAgeSeconds <= 120;
+  add(QStringLiteral("Pool"), QStringLiteral("Connection"), connected ? QStringLiteral("Connected") : QStringLiteral("Not connected"),
+      connected ? QStringLiteral("Connected") : QStringLiteral("Not connected"), connected ? QStringLiteral("success") : QStringLiteral("warning"));
+  add(QStringLiteral("Pool"), QStringLiteral("Pool API"), poolApi.isEmpty() ? unavailable : poolApi, QStringLiteral("HTTP"), QStringLiteral("info"));
+  add(QStringLiteral("Pool"), QStringLiteral("Worker ID"), workerId.isEmpty() ? unavailable : workerId);
+  add(QStringLiteral("Pool"), QStringLiteral("Registration"), na(registration), registered ? QStringLiteral("Registered") : QStringLiteral("Not registered"), registered ? QStringLiteral("success") : QStringLiteral("warning"));
+  add(QStringLiteral("Pool"), QStringLiteral("Session"), na(session), authorized ? QStringLiteral("Authorized") : QStringLiteral("Not authorized"), authorized ? QStringLiteral("success") : QStringLiteral("muted"));
+  add(QStringLiteral("Pool"), QStringLiteral("Accepted Shares"), running && enabled ? QString::number(s.value(QStringLiteral("pool_shares")).toLongLong()) : unavailable);
+  add(QStringLiteral("Pool"), QStringLiteral("Last Accepted Share"), poolAgeSeconds >= 0 ? QString::number(poolAgeSeconds) + QStringLiteral(" s ago") : unavailable,
+      poolAgeSeconds >= 0 && poolAgeSeconds <= 120 ? QStringLiteral("Recent") : QStringLiteral("No recent share"), poolAgeSeconds >= 0 && poolAgeSeconds <= 120 ? QStringLiteral("success") : QStringLiteral("muted"));
+  const QString localProbe = s.value(QStringLiteral("local_probe_status")).toString();
+  add(QStringLiteral("Pool"), QStringLiteral("Measurement"), na(localProbe), localProbe == QStringLiteral("measured") ? QStringLiteral("Pool observed") : QStringLiteral("Not available"),
+      localProbe == QStringLiteral("measured") ? QStringLiteral("success") : QStringLiteral("muted"));
+  const QString poolError = !s.value(QStringLiteral("pool_error")).toString().trimmed().isEmpty()
+      ? s.value(QStringLiteral("pool_error")).toString().trimmed()
+      : s.value(QStringLiteral("pool_session_error")).toString().trimmed();
+  if (!poolError.isEmpty()) {
+    add(QStringLiteral("Pool"), QStringLiteral("Pool Error"), poolError, QStringLiteral("Error"), QStringLiteral("error"));
+  }
+
   // Authoritative values from Core getpoiinfo. Declared bandwidth is never
   // used here: it is configuration, not measured PoI Power.
   const QString age = verifiedValue("measurement_age_seconds");
@@ -362,14 +393,40 @@ QVariantList WalletBridge::transactions() const {
   for (const auto& v : rows) {
     const auto m = v.toMap();
     QVariantMap r;
+    const bool sent = m.value("spent").toBool();
+    const bool pending = m.value("in_mempool").toBool();
     r["txid"] = m.value("txid").toString();
     r["vout"] = m.value("vout").toString();
     r["amount"] = atomsToPhx(m.value("amount_atoms").toULongLong());
+    r["fee"] = m.value("fee_atoms").toULongLong() > 0 ? atomsToPhx(m.value("fee_atoms").toULongLong()) : QStringLiteral("—");
     r["height"] = m.value("height").toString();
-    r["spent"] = m.value("spent").toBool() ? QStringLiteral("yes") : QStringLiteral("no");
+    r["spent"] = sent ? QStringLiteral("yes") : QStringLiteral("no");
+    r["direction"] = sent ? QStringLiteral("sent") : QStringLiteral("received");
+    r["in_mempool"] = pending;
     r["account"] = m.value("account").toString();
     out.push_back(r);
   }
+  // Pending transactions are newest; confirmed transactions follow by block
+  // height descending. vout is only a stable tie-breaker for the same block.
+  std::stable_sort(out.begin(), out.end(), [](const QVariant& lhs, const QVariant& rhs) {
+    const auto a = lhs.toMap();
+    const auto b = rhs.toMap();
+    const bool a_pending = a.value("in_mempool").toBool();
+    const bool b_pending = b.value("in_mempool").toBool();
+    if (a_pending != b_pending) return a_pending;
+    bool a_ok = false;
+    bool b_ok = false;
+    const int a_height = a.value("height").toString().toInt(&a_ok);
+    const int b_height = b.value("height").toString().toInt(&b_ok);
+    const int ha = a_ok ? a_height : -1;
+    const int hb = b_ok ? b_height : -1;
+    if (ha != hb) return ha > hb;
+    bool a_vout_ok = false;
+    bool b_vout_ok = false;
+    const int a_vout = a.value("vout").toString().toInt(&a_vout_ok);
+    const int b_vout = b.value("vout").toString().toInt(&b_vout_ok);
+    return (a_vout_ok ? a_vout : -1) > (b_vout_ok ? b_vout : -1);
+  });
   return out;
 }
 

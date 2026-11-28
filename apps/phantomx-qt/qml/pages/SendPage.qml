@@ -8,6 +8,7 @@ Item {
     id: page
     property string resultText: qsTr("No transaction sent yet.")
     property bool resultError: false
+    property string txid: ""
 
     Flickable {
         id: flick
@@ -81,6 +82,46 @@ Item {
                 wrapMode: Text.WordWrap
             }
 
+            Rectangle {
+                Layout.fillWidth: true
+                visible: page.txid.length > 0 && !page.resultError
+                implicitHeight: txidRow.implicitHeight + Theme.cardPaddingCompact * 2
+                radius: Theme.cardRadius
+                color: Theme.surface
+                border.width: Theme.borderWidth
+                border.color: Theme.border
+
+                RowLayout {
+                    id: txidRow
+                    anchors.fill: parent
+                    anchors.margins: Theme.cardPaddingCompact
+                    spacing: Theme.spacing12
+
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: qsTr("Transaction ID: %1").arg(page.txid)
+                        color: Theme.text
+                        font.pixelSize: Theme.fontCaption
+                        font.family: Theme.fontMono
+                        wrapMode: Text.WrapAnywhere
+                        verticalAlignment: Text.AlignVCenter
+                    }
+
+                    AppButton {
+                        Layout.alignment: Qt.AlignVCenter
+                        text: qsTr("Copy TXID")
+                        variant: "secondary"
+                        size: "S"
+                        onClicked: {
+                            if (!walletBridge || page.txid.length === 0) return
+                            walletBridge.copyText(page.txid)
+                            toast.show(qsTr("Transaction ID copied"), "success")
+                        }
+                    }
+                }
+            }
+
             Item { Layout.preferredHeight: Theme.spacing16 }
         }
     }
@@ -94,8 +135,23 @@ Item {
         onConfirmed: {
             if (!walletBridge) return
             var res = walletBridge.sendToAddress(toInput.text, amountInput.text, feeCombo.currentIndex)
-            if (res.indexOf("OK:") === 0) { page.resultError = false; page.resultText = qsTr("TXID: %1").arg(res.substring(3)) }
-            else { page.resultError = true; page.resultText = res.indexOf("ERR:") === 0 ? res.substring(4) : res }
+            if (res.indexOf("OK:") === 0) {
+                page.txid = res.substring(3)
+                page.resultError = false
+                page.resultText = qsTr("Transaction sent. Transaction ID: %1").arg(page.txid)
+            } else {
+                page.txid = ""
+                page.resultError = true
+                page.resultText = res.indexOf("ERR:") === 0 ? res.substring(4) : res
+            }
         }
+    }
+
+    Toast {
+        id: toast
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: Theme.spacing24
+        z: 100
     }
 }

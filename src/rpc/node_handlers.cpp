@@ -859,6 +859,140 @@ std::string dump_utxos_json(const blockchain::ChainDatabase& chain, const crypto
   return out;
 }
 
+struct WalletHistoryTx {
+  Transaction tx;
+  Hash256Bytes id{};
+  std::uint32_t height = 0;
+  bool in_mempool = false;
+};
+
+// Build wallet history from observed chain and mempool transactions. Unlike
+// the UTXO list, this keeps spent outputs visible so sent transactions remain
+// in the wallet after their inputs are consumed. All requested keys are
+// scanned in one pass; `account_index` maps back to the caller's key list.
+std::string dump_wallet_history_json(const blockchain::ChainDatabase& chain, const Mempool& mempool,
+                                     const std::vector<crypto::PublicKey>& pubkeys) {
+  std::vector<std::vector<std::uint8_t>> scripts;
+  scripts.reserve(pubkeys.size());
+  for (const auto& pub : pubkeys) scripts.push_back(script_pubkey_for_pubkey(pub32(pub)));
+  auto tip = chain.tip();
+  const std::uint32_t tip_h = (tip.ok() && tip.value().has_value()) ? tip.value()->height : 0u;
+
+  std::vector<WalletHistoryTx> sources;
+  for (std::uint32_t h = 0; h <= tip_h; ++h) {
+    auto hash = chain.get_hash_by_height(h);
+    if (!hash.ok() || !hash.value().has_value()) continue;
+    auto block = chain.read_block(hash.value().value());
+    if (!block.ok()) continue;
+    for (const auto& tx : block.value().transactions) {
+      sources.push_back(WalletHistoryTx{tx, phantomx::txid(tx), h, false});
+    }
+  }
+  std::unordered_map<std::string, std::uint32_t> confirmed_heights;
+  for (const auto& src : sources) {
+    if (!src.in_mempool) confirmed_heights[to_hex_local(src.id)] = src.height;
+  }
+  for (const auto& [_, e] : mempool.entries()) {
+    const std::string id = to_hex_local(e.id);
+    if (confirmed_heights.find(id) != confirmed_heights.end()) continue;
+    sources.push_back(WalletHistoryTx{e.tx, e.id, 0, true});
+  }
+
+  std::unordered_map<std::string, std::vector<TxOut>> outputs_by_txid;
+  for (const auto& src : sources) {
+    outputs_by_txid[to_hex_local(src.id)] = src.tx.outputs;
+  }
+
+  json_t* arr = json_array();
+  for (const auto& src : sources) {
+    const std::string txid_hex = to_hex_local(src.id);
+    std::uint64_t total_in = 0;
+    std::uint64_t total_out = 0;
+    std::vector<const TxOut*> prevouts(src.tx.inputs.size(), nullptr);
+    for (std::size_t i = 0; i < src.tx.inputs.size(); ++i) {
+      const auto& in = src.tx.inputs[i];
+      auto it = outputs_by_txid.find(to_hex_local(in.prevout.txid));
+      if (it == outputs_by_txid.end() || in.prevout.vout >= it->second.size()) continue;
+      prevouts[i] = &it->second[in.prevout.vout];
+      total_in += prevouts[i]->amount_atoms;
+    }
+    for (const auto& out : src.tx.outputs) total_out += out.amount_atoms;
+    const std::uint64_t fee = total_in > total_out ? total_in - total_out : 0;
+    const std::uint32_t height = src.in_mempool ? 0 : src.height;
+    const std::uint32_t confirmations = src.in_mempool || tip_h < src.height ? 0 : (tip_h - src.height + 1);
+
+    for (std::size_t key_index = 0; key_index < scripts.size(); ++key_index) {
+      const auto& spk = scripts[key_index];
+      bool owns_input = false;
+      bool owns_output = false;
+      std::uint64_t owned_in = 0;
+      std::uint64_t owned_out = 0;
+      std::uint32_t first_vout = 0;
+      bool have_vout = false;
+      for (std::size_t i = 0; i < src.tx.inputs.size(); ++i) {
+        const auto* prev = prevouts[i];
+        if (prev == nullptr || prev->script_pubkey != spk) continue;
+        const auto& in = src.tx.inputs[i];
+        owns_input = true;
+        owned_in += prev->amount_atoms;
+        if (!have_vout) { first_vout = in.prevout.vout; have_vout = true; }
+      }
+      for (std::uint32_t i = 0; i < src.tx.outputs.size(); ++i) {
+        const auto& out = src.tx.outputs[i];
+        if (out.script_pubkey != spk) continue;
+        owns_output = true;
+        owned_out += out.amount_atoms;
+        if (!have_vout) { first_vout = i; have_vout = true; }
+      }
+      if (!owns_input && !owns_output) continue;
+
+      const bool sent = owned_in >= owned_out;
+      const std::uint64_t amount = sent ? owned_in - owned_out : owned_out - owned_in;
+      json_t* item = json_object();
+      json_object_set_new(item, "txid", json_string(txid_hex.c_str()));
+      json_object_set_new(item, "vout", json_integer(first_vout));
+      json_object_set_new(item, "amount", json_string(std::to_string(amount).c_str()));
+      json_object_set_new(item, "fee", json_string(std::to_string(fee).c_str()));
+      json_object_set_new(item, "height", json_integer(height));
+      json_object_set_new(item, "confirmations", json_integer(confirmations));
+      json_object_set_new(item, "spent", json_boolean(sent));
+      json_object_set_new(item, "in_mempool", json_boolean(src.in_mempool));
+      json_object_set_new(item, "account_index", json_integer(static_cast<json_int_t>(key_index)));
+      json_array_append_new(arr, item);
+    }
+  }
+  char* text = json_dumps(arr, JSON_COMPACT);
+  std::string out = text != nullptr ? text : "[]";
+  if (text != nullptr) free((void*)text);
+  json_decref(arr);
+  return out;
+}
+
+Result<std::vector<crypto::PublicKey>> parse_public_keys_json(const std::string& text) {
+  json_error_t jerr{};
+  json_t* arr = json_loads(text.c_str(), 0, &jerr);
+  if (arr == nullptr || !json_is_array(arr)) {
+    json_decref(arr);
+    return MakeError(ErrorCode::kInvalidArgument, "invalid public_keys_json at line " + std::to_string(jerr.line));
+  }
+  std::vector<crypto::PublicKey> out;
+  for (std::size_t i = 0; i < json_array_size(arr); ++i) {
+    const json_t* value = json_array_get(arr, i);
+    if (value == nullptr || !json_is_string(value)) {
+      json_decref(arr);
+      return MakeError(ErrorCode::kInvalidArgument, "public_keys_json must contain hex strings");
+    }
+    auto parsed = crypto::parse_public_key_hex(json_string_value(value));
+    if (!parsed.ok()) {
+      json_decref(arr);
+      return parsed.error();
+    }
+    out.push_back(parsed.value());
+  }
+  json_decref(arr);
+  return out;
+}
+
 // Wallet RPCs run on the same single-threaded HTTP server as the chain state.
 // Supplying these local callbacks to Wallet::send_many_local avoids RPC loops
 // that would wait for the very handler that is currently executing.
@@ -1235,34 +1369,46 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"utxos_json", dump_utxos_json(chain, pub.value())}});
   });
   server.register_method("listtransactions", [&chain, &mempool](const RpcRequest& req) {
-    auto pub = parse_pub(req);
-    if (!pub.ok()) return err(req.id, RpcErrorCode::kInvalidParams, pub.error().to_string());
-    const auto spk = script_pubkey_for_pubkey(pub32(pub.value()));
-    // Mempool txs touching this key
-    json_t* marr = json_array();
-    auto utxos_r = chain.load_utxo_set();
-    for (const auto& [_, e] : mempool.entries()) {
-      bool touch = false;
-      for (const auto& o : e.tx.outputs) if (o.script_pubkey == spk) { touch = true; break; }
-      if (!touch && utxos_r.ok()) {
-        for (const auto& in : e.tx.inputs) {
-          auto u = utxos_r.value().get(in.prevout);
-          if (u.has_value() && u->script_pubkey == spk) { touch = true; break; }
+    std::vector<crypto::PublicKey> pubkeys;
+    std::string utxos_json = "[]";
+    std::string mempool_json = "[]";
+    const auto multi = req.params.find("public_keys_json");
+    if (multi != req.params.end()) {
+      auto parsed = parse_public_keys_json(multi->second);
+      if (!parsed.ok()) return err(req.id, RpcErrorCode::kInvalidParams, parsed.error().to_string());
+      pubkeys = std::move(parsed.value());
+    } else {
+      auto pub = parse_pub(req);
+      if (!pub.ok()) return err(req.id, RpcErrorCode::kInvalidParams, pub.error().to_string());
+      pubkeys.push_back(pub.value());
+      utxos_json = dump_utxos_json(chain, pub.value());
+      const auto spk = script_pubkey_for_pubkey(pub32(pub.value()));
+      json_t* marr = json_array();
+      auto utxos_r = chain.load_utxo_set();
+      for (const auto& [_, e] : mempool.entries()) {
+        bool touch = false;
+        for (const auto& o : e.tx.outputs) if (o.script_pubkey == spk) { touch = true; break; }
+        if (!touch && utxos_r.ok()) {
+          for (const auto& in : e.tx.inputs) {
+            auto u = utxos_r.value().get(in.prevout);
+            if (u.has_value() && u->script_pubkey == spk) { touch = true; break; }
+          }
         }
+        if (!touch) continue;
+        json_t* item = json_object();
+        json_object_set_new(item, "txid", json_string(to_hex_local(e.id).c_str()));
+        json_object_set_new(item, "in_mempool", json_true());
+        json_object_set_new(item, "confirmations", json_integer(0));
+        json_array_append_new(marr, item);
       }
-      if (!touch) continue;
-      json_t* item = json_object();
-      json_object_set_new(item, "txid", json_string(to_hex_local(e.id).c_str()));
-      json_object_set_new(item, "in_mempool", json_true());
-      json_object_set_new(item, "confirmations", json_integer(0));
-      json_array_append_new(marr, item);
+      char* mtext = json_dumps(marr, JSON_COMPACT);
+      mempool_json = mtext != nullptr ? mtext : "[]";
+      if (mtext != nullptr) free(mtext);
+      json_decref(marr);
     }
-    char* mtext = json_dumps(marr, JSON_COMPACT);
-    std::string mempool_json = mtext != nullptr ? mtext : "[]";
-    if (mtext != nullptr) free(mtext);
-    json_decref(marr);
-    return ok(req.id, {{"utxos_json", dump_utxos_json(chain, pub.value())},
-                       {"mempool_txs_json", mempool_json}});
+    return ok(req.id, {{"utxos_json", std::move(utxos_json)},
+                       {"mempool_txs_json", std::move(mempool_json)},
+                       {"history_json", dump_wallet_history_json(chain, mempool, pubkeys)}});
   });
   server.register_method("sendrawtransaction", [&chain, &mempool](const RpcRequest& req) {
     const auto it = req.params.find("hex");

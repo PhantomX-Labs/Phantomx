@@ -89,6 +89,52 @@ Result<std::vector<TransactionInfo>> parse_utxos_json(const std::string& text,
   return out;
 }
 
+Result<std::vector<TransactionInfo>> parse_history_json(const std::string& text,
+                                                        const std::vector<std::string>& account_labels) {
+  json_error_t jerr{};
+  json_t* arr = json_loads(text.c_str(), 0, &jerr);
+  if (arr == nullptr || !json_is_array(arr)) {
+    json_decref(arr);
+    return MakeError(ErrorCode::kParseError,
+                     "invalid wallet history json at line " + std::to_string(jerr.line));
+  }
+  auto u64_value = [](const json_t* value) -> std::uint64_t {
+    if (value == nullptr) return 0;
+    if (json_is_number(value)) return static_cast<std::uint64_t>(json_number_value(value));
+    if (json_is_string(value)) {
+      try { return std::stoull(json_string_value(value)); } catch (...) { return 0; }
+    }
+    return 0;
+  };
+  std::vector<TransactionInfo> out;
+  for (std::size_t i = 0; i < json_array_size(arr); ++i) {
+    const json_t* obj = json_array_get(arr, i);
+    const json_t* txid = json_object_get(obj, "txid");
+    if (txid == nullptr || !json_is_string(txid)) continue;
+    std::vector<std::uint8_t> txid_bytes;
+    if (!from_hex(json_string_value(txid), txid_bytes) || txid_bytes.size() != 32) continue;
+    TransactionInfo info;
+    info.txid = json_string_value(txid);
+    const std::uint64_t raw_index = u64_value(json_object_get(obj, "account_index"));
+    const std::size_t account_index = static_cast<std::size_t>(raw_index);
+    info.account = account_index < account_labels.size() ? account_labels[account_index]
+                                                        : (account_labels.empty() ? std::string{} : account_labels.front());
+    info.vout = static_cast<std::uint32_t>(u64_value(json_object_get(obj, "vout")));
+    info.amount_atoms = u64_value(json_object_get(obj, "amount"));
+    info.fee_atoms = u64_value(json_object_get(obj, "fee"));
+    info.height = static_cast<std::uint32_t>(u64_value(json_object_get(obj, "height")));
+    info.spent = json_is_true(json_object_get(obj, "spent"));
+    info.in_mempool = json_is_true(json_object_get(obj, "in_mempool"));
+    if (const json_t* script = json_object_get(obj, "script_pubkey_hex");
+        script != nullptr && json_is_string(script)) {
+      info.script_pubkey_hex = json_string_value(script);
+    }
+    out.push_back(std::move(info));
+  }
+  json_decref(arr);
+  return out;
+}
+
 }  // namespace
 
 Wallet::Wallet(std::filesystem::path keystore_path, std::string node_rpc)
@@ -254,6 +300,48 @@ Result<std::vector<TransactionInfo>> Wallet::fetch_utxos_all(const std::string& 
   return all;
 }
 
+Result<std::vector<TransactionInfo>> Wallet::fetch_history_for_pubkey(
+    const std::string& pubkey_hex, const std::string& account_label) const {
+  auto resp = call_rpc("listtransactions", {{"public_key_hex", pubkey_hex}});
+  if (!resp.ok()) return resp.error();
+  const auto& result = resp.value().result;
+  auto history = result.find("history_json");
+  if (history != result.end()) return parse_history_json(history->second, std::vector<std::string>{account_label});
+  // Older nodes only expose unspent outputs. Keep that honest fallback.
+  auto utxos = result.find("utxos_json");
+  if (utxos != result.end()) return parse_utxos_json(utxos->second, account_label);
+  return std::vector<TransactionInfo>{};
+}
+
+Result<std::vector<TransactionInfo>> Wallet::fetch_history_all() const {
+  std::vector<std::string> labels;
+  json_t* keys = json_array();
+  for (const auto& acc : keystore_.accounts()) {
+    labels.push_back(acc.label);
+    const auto pubhex = crypto::serialize_public_key_hex(acc.keypair.pub);
+    json_array_append_new(keys, json_string(pubhex.c_str()));
+  }
+  char* text = json_dumps(keys, JSON_COMPACT);
+  const std::string keys_json = text != nullptr ? text : "[]";
+  if (text != nullptr) free((void*)text);
+  json_decref(keys);
+
+  auto resp = call_rpc("listtransactions", {{"public_keys_json", keys_json}});
+  if (resp.ok()) {
+    auto history = resp.value().result.find("history_json");
+    if (history != resp.value().result.end()) return parse_history_json(history->second, labels);
+  }
+  // Older nodes only accept one key per request. Keep the honest fallback.
+  std::vector<TransactionInfo> all;
+  for (const auto& acc : keystore_.accounts()) {
+    const auto pubhex = crypto::serialize_public_key_hex(acc.keypair.pub);
+    auto part = fetch_history_for_pubkey(pubhex, acc.label);
+    if (!part.ok()) return part.error();
+    all.insert(all.end(), part.value().begin(), part.value().end());
+  }
+  return all;
+}
+
 Result<std::uint64_t> Wallet::balance_atoms() const {
   auto info = balance_info();
   if (!info.ok()) return info.error();
@@ -298,7 +386,7 @@ Result<std::uint32_t> Wallet::connection_count() const {
   return static_cast<std::uint32_t>(std::stoul(it->second));
 }
 
-Result<std::vector<TransactionInfo>> Wallet::history() const { return fetch_utxos_all("listtransactions"); }
+Result<std::vector<TransactionInfo>> Wallet::history() const { return fetch_history_all(); }
 
 Result<std::vector<TransactionInfo>> Wallet::utxos() const { return fetch_utxos_all("getutxos"); }
 

@@ -73,8 +73,14 @@ Item {
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 2
-                                Text { Layout.fillWidth: true; text: (modelData.spent === "yes" ? qsTr("Spent") : qsTr("Received")) + "  " + (modelData.amount || "—"); color: Theme.text; font.pixelSize: Theme.fontBody; font.weight: Theme.weightDemi; elide: Text.ElideRight }
-                                Text { Layout.fillWidth: true; text: qsTr("Block %1").arg(modelData.height || "—"); color: Theme.textMuted; font.pixelSize: Theme.fontCaption; elide: Text.ElideRight }
+                                Text { Layout.fillWidth: true; text: (modelData.spent === "yes" ? qsTr("Sent") : qsTr("Received")) + "  " + (modelData.amount || "—"); color: Theme.text; font.pixelSize: Theme.fontBody; font.weight: Theme.weightDemi; elide: Text.ElideRight }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData.in_mempool === true ? qsTr("Pending") : qsTr("Block %1").arg(modelData.height || "—")
+                                    color: Theme.textMuted
+                                    font.pixelSize: Theme.fontCaption
+                                    elide: Text.ElideRight
+                                }
                             }
 
                             Text { Layout.preferredWidth: 120; text: modelData.account || "—"; color: Theme.textMuted; font.pixelSize: Theme.fontCaption; elide: Text.ElideRight; horizontalAlignment: Text.AlignRight }
@@ -99,9 +105,40 @@ Item {
                             anchors.rightMargin: Theme.rowPaddingX
                             anchors.topMargin: Theme.spacing12
                             spacing: Theme.spacing8
-                            Text { Layout.fillWidth: true; text: qsTr("Transaction ID: %1").arg(modelData.txid || "—"); color: Theme.textMuted; font.pixelSize: Theme.fontCaption; font.family: Theme.fontMono; wrapMode: Text.WrapAnywhere }
-                            Text { Layout.fillWidth: true; text: qsTr("Fee: %1").arg("—"); color: Theme.textMuted; font.pixelSize: Theme.fontCaption }
-                            Text { Layout.fillWidth: true; text: qsTr("Blockheight: %1").arg(modelData.height || "—"); color: Theme.textMuted; font.pixelSize: Theme.fontCaption }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spacing8
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: qsTr("Transaction ID: %1").arg(modelData.txid || "—")
+                                    color: Theme.textMuted
+                                    font.pixelSize: Theme.fontCaption
+                                    font.family: Theme.fontMono
+                                    wrapMode: Text.WrapAnywhere
+                                }
+
+                                AppButton {
+                                    Layout.alignment: Qt.AlignVCenter
+                                    text: qsTr("Copy TXID")
+                                    variant: "secondary"
+                                    size: "S"
+                                    visible: (modelData.txid || "").length > 0
+                                    onClicked: {
+                                        if (!walletBridge) return
+                                        walletBridge.copyText(modelData.txid)
+                                        toast.show(qsTr("Transaction ID copied"), "success")
+                                    }
+                                }
+                            }
+                            Text { Layout.fillWidth: true; text: qsTr("Fee: %1").arg(modelData.fee || "—"); color: Theme.textMuted; font.pixelSize: Theme.fontCaption }
+                            Text {
+                                Layout.fillWidth: true
+                                text: modelData.in_mempool === true ? qsTr("Status: Pending") : qsTr("Blockheight: %1").arg(modelData.height || "—")
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontCaption
+                            }
                             Text { Layout.fillWidth: true; text: qsTr("Account: %1").arg(modelData.account || "—"); color: Theme.textMuted; font.pixelSize: Theme.fontCaption; wrapMode: Text.WrapAnywhere }
                         }
                     }
@@ -136,5 +173,13 @@ Item {
                 }
             }
         }
+    }
+
+    Toast {
+        id: toast
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: Theme.spacing24
+        z: 100
     }
 }

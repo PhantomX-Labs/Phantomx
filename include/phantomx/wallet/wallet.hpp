@@ -15,15 +15,18 @@
 
 namespace phantomx::wallet {
 
-// One row of wallet history/balance state, derived from UTXO entries.
+// One row of wallet history. Confirmed and mempool transactions are derived
+// from observed node data, not from local estimates.
 struct TransactionInfo {
-  std::string txid;                 // hex of the transaction that created the output
-  std::uint32_t vout = 0;
-  std::uint64_t amount_atoms = 0;
-  std::uint32_t height = 0;
-  bool spent = false;
+  std::string txid;                 // hex of the transaction id
+  std::uint32_t vout = 0;           // first relevant output of the transaction
+  std::uint64_t amount_atoms = 0;   // net amount sent or received, including send fee
+  std::uint64_t fee_atoms = 0;      // observed transaction fee, when derivable
+  std::uint32_t height = 0;         // 0 for mempool entries
+  bool spent = false;               // true when this wallet funded the transaction
+  bool in_mempool = false;          // true until the transaction is confirmed
   std::string script_pubkey_hex;    // hex of the script_pubkey (may be empty)
-  std::string account;              // account label that owns this UTXO (may be empty for legacy)
+  std::string account;              // account label that owns the row (may be empty for legacy)
 };
 
 struct BalanceInfo {
@@ -117,6 +120,9 @@ class Wallet {
   [[nodiscard]] Result<std::vector<TransactionInfo>> fetch_utxos_for_pubkey(
       const std::string& method, const std::string& pubkey_hex, const std::string& account_label) const;
   [[nodiscard]] Result<std::vector<TransactionInfo>> fetch_utxos_all(const std::string& method) const;
+  [[nodiscard]] Result<std::vector<TransactionInfo>> fetch_history_for_pubkey(
+      const std::string& pubkey_hex, const std::string& account_label) const;
+  [[nodiscard]] Result<std::vector<TransactionInfo>> fetch_history_all() const;
   [[nodiscard]] std::string address_for_pubkey(const crypto::PublicKey& pub) const;
 
   Keystore keystore_;

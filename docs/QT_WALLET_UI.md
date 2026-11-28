@@ -21,6 +21,7 @@ UI/operational guide for `phantomx-qt`: blockheader sync, ETA estimate, connecte
 ### Send
 - Address, amount in PHX (`10` means 10 PHX), fee presets: **Fast (2 conf)**, **Normal (6 conf, default)**, **Slow (12 conf)**.
 - The selected fee is displayed in PHX. Different fee per preset; actual confirmations depend on network. Sends via wallet core/node RPC.
+- A successful send shows the transaction ID with a **Copy TXID** button.
 
 ### Receive
 - Shows primary **Treasury Address**.
@@ -28,7 +29,9 @@ UI/operational guide for `phantomx-qt`: blockheader sync, ETA estimate, connecte
 - One keystore can have many addresses (exchange-friendly). New addresses are shown in a popup and can be copied.
 
 ### Transactions
-- UTXO/history table from wallet core.
+- Wallet history includes both received and sent transactions from node-observed chain and mempool data, newest first.
+- Pending (mempool) transactions appear above confirmed ones; confirmed rows show their block height.
+- Each expanded sent or received transaction has a **Copy TXID** button.
 - If empty/offline: honest message (`No transactions / UTXOs` or `Not Available`).
 
 ### PoI

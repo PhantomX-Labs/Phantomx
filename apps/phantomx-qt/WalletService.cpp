@@ -34,6 +34,8 @@
 #include "phantomx/common/types.hpp"
 #include "phantomx/database/sqlite_db.hpp"
 #include "phantomx/primitives/bech32m.hpp"
+#include "phantomx/primitives/block.hpp"
+#include "phantomx/primitives/hash.hpp"
 #include "phantomx/primitives/transaction.hpp"
 #include "phantomx/utxo/tx_builder.hpp"
 #include "phantomx/utxo/validation.hpp"
@@ -71,6 +73,93 @@ quint64 unitMultiplier(const QString& unit) {
 
 QString defaultNodeRpcForNetwork(phantomx::Network n) {
   return QString("http://127.0.0.1:%1").arg(phantomx::default_rpc_port(n));
+}
+
+struct LocalWalletAccount {
+  QString label;
+  std::vector<std::uint8_t> script_pubkey;
+};
+
+struct LocalHistoryTx {
+  phantomx::Transaction tx;
+  phantomx::Hash256Bytes id{};
+  std::uint32_t height = 0;
+};
+
+// Rebuild sent and received rows from active local blocks. The UTXO table only
+// holds unspent outputs, so it cannot show a send once its inputs are spent.
+QVariantList localHistoryFromBlocks(phantomx::db::SqliteDb& db,
+                                    const std::vector<LocalWalletAccount>& accounts) {
+  QVariantList rows;
+  auto st = db.prepare("SELECT height, block_blob FROM blocks WHERE active=1 ORDER BY height ASC");
+  if (!st.ok()) return rows;
+  std::vector<LocalHistoryTx> sources;
+  while (true) {
+    auto row = st.value().step();
+    if (!row.ok() || !row.value()) break;
+    auto block = phantomx::deserialize_block(st.value().column_blob(1));
+    if (!block.ok()) continue;
+    const std::uint32_t height = st.value().column_u32(0);
+    for (const auto& tx : block.value().transactions) {
+      sources.push_back(LocalHistoryTx{tx, phantomx::txid(tx), height});
+    }
+  }
+
+  std::unordered_map<std::string, std::vector<phantomx::TxOut>> outputs_by_txid;
+  for (const auto& src : sources) {
+    outputs_by_txid[phantomx::to_hex(src.id)] = src.tx.outputs;
+  }
+
+  for (const auto& src : sources) {
+    std::uint64_t total_in = 0;
+    std::uint64_t total_out = 0;
+    for (const auto& in : src.tx.inputs) {
+      auto it = outputs_by_txid.find(phantomx::to_hex(in.prevout.txid));
+      if (it == outputs_by_txid.end() || in.prevout.vout >= it->second.size()) continue;
+      total_in += it->second[in.prevout.vout].amount_atoms;
+    }
+    for (const auto& out : src.tx.outputs) total_out += out.amount_atoms;
+    const std::uint64_t fee = total_in > total_out ? total_in - total_out : 0;
+
+    for (const auto& account : accounts) {
+      bool owns_input = false;
+      bool owns_output = false;
+      std::uint64_t owned_in = 0;
+      std::uint64_t owned_out = 0;
+      std::uint32_t first_vout = 0;
+      bool have_vout = false;
+      for (const auto& in : src.tx.inputs) {
+        auto it = outputs_by_txid.find(phantomx::to_hex(in.prevout.txid));
+        if (it == outputs_by_txid.end() || in.prevout.vout >= it->second.size()) continue;
+        const auto& prev = it->second[in.prevout.vout];
+        if (prev.script_pubkey != account.script_pubkey) continue;
+        owns_input = true;
+        owned_in += prev.amount_atoms;
+        if (!have_vout) { first_vout = in.prevout.vout; have_vout = true; }
+      }
+      for (std::uint32_t i = 0; i < src.tx.outputs.size(); ++i) {
+        const auto& out = src.tx.outputs[i];
+        if (out.script_pubkey != account.script_pubkey) continue;
+        owns_output = true;
+        owned_out += out.amount_atoms;
+        if (!have_vout) { first_vout = i; have_vout = true; }
+      }
+      if (!owns_input && !owns_output) continue;
+      const bool sent = owned_in >= owned_out;
+
+      QVariantMap m;
+      m["txid"] = toQString(phantomx::to_hex(src.id));
+      m["vout"] = first_vout;
+      m["amount_atoms"] = static_cast<qulonglong>(sent ? owned_in - owned_out : owned_out - owned_in);
+      m["fee_atoms"] = static_cast<qulonglong>(fee);
+      m["height"] = src.height;
+      m["spent"] = sent;
+      m["in_mempool"] = false;
+      m["account"] = account.label;
+      rows.push_back(m);
+    }
+  }
+  return rows;
 }
 
 using HeightSample = std::pair<qint64, std::uint32_t>;
@@ -569,58 +658,48 @@ void WalletService::loadLocalChainFallback() {
   }
 
   // Build script_pubkeys for wallet accounts.
-  struct Acc { QString label; std::vector<std::uint8_t> spk; };
-  std::vector<Acc> accs;
+  std::vector<LocalWalletAccount> accounts;
   for (const auto& info : wallet_.accounts()) {
     std::vector<std::uint8_t> pub;
     if (!phantomx::from_hex(info.public_key_hex, pub) || pub.size() != 32) continue;
-    Acc a;
+    LocalWalletAccount a;
     a.label = QString::fromStdString(info.label);
-    a.spk = phantomx::script_pubkey_for_pubkey(pub);
-    accs.push_back(std::move(a));
+    a.script_pubkey = phantomx::script_pubkey_for_pubkey(pub);
+    accounts.push_back(std::move(a));
   }
   // Fallback to default key if accounts() is empty.
-  if (accs.empty() && wallet_.has_wallet()) {
+  if (accounts.empty() && wallet_.has_wallet()) {
     const auto pkHex = wallet_.public_key_hex();
     std::vector<std::uint8_t> pub;
     if (phantomx::from_hex(pkHex, pub) && pub.size() == 32) {
-      Acc a;
+      LocalWalletAccount a;
       a.label = QStringLiteral("default");
-      a.spk = phantomx::script_pubkey_for_pubkey(pub);
-      accs.push_back(std::move(a));
+      a.script_pubkey = phantomx::script_pubkey_for_pubkey(pub);
+      accounts.push_back(std::move(a));
     }
   }
 
   std::uint64_t bal = 0;
-  QVariantList txs;
-  for (const auto& acc : accs) {
-    auto st = db.prepare("SELECT txid, vout, amount, height, script_pubkey, coinbase FROM utxos WHERE script_pubkey=? ORDER BY height DESC, rowid DESC LIMIT 200");
+  for (const auto& account : accounts) {
+    auto st = db.prepare("SELECT amount FROM utxos WHERE script_pubkey=?");
     if (!st.ok()) continue;
-    auto bnd = st.value().bind_blob(1, std::span<const std::uint8_t>(acc.spk.data(), acc.spk.size()));
+    auto bnd = st.value().bind_blob(1, std::span<const std::uint8_t>(account.script_pubkey.data(), account.script_pubkey.size()));
     if (!bnd.ok()) continue;
     while (true) {
       auto row = st.value().step();
       if (!row.ok() || !row.value()) break;
-      const std::string txid = st.value().column_text(0);
-      const std::uint32_t vout = st.value().column_u32(1);
-      const std::uint64_t amount = st.value().column_u64(2);
-      const std::uint32_t height = st.value().column_u32(3);
-      bal += amount;
-      QVariantMap m;
-      m["txid"] = QString::fromStdString(txid);
-      m["vout"] = vout;
-      m["amount_atoms"] = static_cast<qulonglong>(amount);
-      m["height"] = height;
-      m["spent"] = false; // UTXO set contains unspent outputs
-      m["account"] = acc.label;
-      txs.push_back(m);
+      bal += st.value().column_u64(0);
     }
   }
 
+  QVariantList txs = localHistoryFromBlocks(db, accounts);
   // Sort by height desc, then txid.
-  std::sort(txs.begin(), txs.end(), [](const QVariant& a, const QVariant& b) {
+  std::stable_sort(txs.begin(), txs.end(), [](const QVariant& a, const QVariant& b) {
     const auto am = a.toMap();
     const auto bm = b.toMap();
+    const bool a_pending = am.value("in_mempool").toBool();
+    const bool b_pending = bm.value("in_mempool").toBool();
+    if (a_pending != b_pending) return a_pending;
     const auto ah = am.value("height").toUInt();
     const auto bh = bm.value("height").toUInt();
     if (ah != bh) return ah > bh;
@@ -767,8 +846,10 @@ QVariantList WalletService::transactionHistory() {
     m["txid"] = toQString(tx.txid);
     m["vout"] = tx.vout;
     m["amount_atoms"] = static_cast<qulonglong>(tx.amount_atoms);
+    m["fee_atoms"] = static_cast<qulonglong>(tx.fee_atoms);
     m["height"] = tx.height;
     m["spent"] = tx.spent;
+    m["in_mempool"] = tx.in_mempool;
     m["account"] = toQString(tx.account);
     list.push_back(m);
   }

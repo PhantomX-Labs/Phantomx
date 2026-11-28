@@ -45,9 +45,9 @@ Binary: `build-ubuntu/bin/phantomx-qt`
 - **Overview**: Balance (spendable), Immature Balance (node-reported immature coinbase outputs), Address, Copy Address, block height, connected peers (node), sync blocks/headers, progress, ETA. Compact sync is also shown in the bottom-left status bar (`Synced` when complete).
 - **Sidebar sync dashboard**: Wallet Sync and Node Sync cards at the bottom of the sidebar. Both are expandable; the collapsed view shows status badge, mini progress bar and percentage. The expanded view shows real heights, remaining blocks, rolling speed, readable ETA and timestamps. Offline state uses a red badge and never fabricates progress or ETA.
 - **Balance card**: Uses a local orange `X` mark instead of `logo.png`; the logo asset is reserved for the splash screen, where it is scaled to the splash area with its aspect ratio preserved.
-- **Send**: send PHX with Fast/Normal/Slow presets (2/6/12 conf targets), different fees.
+- **Send**: send PHX with Fast/Normal/Slow presets (2/6/12 conf targets), different fees; the successful transaction ID can be copied.
 - **Receive**: treasury address, Generate New Address, Generate 5 Addresses (one keystore, many addresses).
-- **Transactions**: transaction/UTXO table.
+- **Transactions**: sent and received history from observed chain/mempool data, sorted newest first with pending transactions on top; both transaction IDs can be copied from the expanded row.
 - **PoI**: Start/Stop, bandwidth, domain, score/epoch, status.
 - **Settings**: wide, left-aligned responsive column using roughly 95% of the main area with 24px padding; compact keystore import/backup buttons; wallet management (create/open, import keystore file via file browser, backup keystore via save dialog, treasury) and node/network config.
 
