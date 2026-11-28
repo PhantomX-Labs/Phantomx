@@ -11,8 +11,6 @@ set(CMAKE_AUTOUIC ON)
 
 qt_add_executable(phantomx-qt
   main.cpp
-  MainWindow.cpp
-  MainWindow.hpp
   SplashScreen.cpp
   SplashScreen.hpp
   WalletService.cpp
@@ -31,7 +29,6 @@ qt_add_qml_module(phantomx-qt
     qml/Theme.qml
     qml/shell/Sidebar.qml
     qml/shell/TopBar.qml
-    qml/shell/StatusBar.qml
     qml/components/AppButton.qml
     qml/components/AppCard.qml
     qml/components/AppBadge.qml
@@ -41,19 +38,12 @@ qt_add_qml_module(phantomx-qt
     qml/components/AppSpinBox.qml
     qml/components/StatusRow.qml
     qml/components/StatusBanner.qml
-    qml/components/LineEdit.qml
-    qml/components/SegmentedControl.qml
     qml/components/SectionHeader.qml
     qml/components/AppTooltip.qml
-    qml/components/HelpButton.qml
     qml/components/ConfirmDialog.qml
     qml/components/Toast.qml
     qml/components/EmptyState.qml
     qml/components/StyledScrollBar.qml
-    qml/components/DateField.qml
-    qml/components/SearchField.qml
-    qml/components/ListContainer.qml
-    qml/components/ListRow.qml
     qml/components/IconButton.qml
     qml/components/BalanceCard.qml
     qml/components/SyncSection.qml
