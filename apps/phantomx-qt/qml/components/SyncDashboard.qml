@@ -138,6 +138,8 @@ Rectangle {
             SyncSection {
                 id: walletSection
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                emphasized: true
                 title: qsTr("Wallet Sync")
                 statusText: {
                     const s = root.walletState()
@@ -182,7 +184,8 @@ Rectangle {
             SyncSection {
                 id: nodeSection
                 Layout.fillWidth: true
-                title: qsTr("Node Sync")
+                Layout.minimumWidth: 0
+                title: qsTr("Node Status")
                 statusText: {
                     const s = root.nodeState()
                     return s.text
