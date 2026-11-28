@@ -1,19 +1,34 @@
 #include "WalletService.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <span>
+#include <unordered_map>
 
+#include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QSettings>
 #include <QSysInfo>
 #include <QTextStream>
+#include <QTimer>
+#include <QUrlQuery>
 
 #include "phantomx/blockchain/genesis.hpp"
 #include "phantomx/common/config.hpp"
+#include "phantomx/common/crypto.hpp"
 #include "phantomx/common/paths.hpp"
 #include "phantomx/common/serialization.hpp"
 #include "phantomx/common/types.hpp"
@@ -30,6 +45,22 @@ namespace {
 
 QString errText(const phantomx::Error& e) { return QString::fromStdString(e.to_string()); }
 QString toQString(const std::string& s) { return QString::fromStdString(s); }
+QString variantText(const QVariant& value, const QString& fallback = QString()) {
+  const QString s = value.toString();
+  return s.isEmpty() ? fallback : s;
+}
+double variantNumber(const QVariant& value, double fallback = -1.0) {
+  bool ok = false;
+  const double n = value.toDouble(&ok);
+  return ok && std::isfinite(n) ? n : fallback;
+}
+// Core getpoiinfo returns strings. Keep the authoritative value verbatim and
+// fall back to an explicit sentinel so the UI can never display a stale value.
+QString coreField(const std::unordered_map<std::string, std::string>& result, const char* key) {
+  const auto it = result.find(key);
+  if (it == result.end() || it->second.empty()) return QStringLiteral("not_available");
+  return QString::fromStdString(it->second);
+}
 
 quint64 unitMultiplier(const QString& unit) {
   const auto u = unit.trimmed().toUpper();
@@ -64,13 +95,34 @@ double rollingBlocksPerSecond(const std::deque<HeightSample>& samples, qint64 mi
 
 quint64 MiningSettings::bandwidthBytes() const { return bandwidthValue * unitMultiplier(bandwidthUnit); }
 QString MiningSettings::displayLimit() const { return QString::number(bandwidthValue) + " " + bandwidthUnit.toUpper(); }
+double MiningSettings::declaredMbps() const {
+  const double value = static_cast<double>(bandwidthValue);
+  const auto u = bandwidthUnit.trimmed().toUpper();
+  if (u == "TB") return value * 8.0 * 1024.0 * 1024.0;
+  if (u == "GB") return value * 8.0 * 1024.0;
+  return value * 8.0;
+}
 
 WalletService::WalletService(QObject* parent) : QObject(parent) {
   (void)phantomx::crypto::init();
+  pool_network_ = new QNetworkAccessManager(this);
   initFromDefaults();
+  ensurePoolAuthToken();
   rebuildWallet();
   (void)ensureWallet();
-  audit("startup", QStringLiteral("network=%1 datadir=%2 rpc=%3").arg(network_, datadir_, node_rpc_));
+  pool_worker_id_ = poolWorkerId();
+  if (mining_.enabled) {
+    (void)startPoi();
+    startPoolShareTimer();
+  }
+  if (QGuiApplication::instance()) {
+    QObject::connect(QGuiApplication::instance(), &QGuiApplication::aboutToQuit, this, [this]() {
+      stopPoolShareTimer();
+      if (!pool_worker_id_.isEmpty() && !mining_.poolAuthToken.isEmpty()) (void)markPoolWorkerOffline();
+    });
+  }
+  audit("startup", QStringLiteral("network=%1 datadir=%2 rpc=%3 pool=%4 worker=%5")
+                       .arg(network_, datadir_, node_rpc_, mining_.poolApiUrl, pool_worker_id_));
 }
 
 void WalletService::initFromDefaults() {
@@ -89,6 +141,11 @@ void WalletService::loadConfig(bool preserve_network) {
   mining_.bandwidthValue = s.value("mining/bandwidthValue", 100).toULongLong();
   mining_.bandwidthUnit = s.value("mining/bandwidthUnit", "MB").toString().toUpper();
   mining_.domain = s.value("mining/domain", "").toString().trimmed();
+  mining_.poolApiUrl = s.value("mining/poolApiUrl", "http://127.0.0.1:3000").toString().trimmed();
+  mining_.workerName = s.value("mining/workerName", "qt-wallet").toString().trimmed();
+  mining_.poolAuthToken = s.value("mining/poolAuthToken", "").toString().trimmed();
+  if (mining_.poolApiUrl.isEmpty()) mining_.poolApiUrl = QStringLiteral("http://127.0.0.1:3000");
+  if (mining_.workerName.isEmpty()) mining_.workerName = QStringLiteral("qt-wallet");
   if (mining_.bandwidthUnit != "MB" && mining_.bandwidthUnit != "GB" && mining_.bandwidthUnit != "TB") mining_.bandwidthUnit = "MB";
   if (mining_.bandwidthValue == 0) mining_.bandwidthValue = 1;
   poi_running_ = mining_.enabled;
@@ -196,6 +253,14 @@ void WalletService::setNetwork(const QString& network) {
   node_blocks_per_second_ = -1.0;
   node_eta_seconds_ = -1;
 
+  wallet_scan_samples_.clear();
+  wallet_scan_available_ = false;
+  wallet_scan_syncing_ = false;
+  wallet_scan_blocks_per_second_ = -1.0;
+  wallet_scan_eta_seconds_ = -1;
+  node_blocks_per_second_ = -1.0;
+  node_eta_seconds_ = -1;
+
   {
     QSettings s(QString::fromStdString((std::filesystem::path(datadir_.toStdString()) / "qt-wallet.ini").string()), QSettings::IniFormat);
     s.setValue("network/name", network_);
@@ -225,6 +290,14 @@ void WalletService::setDatadir(const QString& datadir) {
   datadir_ = datadir.trimmed();
   config_path_ = QString::fromStdString((std::filesystem::path(datadir_.toStdString()) / "phantomx.conf").string());
   sync_samples_.clear();
+  wallet_scan_samples_.clear();
+  wallet_scan_available_ = false;
+  wallet_scan_syncing_ = false;
+  wallet_scan_blocks_per_second_ = -1.0;
+  wallet_scan_eta_seconds_ = -1;
+  node_blocks_per_second_ = -1.0;
+  node_eta_seconds_ = -1;
+
   wallet_scan_samples_.clear();
   wallet_scan_available_ = false;
   wallet_scan_syncing_ = false;
@@ -703,13 +776,771 @@ QVariantList WalletService::transactionHistory() {
 }
 
 void WalletService::setMiningSettings(const MiningSettings& settings) {
+  const bool wasEnabled = mining_.enabled;
+  const QString previousWorkerId = pool_worker_id_;
+  const QString previousToken = mining_.poolAuthToken;
+  const QString previousPoolUrl = mining_.poolApiUrl;
+  const quint64 previousBandwidthBytes = mining_.bandwidthBytes();
+  const QString previousDomain = mining_.domain;
+
   mining_ = settings;
   if (mining_.bandwidthUnit != "MB" && mining_.bandwidthUnit != "GB" && mining_.bandwidthUnit != "TB") mining_.bandwidthUnit = "MB";
   if (mining_.bandwidthValue == 0) mining_.bandwidthValue = 1;
+  mining_.poolApiUrl = mining_.poolApiUrl.trimmed();
+  if (mining_.poolApiUrl.isEmpty()) mining_.poolApiUrl = QStringLiteral("http://127.0.0.1:3000");
+  mining_.workerName = mining_.workerName.trimmed();
+  if (mining_.workerName.isEmpty()) mining_.workerName = QStringLiteral("qt-wallet");
+  ensurePoolAuthToken();
+
+  pool_worker_id_ = poolWorkerId();
   poi_running_ = mining_.enabled;
+  // Bandwidth and domain are both node-side scoring inputs and pool-side
+  // registration metadata. Detect the change before the registration branch so
+  // a running worker re-announces its real capacity to the pool as well.
+  const bool nodeScoringChanged = mining_.enabled &&
+      (mining_.bandwidthBytes() != previousBandwidthBytes || mining_.domain.trimmed() != previousDomain.trimmed());
   saveMiningConfig();
-  audit("poi_settings", QString("enabled=%1 limit=%2").arg(mining_.enabled ? "true" : "false", mining_.displayLimit()));
+
+  if (!mining_.enabled && wasEnabled) {
+    (void)markPoolWorkerOffline(previousWorkerId.isEmpty() ? pool_worker_id_ : previousWorkerId,
+                                previousToken.isEmpty() ? mining_.poolAuthToken : previousToken);
+  }
+  if (mining_.enabled) {
+    if (pool_worker_id_ != previousWorkerId && mining_.poolApiUrl == previousPoolUrl && !previousWorkerId.isEmpty()) {
+      (void)markPoolWorkerOffline(previousWorkerId, previousToken);
+    }
+    if (pool_worker_id_ != previousWorkerId || mining_.poolApiUrl != previousPoolUrl || nodeScoringChanged) (void)registerPoolWorker();
+    startPoolShareTimer();
+    // A declared limit is not measured throughput. Run an informational
+    // LibreSpeed-compatible probe so the wallet can show both values honestly.
+    QTimer::singleShot(0, this, [this]() { runPoolMeasurement(); });
+  } else {
+    stopPoolShareTimer();
+  }
+
+  // Bandwidth and domain are node-side scoring inputs. Applying them while PoI
+  // is already running must update the daemon participant immediately;
+  // otherwise getpoiinfo keeps scoring the previous bandwidth while the wallet
+  // shows the new setting. A fresh startpoi call is identity-bound and keeps
+  // the existing pool session authorization.
+  if (nodeScoringChanged) {
+    ++mining_generation_;
+    const auto updated = nodeCall("startpoi", poiStartParams());
+    audit("poi_settings_node", updated.ok()
+                                   ? QStringLiteral("updated limit=%1").arg(mining_.displayLimit())
+                                   : QStringLiteral("update_failed limit=%1 error=%2")
+                                         .arg(mining_.displayLimit(), errText(updated.error())));
+  }
+
+  audit("poi_settings", QStringLiteral("enabled=%1 limit=%2 pool=%3 worker=%4")
+                            .arg(mining_.enabled ? "true" : "false", mining_.displayLimit(), mining_.poolApiUrl, pool_worker_id_));
   emit miningChanged();
+}
+
+QString WalletService::poolWorkerId() const {
+  const QString reward = address().trimmed().isEmpty() ? QStringLiteral("local") : address().trimmed();
+  const QString name = mining_.workerName.trimmed().isEmpty() ? QStringLiteral("qt-wallet") : mining_.workerName.trimmed();
+  return reward + QStringLiteral(".") + name;
+}
+
+void WalletService::ensurePoolAuthToken() {
+  if (!mining_.poolAuthToken.trimmed().isEmpty()) return;
+  mining_.poolAuthToken = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  saveMiningConfig();
+}
+
+int WalletService::scoreMilli(const QString& value) {
+  QString clean = value.trimmed();
+  if (clean.isEmpty() || clean == QStringLiteral("Not Available")) return 0;
+  if (clean.endsWith('%')) clean.chop(1);
+  bool ok = false;
+  const double percent = clean.toDouble(&ok);
+  if (!ok || !std::isfinite(percent) || percent < 0.0) return 0;
+  const long long milli = std::lround(percent * 1000.0);
+  return static_cast<int>(std::clamp<long long>(milli, 0, 100000));
+}
+
+QVariantMap WalletService::poolRequest(const QString& method, const QString& path, const QJsonObject& body) {
+  QVariantMap out;
+  out["ok"] = false;
+  if (!pool_network_) pool_network_ = new QNetworkAccessManager(this);
+
+  QString base = mining_.poolApiUrl.trimmed();
+  while (base.endsWith('/')) base.chop(1);
+  QUrl url(base + path);
+  if (!url.isValid() || url.host().isEmpty() || (url.scheme() != QStringLiteral("http") && url.scheme() != QStringLiteral("https"))) {
+    out["error"] = tr("Invalid pool API URL");
+    return out;
+  }
+
+  QNetworkRequest request(url);
+  request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+  QByteArray payload;
+  if (method != QStringLiteral("GET")) payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
+
+  QNetworkReply* reply = method == QStringLiteral("GET") ? pool_network_->get(request) : pool_network_->post(request, payload);
+  QEventLoop loop;
+  QTimer timeout;
+  timeout.setSingleShot(true);
+  QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+  QObject::connect(&timeout, &QTimer::timeout, &loop, [reply, &loop]() {
+    reply->abort();
+    loop.quit();
+  });
+  timeout.start(5000);
+  loop.exec();
+  if (timeout.isActive()) timeout.stop();
+
+  const QByteArray raw = reply->readAll();
+  const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+  out["http_status"] = status;
+  if (reply->error() != QNetworkReply::NoError) {
+    out["error"] = reply->errorString();
+    reply->deleteLater();
+    return out;
+  }
+
+  QJsonParseError parseError;
+  const QJsonDocument doc = QJsonDocument::fromJson(raw, &parseError);
+  if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+    out["error"] = parseError.error != QJsonParseError::NoError ? parseError.errorString() : tr("Pool API returned invalid JSON");
+    reply->deleteLater();
+    return out;
+  }
+
+  const QJsonObject obj = doc.object();
+  out["body"] = obj.toVariantMap();
+  const bool ok = obj.value(QStringLiteral("ok")).toBool(true);
+  out["ok"] = ok;
+  if (!ok) out["error"] = obj.value(QStringLiteral("error")).toString(tr("Pool request rejected"));
+  reply->deleteLater();
+  return out;
+}
+
+QVariantMap WalletService::registerPoolWorker() {
+  ensurePoolAuthToken();
+  pool_worker_id_ = poolWorkerId();
+  const QString reward = address().trimmed().isEmpty() ? QStringLiteral("local") : address().trimmed();
+
+  QJsonObject meta;
+  meta[QStringLiteral("domain")] = mining_.domain.trimmed();
+  meta[QStringLiteral("bandwidth_limit")] = mining_.displayLimit();
+  meta[QStringLiteral("declared_mbps")] = mining_.declaredMbps();
+  meta[QStringLiteral("network")] = network();
+
+  QJsonObject body;
+  body[QStringLiteral("worker_id")] = pool_worker_id_;
+  body[QStringLiteral("operator_id")] = reward;
+  body[QStringLiteral("role")] = QStringLiteral("poi_worker");
+  body[QStringLiteral("auth_token")] = mining_.poolAuthToken;
+  body[QStringLiteral("worker_name")] = mining_.workerName;
+  body[QStringLiteral("address")] = reward;
+  body[QStringLiteral("capacity_bytes")] = static_cast<qint64>(mining_.bandwidthBytes());
+  body[QStringLiteral("declared_mbps")] = mining_.declaredMbps();
+  body[QStringLiteral("meta")] = meta;
+
+  const QVariantMap out = poolRequest(QStringLiteral("POST"), QStringLiteral("/api/poi/register"), body);
+  if (out.value(QStringLiteral("ok")).toBool()) {
+    pool_status_ = QStringLiteral("Registered");
+    pool_last_error_.clear();
+    audit(QStringLiteral("pool_register"), pool_worker_id_ + QStringLiteral(" address=") + reward +
+                                               QStringLiteral(" capacity=") + mining_.displayLimit());
+  } else {
+    pool_status_ = QStringLiteral("Register failed");
+    pool_last_error_ = out.value(QStringLiteral("error")).toString();
+    emit message(tr("PoI pool registration failed: %1").arg(pool_last_error_), true);
+  }
+  emit miningChanged();
+  return out;
+}
+
+std::unordered_map<std::string, std::string> WalletService::poiStartParams() const {
+  std::unordered_map<std::string, std::string> params{{"bandwidth_bytes", std::to_string(mining_.bandwidthBytes())},
+                                                      {"bandwidth_value", std::to_string(mining_.bandwidthValue)},
+                                                      {"bandwidth_unit", mining_.bandwidthUnit.toStdString()}};
+  if (!mining_.domain.trimmed().isEmpty()) params["domain"] = mining_.domain.trimmed().toStdString();
+  const auto reward = address().trimmed();
+  if (!reward.isEmpty()) {
+    params["reward_address"] = reward.toStdString();
+    params["owner_address"] = reward.toStdString();
+  }
+  for (const auto& [key, value] : poiIdentityParams(reward)) params[key] = value;
+  return params;
+}
+
+std::unordered_map<std::string, std::string> WalletService::poiIdentityParams(const QString& reward) const {
+  std::unordered_map<std::string, std::string> params;
+  const std::string participant = reward.isEmpty() ? "local" : reward.toStdString();
+  const std::string machine = QSysInfo::machineHostName().toStdString();
+  params["participant"] = participant;
+  params["machine_id"] = machine;
+  if (auto kp = wallet_.key_pair(); kp.has_value()) {
+    const auto ts = static_cast<std::uint64_t>(std::time(nullptr));
+    const std::string message = "PHX/poi/identity/v1|" + reward.toStdString() + "|" + machine + "|" + participant + "|" + std::to_string(ts);
+    auto signature = phantomx::crypto::sign(
+        std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(message.data()), message.size()), kp->sec);
+    if (signature.ok()) {
+      params["identity_pubkey"] = phantomx::crypto::serialize_public_key_hex(kp->pub);
+      params["identity_sig"] = phantomx::crypto::serialize_signature_hex(signature.value());
+      params["identity_ts"] = std::to_string(ts);
+    }
+  }
+  return params;
+}
+
+bool WalletService::staleGeneration(quint64 generation) const {
+  return generation != mining_generation_ || !mining_.enabled;
+}
+
+QVariantMap WalletService::submitPoolShare() {
+  QVariantMap out;
+  out["ok"] = false;
+  const quint64 generation = mining_generation_;
+  if (!mining_.enabled || pool_worker_id_.isEmpty()) {
+    out["error"] = tr("PoI pool worker is not registered");
+    return out;
+  }
+  ensurePoolAuthToken();
+
+  const auto info = nodeCall("getpoiinfo", {});
+  if (staleGeneration(generation)) {
+    out["error"] = tr("PoI stopped while the share was being prepared");
+    emit miningChanged();
+    return out;
+  }
+  if (!info.ok()) {
+    pool_status_ = QStringLiteral("PoI RPC unavailable");
+    pool_last_error_ = errText(info.error());
+    out["error"] = pool_last_error_;
+    emit miningChanged();
+    return out;
+  }
+
+  const auto& r = info.value().result;
+  auto field = [&r](const char* key) -> QString {
+    const auto it = r.find(key);
+    return it == r.end() ? QString() : QString::fromStdString(it->second);
+  };
+  bool parsed = false;
+  int epoch = field("epoch").toInt(&parsed);
+  if (!parsed || epoch < 0) epoch = 1;
+  int score = field("score").toInt(&parsed);
+  if (!parsed || score <= 0) score = 1;
+
+  QString evidence = field("last_block_hash");
+  if (evidence.isEmpty() || evidence == QStringLiteral("Not Available")) {
+    const auto best = nodeCall("getbestblockhash", {});
+    if (best.ok()) {
+      const auto it = best.value().result.find("best_block_hash");
+      if (it != best.value().result.end()) evidence = QString::fromStdString(it->second);
+    }
+  }
+  if (evidence.isEmpty() || evidence == QStringLiteral("Not Available")) evidence = QStringLiteral("not_available");
+
+  const qint64 stamp = QDateTime::currentMSecsSinceEpoch();
+  const QString material = evidence + QStringLiteral("|") + QString::number(epoch) + QStringLiteral("|") +
+                           QString::number(score) + QStringLiteral("|") + QString::number(stamp) + QStringLiteral("|") + pool_worker_id_;
+  const QString digest = QString::fromLatin1(QCryptographicHash::hash(material.toUtf8(), QCryptographicHash::Sha256).toHex());
+
+  QJsonObject body;
+  body[QStringLiteral("worker_id")] = pool_worker_id_;
+  body[QStringLiteral("role")] = QStringLiteral("poi_worker");
+  body[QStringLiteral("epoch")] = epoch;
+  body[QStringLiteral("units")] = score;
+  body[QStringLiteral("evidence_hash_hex")] = digest;
+  body[QStringLiteral("auth_token")] = mining_.poolAuthToken;
+  body[QStringLiteral("bandwidth_milli")] = scoreMilli(field("score_bandwidth"));
+  body[QStringLiteral("uptime_milli")] = scoreMilli(field("score_uptime"));
+  body[QStringLiteral("latency_milli")] = scoreMilli(field("score_latency"));
+  body[QStringLiteral("relay_milli")] = scoreMilli(field("score_relay"));
+  body[QStringLiteral("score_milli")] = std::clamp(score * 1000, 0, 100000);
+
+  out = poolRequest(QStringLiteral("POST"), QStringLiteral("/api/poi/submit"), body);
+  // poolRequest runs a nested event loop. A Stop clicked during the request
+  // must not let this now-stale share update counters, rates, or the session.
+  if (staleGeneration(generation)) {
+    out = QVariantMap{{QStringLiteral("ok"), false},
+                      {QStringLiteral("error"), tr("PoI stopped while the share was in flight")}};
+    emit miningChanged();
+    return out;
+  }
+  if (out.value(QStringLiteral("ok")).toBool()) {
+    pool_last_seen_ms_ = stamp;
+    ++pool_shares_;
+    pool_units_ += static_cast<qulonglong>(score);
+
+    const auto response = out.value(QStringLiteral("body")).toMap();
+    pool_evidence_hash_ = digest;
+    pool_reward_address_ = address().trimmed();
+    pool_session_epoch_ = epoch;
+    pool_session_token_ = response.value(QStringLiteral("session_token")).toString();
+    pool_certificate_hash_ = response.value(QStringLiteral("certificate_hash")).toString();
+    pool_poi_rate_ = response.value(QStringLiteral("poi_rate")).toDouble();
+    pool_share_rate_ = response.value(QStringLiteral("share_rate")).toDouble();
+    pool_network_poi_rate_ = response.value(QStringLiteral("network_poi_rate")).toDouble();
+    pool_network_poi_target_ = response.value(QStringLiteral("network_poi_target")).toDouble();
+    // Cumulative counters shown in Qt come from this wallet's own accounting,
+    // not from the pool's cumulative_* response values (those stay in the
+    // authorization payload only). A start alone never increments them.
+    ++local_cumulative_shares_;
+    local_cumulative_units_ += static_cast<qulonglong>(score);
+
+    const auto session = authorizePoolSession(out, epoch, digest, score);
+    out[QStringLiteral("session_authorized")] = session.value(QStringLiteral("ok")).toBool();
+    out[QStringLiteral("session_status")] = session.value(QStringLiteral("status")).toString();
+    if (out[QStringLiteral("session_authorized")].toBool()) {
+      pool_status_ = QStringLiteral("Session authorized");
+      pool_last_error_.clear();
+    } else {
+      pool_status_ = QStringLiteral("Session unauthorized");
+      pool_last_error_ = session.value(QStringLiteral("error")).toString();
+    }
+  } else {
+    pool_status_ = QStringLiteral("Submit failed");
+    pool_session_authorized_ = false;
+    pool_session_status_ = QStringLiteral("Not authorized");
+    pool_last_error_ = out.value(QStringLiteral("error")).toString();
+  }
+  emit miningChanged();
+  return out;
+}
+
+QVariantMap WalletService::authorizePoolSession(const QVariantMap& submitResult, int epoch,
+                                                 const QString& evidenceHash, double units) {
+  QVariantMap out;
+  out[QStringLiteral("ok")] = false;
+  out[QStringLiteral("status")] = pool_session_status_;
+  const quint64 generation = mining_generation_;
+  if (staleGeneration(generation)) {
+    pool_session_status_ = QStringLiteral("Not authorized");
+    pool_session_error_ = tr("PoI stopped before the pool session was authorized");
+    out[QStringLiteral("status")] = pool_session_status_;
+    out[QStringLiteral("error")] = pool_session_error_;
+    return out;
+  }
+
+  const auto body = submitResult.value(QStringLiteral("body")).toMap();
+  const QString token = body.value(QStringLiteral("session_token")).toString().trimmed();
+  const QString certificate = body.value(QStringLiteral("certificate_hash")).toString().trimmed();
+  if (token.isEmpty() || certificate.isEmpty()) {
+    pool_session_authorized_ = false;
+    pool_session_status_ = QStringLiteral("Verification unavailable");
+    pool_session_error_ = tr("Pool did not return a session token and verifier certificate");
+    out[QStringLiteral("status")] = pool_session_status_;
+    out[QStringLiteral("error")] = pool_session_error_;
+    return out;
+  }
+
+  auto numeric = [](const QVariant& value) -> std::string {
+    bool ok = false;
+    const double number = value.toDouble(&ok);
+    return ok && std::isfinite(number) ? std::to_string(number) : std::string{"0"};
+  };
+  auto whole = [](const QVariant& value) -> std::string {
+    bool ok = false;
+    const qulonglong number = value.toULongLong(&ok);
+    return ok ? std::to_string(number) : std::string{"0"};
+  };
+
+  std::unordered_map<std::string, std::string> params;
+  params["worker_id"] = pool_worker_id_.toStdString();
+  params["reward_address"] = address().trimmed().toStdString();
+  params["epoch"] = std::to_string(epoch);
+  params["units"] = numeric(units);
+  params["evidence_hash_hex"] = evidenceHash.toStdString();
+  params["session_token"] = token.toStdString();
+  params["certificate_hash"] = certificate.toStdString();
+  params["poi_rate"] = numeric(body.value(QStringLiteral("poi_rate")));
+  params["share_rate"] = numeric(body.value(QStringLiteral("share_rate")));
+  params["network_poi_rate"] = numeric(body.value(QStringLiteral("network_poi_rate")));
+  params["network_poi_target"] = numeric(body.value(QStringLiteral("network_poi_target")));
+  params["cumulative_units"] = whole(body.value(QStringLiteral("cumulative_units")));
+  params["cumulative_shares"] = whole(body.value(QStringLiteral("cumulative_shares")));
+
+  if (staleGeneration(generation)) {
+    pool_session_authorized_ = false;
+    pool_session_status_ = QStringLiteral("Not authorized");
+    pool_session_error_ = tr("PoI stopped while the pool session was being authorized");
+    out[QStringLiteral("status")] = pool_session_status_;
+    out[QStringLiteral("error")] = pool_session_error_;
+    emit miningChanged();
+    return out;
+  }
+  const auto result = nodeCall("poi_session_heartbeat", params);
+  if (staleGeneration(generation)) {
+    pool_session_authorized_ = false;
+    pool_session_status_ = QStringLiteral("Not authorized");
+    pool_session_error_ = tr("PoI stopped during pool session authorization");
+    out[QStringLiteral("status")] = pool_session_status_;
+    out[QStringLiteral("error")] = pool_session_error_;
+    emit miningChanged();
+    return out;
+  }
+  if (!result.ok() || result.value().result.count("status") == 0 ||
+      result.value().result.at("status") != "authorized") {
+    pool_session_authorized_ = false;
+    pool_session_status_ = QStringLiteral("Not authorized");
+    pool_session_error_ = result.ok() ? tr("Node did not authorize the pool session")
+                                      : errText(result.error());
+    audit(QStringLiteral("pool_session_unauthorized"), pool_worker_id_ + QStringLiteral(" error=") + pool_session_error_);
+    out[QStringLiteral("status")] = pool_session_status_;
+    out[QStringLiteral("error")] = pool_session_error_;
+    emit miningChanged();
+    return out;
+  }
+
+  pool_session_authorized_ = true;
+  pool_session_status_ = QStringLiteral("Authorized");
+  pool_session_error_.clear();
+  audit(QStringLiteral("pool_session_authorized"),
+        pool_worker_id_ + QStringLiteral(" epoch=") + QString::number(epoch) +
+            QStringLiteral(" certificate=") + certificate);
+  out[QStringLiteral("ok")] = true;
+  out[QStringLiteral("status")] = pool_session_status_;
+  out[QStringLiteral("certificate_hash")] = certificate;
+  emit miningChanged();
+  return out;
+}
+
+QVariantMap WalletService::markPoolWorkerOffline(const QString& workerId, const QString& token) {
+  const QString wid = workerId.trimmed().isEmpty() ? pool_worker_id_ : workerId.trimmed();
+  const QString auth = token.trimmed().isEmpty() ? mining_.poolAuthToken : token.trimmed();
+  if (wid.isEmpty() || auth.isEmpty()) return {};
+
+  QJsonObject body;
+  body[QStringLiteral("worker_id")] = wid;
+  body[QStringLiteral("auth_token")] = auth;
+  const QVariantMap out = poolRequest(QStringLiteral("POST"), QStringLiteral("/api/poi/offline"), body);
+  if (out.value(QStringLiteral("ok")).toBool()) {
+    pool_status_ = QStringLiteral("Offline");
+    pool_last_error_.clear();
+    audit(QStringLiteral("pool_offline"), wid);
+  } else {
+    pool_status_ = QStringLiteral("Offline request failed");
+    pool_last_error_ = out.value(QStringLiteral("error")).toString();
+  }
+  emit miningChanged();
+  return out;
+}
+
+QVariantMap WalletService::measurePoolThroughput() {
+  QVariantMap out;
+  out[QStringLiteral("ok")] = false;
+  if (!pool_network_) pool_network_ = new QNetworkAccessManager(this);
+
+  QString base = mining_.poolApiUrl.trimmed();
+  while (base.endsWith('/')) base.chop(1);
+  QUrl check(base + QStringLiteral("/api/speedtest/config"));
+  if (!check.isValid() || check.host().isEmpty() ||
+      (check.scheme() != QStringLiteral("http") && check.scheme() != QStringLiteral("https"))) {
+    out[QStringLiteral("error")] = tr("Invalid pool API URL");
+    return out;
+  }
+
+  const quint64 generation = mining_generation_;
+  auto requestUrl = [&base](const QString& path) {
+    QUrl url(base + path);
+    QUrlQuery query(url.query());
+    query.addQueryItem(QStringLiteral("nonce"), QString::number(QDateTime::currentMSecsSinceEpoch()));
+    url.setQuery(query);
+    return url;
+  };
+  auto waitForReply = [this](QNetworkReply* reply, int timeoutMs, QByteArray* body) {
+    QEventLoop loop;
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    QObject::connect(&timeout, &QTimer::timeout, &loop, [reply, &loop]() {
+      reply->abort();
+      loop.quit();
+    });
+    timeout.start(timeoutMs);
+    loop.exec();
+    if (timeout.isActive()) timeout.stop();
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const bool ok = reply->error() == QNetworkReply::NoError && status >= 200 && status < 300;
+    if (body && ok) *body = reply->readAll();
+    reply->deleteLater();
+    return ok;
+  };
+  auto makeRequest = [](const QUrl& url) {
+    QNetworkRequest request(url);
+    request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+    request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("PhantomX-PoI-Speedtest/1.0"));
+    return request;
+  };
+
+  QJsonObject sessionBody;
+  sessionBody[QStringLiteral("worker_id")] = pool_worker_id_;
+  sessionBody[QStringLiteral("auth_token")] = mining_.poolAuthToken;
+  const QVariantMap sessionOut = poolRequest(QStringLiteral("POST"), QStringLiteral("/api/speedtest/session"), sessionBody);
+  if (!sessionOut.value(QStringLiteral("ok")).toBool()) {
+    out[QStringLiteral("error")] = variantText(sessionOut.value(QStringLiteral("error")), tr("Unable to create measurement session"));
+    return out;
+  }
+  const QVariantMap sessionMap = sessionOut.value(QStringLiteral("body")).toMap();
+  const QString sessionId = sessionMap.value(QStringLiteral("session_id")).toString();
+  const QString sessionWorker = sessionMap.value(QStringLiteral("worker_id")).toString();
+  if (sessionId.isEmpty() || sessionWorker != pool_worker_id_ || staleGeneration(generation)) {
+    out[QStringLiteral("error")] = tr("Measurement session was not created for this worker");
+    return out;
+  }
+
+  constexpr qint64 kTargetPhaseMs = 1200;
+  constexpr int kMaxRequestsPerPhase = 64;
+  constexpr qint64 kMaxPhaseBytes = 64LL * 1024 * 1024;
+
+  // Download: count bytes actually delivered by the pool probe. The pool
+  // independently records the same bytes and computes the reported Mbps.
+  qint64 downloadBytes = 0;
+  int downloadRequests = 0;
+  QByteArray downloadProofChain;
+  qint64 phaseStart = QDateTime::currentMSecsSinceEpoch();
+  while (QDateTime::currentMSecsSinceEpoch() - phaseStart < kTargetPhaseMs &&
+         downloadRequests < kMaxRequestsPerPhase && downloadBytes < kMaxPhaseBytes) {
+    QNetworkRequest request = makeRequest(requestUrl(QStringLiteral("/api/speedtest/garbage?session=%1&ckSize=1")
+                                                         .arg(QString::fromUtf8(QUrl::toPercentEncoding(sessionId)))));
+    QByteArray body;
+    if (!waitForReply(pool_network_->get(request), 8000, &body)) {
+      out[QStringLiteral("error")] = tr("Download probe failed");
+      return out;
+    }
+    // Prove actual receipt of the pool-generated random bytes. The pool stores
+    // the same per-response hashes and verifies this chain at finish.
+    downloadProofChain.append(QCryptographicHash::hash(body, QCryptographicHash::Sha256).toHex());
+    downloadBytes += body.size();
+    ++downloadRequests;
+    if (staleGeneration(generation)) {
+      out[QStringLiteral("error")] = tr("PoI stopped during measurement");
+      return out;
+    }
+  }
+  const qint64 downloadMs = QDateTime::currentMSecsSinceEpoch() - phaseStart;
+  if (downloadBytes < 128 * 1024 || downloadMs < 50) {
+    out[QStringLiteral("error")] = tr("Download probe did not transfer enough data");
+    return out;
+  }
+
+  // Upload: the pool counts discarded request bodies on its own socket.
+  const QByteArray payload(1024 * 1024, static_cast<char>(0x5a));
+  qint64 uploadBytes = 0;
+  int uploadRequests = 0;
+  phaseStart = QDateTime::currentMSecsSinceEpoch();
+  while (QDateTime::currentMSecsSinceEpoch() - phaseStart < kTargetPhaseMs &&
+         uploadRequests < kMaxRequestsPerPhase && uploadBytes < kMaxPhaseBytes) {
+    QNetworkRequest request = makeRequest(requestUrl(QStringLiteral("/api/speedtest/empty?session=%1")
+                                                         .arg(QString::fromUtf8(QUrl::toPercentEncoding(sessionId)))));
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/octet-stream"));
+    if (!waitForReply(pool_network_->post(request, payload), 8000, nullptr)) {
+      out[QStringLiteral("error")] = tr("Upload probe failed");
+      return out;
+    }
+    uploadBytes += payload.size();
+    ++uploadRequests;
+    if (staleGeneration(generation)) {
+      out[QStringLiteral("error")] = tr("PoI stopped during measurement");
+      return out;
+    }
+  }
+  const qint64 uploadMs = QDateTime::currentMSecsSinceEpoch() - phaseStart;
+  if (uploadBytes < 128 * 1024 || uploadMs < 50) {
+    out[QStringLiteral("error")] = tr("Upload probe did not transfer enough data");
+    return out;
+  }
+
+  // RTT and jitter are measured by the pool with an issued/echoed token. The
+  // wallet never supplies these values, so they cannot be self-reported.
+  const QString pingPath = QStringLiteral("/api/speedtest/ping?session=%1")
+                               .arg(QString::fromUtf8(QUrl::toPercentEncoding(sessionId)));
+  for (int i = 0; i < 3; ++i) {
+    QNetworkRequest request = makeRequest(requestUrl(pingPath));
+    QByteArray pingBody;
+    if (!waitForReply(pool_network_->get(request), 5000, &pingBody)) continue;
+    QJsonParseError parseError;
+    const QJsonDocument pingDoc = QJsonDocument::fromJson(pingBody, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !pingDoc.isObject()) continue;
+    const QString token = pingDoc.object().value(QStringLiteral("ping_token")).toString();
+    if (token.isEmpty()) continue;
+    QJsonObject echo;
+    echo[QStringLiteral("ping_token")] = token;
+    const QVariantMap echoOut = poolRequest(QStringLiteral("POST"), pingPath, echo);
+    if (!echoOut.value(QStringLiteral("ok")).toBool()) continue;
+    if (staleGeneration(generation)) {
+      out[QStringLiteral("error")] = tr("PoI stopped during measurement");
+      return out;
+    }
+  }
+
+  QJsonObject finish;
+  finish[QStringLiteral("session_id")] = sessionId;
+  finish[QStringLiteral("worker_id")] = pool_worker_id_;
+  finish[QStringLiteral("auth_token")] = mining_.poolAuthToken;
+  finish[QStringLiteral("download_proof")] =
+      QString::fromLatin1(QCryptographicHash::hash(downloadProofChain, QCryptographicHash::Sha256).toHex());
+  const QVariantMap finishOut = poolRequest(QStringLiteral("POST"), QStringLiteral("/api/speedtest/finish"), finish);
+  if (!finishOut.value(QStringLiteral("ok")).toBool()) {
+    out[QStringLiteral("error")] = variantText(finishOut.value(QStringLiteral("error")), tr("Unable to finish measurement"));
+    return out;
+  }
+
+  out[QStringLiteral("ok")] = true;
+  out[QStringLiteral("body")] = finishOut.value(QStringLiteral("body"));
+  return out;
+}
+
+void WalletService::runPoolMeasurement() {
+  const quint64 generation = mining_generation_;
+  if (staleGeneration(generation) || pool_worker_id_.isEmpty() || pool_measurement_running_) return;
+  pool_measurement_running_ = true;
+
+  const QVariantMap result = measurePoolThroughput();
+  if (staleGeneration(generation)) {
+    pool_measurement_running_ = false;
+    return;
+  }
+  const QVariantMap body = result.value(QStringLiteral("body")).toMap();
+  const double dl = variantNumber(body.value(QStringLiteral("measured_download_mbps")));
+  const double ul = variantNumber(body.value(QStringLiteral("measured_upload_mbps")));
+  const bool verified = result.value(QStringLiteral("ok")).toBool() &&
+      body.value(QStringLiteral("value_source")).toString() == QStringLiteral("pool_observed") &&
+      body.value(QStringLiteral("download_proof_verified")).toBool() && dl > 0.0 && ul > 0.0;
+  if (verified) {
+    measured_download_mbps_ = dl;
+    measured_upload_mbps_ = ul;
+    measured_rtt_ms_ = variantNumber(body.value(QStringLiteral("measured_rtt_ms")));
+    measured_jitter_ms_ = variantNumber(body.value(QStringLiteral("measured_jitter_ms")));
+    measurement_status_ = QStringLiteral("measured");
+    measurement_warning_ = body.value(QStringLiteral("declaration_warning")).toString();
+    measurement_error_.clear();
+    audit(QStringLiteral("pool_speedtest"), QStringLiteral("download=%1 Mbps upload=%2 Mbps check=%3 source=%4")
+                                                .arg(measured_download_mbps_, 0, 'f', 2)
+                                                .arg(measured_upload_mbps_, 0, 'f', 2)
+                                                .arg(body.value(QStringLiteral("declaration_status")).toString())
+                                                .arg(body.value(QStringLiteral("rtt_source")).toString()));
+  } else {
+    measured_download_mbps_ = -1.0;
+    measured_upload_mbps_ = -1.0;
+    measured_rtt_ms_ = -1.0;
+    measured_jitter_ms_ = -1.0;
+    measurement_status_ = QStringLiteral("failed");
+    measurement_warning_.clear();
+    measurement_error_ = variantText(result.value(QStringLiteral("error")),
+                                     tr("Pool measurement was not verified"));
+    audit(QStringLiteral("pool_speedtest_failed"), measurement_error_);
+  }
+  pool_measurement_running_ = false;
+  emit miningChanged();
+}
+
+void WalletService::refreshPoolStatus() {
+  // Stop revokes authority: drop every locally cached measurement so a stale
+  // probe result cannot be mistaken for a verified live value.
+  if (!mining_.enabled) {
+    measured_download_mbps_ = -1.0;
+    measured_upload_mbps_ = -1.0;
+    measured_rtt_ms_ = -1.0;
+    measured_jitter_ms_ = -1.0;
+    measurement_status_ = QStringLiteral("not_available");
+    measurement_warning_.clear();
+    measurement_error_.clear();
+  }
+  // Keep refreshing after Stop: rolling rates must be allowed to decay from
+  // the pool window instead of freezing at the last submitted value.
+  if (pool_worker_id_.isEmpty()) return;
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  if (pool_last_refresh_ms_ > 0 && now - pool_last_refresh_ms_ < 60000) return;
+  pool_last_refresh_ms_ = now;
+  const QString path = QStringLiteral("/api/poi/worker?worker_id=") +
+                       QString::fromUtf8(QUrl::toPercentEncoding(pool_worker_id_));
+  const QVariantMap out = poolRequest(QStringLiteral("GET"), path, QJsonObject());
+  if (!out.value(QStringLiteral("ok")).toBool()) {
+    pool_status_ = QStringLiteral("Pool API unavailable");
+    pool_last_error_ = out.value(QStringLiteral("error")).toString();
+    return;
+  }
+
+  const QVariantMap body = out.value(QStringLiteral("body")).toMap();
+  const QVariantMap worker = body.value(QStringLiteral("worker")).toMap();
+  const QVariantMap totals = body.value(QStringLiteral("totals")).toMap();
+  if (!worker.isEmpty()) {
+    const bool active = worker.value(QStringLiteral("active")).toBool();
+    pool_status_ = !active ? QStringLiteral("Offline")
+                           : (pool_session_authorized_ ? QStringLiteral("Session authorized")
+                                                      : QStringLiteral("Online"));
+    pool_last_seen_ms_ = worker.value(QStringLiteral("last_seen")).toLongLong();
+    pool_last_error_.clear();
+    const QString storedStatus = worker.value(QStringLiteral("measurement_status")).toString();
+    const qint64 storedTs = worker.value(QStringLiteral("measurement_ts")).toLongLong();
+    const double storedDl = variantNumber(worker.value(QStringLiteral("measured_download_mbps")));
+    const double storedUl = variantNumber(worker.value(QStringLiteral("measured_upload_mbps")));
+    // Match Core's measurement TTL: a pool record older than 180 s must not
+    // resurrect a value that should already have expired.
+    constexpr qint64 kMeasurementFreshMs = 180LL * 1000;
+    const bool fresh = storedStatus == QStringLiteral("measured") && storedTs > 0 &&
+        QDateTime::currentMSecsSinceEpoch() - storedTs <= kMeasurementFreshMs &&
+        storedDl > 0.0 && storedUl > 0.0 && mining_.enabled && poi_running_;
+    if (!pool_measurement_running_) {
+      if (fresh) {
+        measurement_status_ = QStringLiteral("measured");
+        measured_download_mbps_ = storedDl;
+        measured_upload_mbps_ = storedUl;
+        measured_rtt_ms_ = variantNumber(worker.value(QStringLiteral("measured_rtt_ms")));
+        measured_jitter_ms_ = variantNumber(worker.value(QStringLiteral("measured_jitter_ms")));
+        measurement_warning_ = worker.value(QStringLiteral("declaration_warning")).toString();
+        measurement_error_.clear();
+      } else {
+        measured_download_mbps_ = -1.0;
+        measured_upload_mbps_ = -1.0;
+        measured_rtt_ms_ = -1.0;
+        measured_jitter_ms_ = -1.0;
+        measurement_warning_.clear();
+        measurement_error_.clear();
+        if (!storedStatus.isEmpty()) {
+          measurement_status_ = storedStatus == QStringLiteral("measured")
+                                    ? QStringLiteral("not_available")
+                                    : storedStatus;
+        }
+      }
+    }
+  }
+  // While stopped, session counters stay at zero; cumulative accounting remains
+  // available through the dedicated cumulative fields below.
+  if (!totals.isEmpty() && mining_.enabled) {
+    pool_shares_ = totals.value(QStringLiteral("shares")).toInt();
+    pool_units_ = totals.value(QStringLiteral("units")).toULongLong();
+  }
+  pool_poi_rate_ = body.value(QStringLiteral("poi_rate")).toDouble();
+  pool_share_rate_ = body.value(QStringLiteral("share_rate")).toDouble();
+  pool_network_poi_rate_ = body.value(QStringLiteral("network_poi_rate")).toDouble();
+  pool_network_poi_target_ = body.value(QStringLiteral("network_poi_target")).toDouble();
+  // Deliberately ignore the pool's cumulative_* counters here: the Qt model
+  // uses local cumulative accounting only.
+  emit miningChanged();
+}
+
+void WalletService::startPoolShareTimer() {
+  if (!pool_share_timer_) {
+    pool_share_timer_ = new QTimer(this);
+    pool_share_timer_->setSingleShot(false);
+    QObject::connect(pool_share_timer_, &QTimer::timeout, this, [this]() { (void)submitPoolShare(); });
+  }
+  if (!pool_share_timer_->isActive()) pool_share_timer_->start(60000);
+
+  // Re-probe the pool on the same 60 s cadence as share submission so the
+  // informational probe values keep changing with current network conditions.
+  // The declared limit is never used as a live speed; only pool-counted bytes
+  // become an attested sample.
+  if (!pool_measurement_timer_) {
+    pool_measurement_timer_ = new QTimer(this);
+    pool_measurement_timer_->setSingleShot(false);
+    QObject::connect(pool_measurement_timer_, &QTimer::timeout, this, [this]() { runPoolMeasurement(); });
+  }
+  if (!pool_measurement_timer_->isActive()) pool_measurement_timer_->start(60000);
+}
+
+void WalletService::stopPoolShareTimer() {
+  if (pool_share_timer_ && pool_share_timer_->isActive()) pool_share_timer_->stop();
+  if (pool_measurement_timer_ && pool_measurement_timer_->isActive()) pool_measurement_timer_->stop();
 }
 
 void WalletService::saveMiningConfig() const {
@@ -720,27 +1551,20 @@ void WalletService::saveMiningConfig() const {
   s.setValue("mining/bandwidthValue", static_cast<qulonglong>(mining_.bandwidthValue));
   s.setValue("mining/bandwidthUnit", mining_.bandwidthUnit.toUpper());
   s.setValue("mining/domain", mining_.domain.trimmed());
+  s.setValue("mining/poolApiUrl", mining_.poolApiUrl.trimmed());
+  s.setValue("mining/workerName", mining_.workerName.trimmed());
+  s.setValue("mining/poolAuthToken", mining_.poolAuthToken.trimmed());
   s.setValue("wallet/treasury_address", treasury_address_);
   s.setValue("wallet/auto_sweep_treasury", auto_sweep_treasury_);
   s.sync();
 }
 
 QVariantMap WalletService::startPoi() {
+  ++mining_generation_;
   MiningSettings s = mining_;
   s.enabled = true;
   setMiningSettings(s);
-  std::unordered_map<std::string, std::string> params{{"bandwidth_bytes", std::to_string(mining_.bandwidthBytes())},
-                                                     {"bandwidth_value", std::to_string(mining_.bandwidthValue)},
-                                                     {"bandwidth_unit", mining_.bandwidthUnit.toStdString()}};
-  if (!mining_.domain.trimmed().isEmpty()) params["domain"] = mining_.domain.trimmed().toStdString();
-  const auto reward = address().trimmed();
-  if (!reward.isEmpty()) {
-    params["reward_address"] = reward.toStdString();
-    params["owner_address"] = reward.toStdString();
-  }
-  params["participant"] = reward.isEmpty() ? "local" : reward.toStdString();
-  params["machine_id"] = QSysInfo::machineHostName().toStdString();
-  auto r = nodeCall("startpoi", params);
+  auto r = nodeCall("startpoi", poiStartParams());
   QVariantMap out;
   if (r.ok()) {
     poi_running_ = true;
@@ -759,15 +1583,36 @@ QVariantMap WalletService::startPoi() {
     out["status"] = "Not Available";
     emit message(tr("PoI start RPC not available; setting saved locally."), true);
   }
+
+  const QVariantMap registered = registerPoolWorker();
+  out["pool_registered"] = registered.value(QStringLiteral("ok")).toBool();
+  out["pool_worker_id"] = pool_worker_id_;
+  out["pool_status"] = pool_status_;
+  // A Start is not a contribution. The share is submitted only after a full
+  // contribution interval, so rapid Start/Stop cycles cannot mint accounting
+  // entries or authorize a production session by themselves.
+  out["pool_share_submitted"] = false;
+  out["pool_session_authorized"] = false;
+  out["session_status"] = QStringLiteral("Pending contribution interval");
+  if (!out["pool_registered"].toBool()) out["pool_error"] = registered.value(QStringLiteral("error")).toString();
   emit miningChanged();
   return out;
 }
 
 QVariantMap WalletService::stopPoi() {
+  ++mining_generation_;
   MiningSettings s = mining_;
   s.enabled = false;
   setMiningSettings(s);
-  auto r = nodeCall("stoppoi", {});
+  // Stop is participant-scoped and identity-bound, matching startpoi. An
+  // unauthenticated empty call is rejected for wallets with a reward address.
+  auto params = poiIdentityParams(address().trimmed());
+  const auto reward = address().trimmed();
+  if (!reward.isEmpty()) {
+    params["reward_address"] = reward.toStdString();
+    params["owner_address"] = reward.toStdString();
+  }
+  auto r = nodeCall("stoppoi", params);
   QVariantMap out;
   if (r.ok()) {
     poi_running_ = false;
@@ -790,6 +1635,7 @@ QVariantMap WalletService::stopPoi() {
 }
 
 QVariantMap WalletService::miningStatus() {
+  refreshPoolStatus();
   QVariantMap out;
   out["enabled"] = mining_.enabled;
   out["running"] = poi_running_;
@@ -797,16 +1643,101 @@ QVariantMap WalletService::miningStatus() {
   out["bandwidth_unit"] = mining_.bandwidthUnit;
   out["bandwidth_bytes"] = static_cast<qulonglong>(mining_.bandwidthBytes());
   out["display_limit"] = mining_.displayLimit();
+  out["declared_mbps"] = mining_.declaredMbps();
+  // Local, informational LibreSpeed-style probe results. These are not the
+  // authoritative PoI values; the Core verified fields are merged below.
+  out["measured_download_mbps"] = measured_download_mbps_ >= 0.0 ? measured_download_mbps_ : QVariant();
+  out["measured_upload_mbps"] = measured_upload_mbps_ >= 0.0 ? measured_upload_mbps_ : QVariant();
+  out["measured_rtt_ms"] = measured_rtt_ms_ >= 0.0 ? measured_rtt_ms_ : QVariant();
+  out["measured_jitter_ms"] = measured_jitter_ms_ >= 0.0 ? measured_jitter_ms_ : QVariant();
+  out["local_probe_status"] = measurement_status_;
+  out["capacity_warning"] = measurement_warning_;
+  out["measurement_error"] = measurement_error_;
   out["domain"] = mining_.domain;
+  out["pool_api_url"] = mining_.poolApiUrl;
+  out["pool_worker_name"] = mining_.workerName;
+  out["pool_worker_id"] = pool_worker_id_;
+  out["pool_status"] = pool_status_;
+  out["pool_error"] = pool_last_error_;
+  const bool activeSession = mining_.enabled && poi_running_;
+  out["pool_shares"] = activeSession ? pool_shares_ : 0;
+  out["pool_units"] = activeSession ? static_cast<qulonglong>(pool_units_) : 0;
+  out["pool_last_seen_ms"] = pool_last_seen_ms_;
+  out["pool_session_authorized"] = pool_session_authorized_;
+  out["pool_session_status"] = pool_session_status_;
+  out["pool_session_error"] = pool_session_error_;
+  out["pool_session_epoch"] = pool_session_epoch_;
+  out["pool_certificate_hash"] = pool_certificate_hash_;
+  out["poi_contribution_rate"] = activeSession ? pool_poi_rate_ : 0.0;
+  out["share_rate"] = activeSession ? pool_share_rate_ : 0.0;
+  out["network_poi_rate"] = pool_network_poi_rate_;
+  out["network_poi_target"] = pool_network_poi_target_;
+  out["cumulative_units"] = local_cumulative_units_;
+  out["cumulative_shares"] = local_cumulative_shares_;
+  out["cumulative_units_as_speed"] = QStringLiteral("false");
+  out["cumulative_source"] = QStringLiteral("local_wallet_accounting");
+
+  // Initialise the authoritative Core fields with explicit unavailable values.
+  // A stopped worker, a failed getpoiinfo call, or a missing field must never
+  // leave a previously verified value visible in the QML model.
+  const QString unavailable = QStringLiteral("not_available");
+  const auto clearVerifiedFields = [&out, &unavailable]() {
+    out["poi_power_bytes_per_sec"] = unavailable;
+    out["poi_power_display"] = unavailable;
+    out["measured_download_bytes_per_sec"] = unavailable;
+    out["measured_download_display"] = unavailable;
+    out["measured_upload_bytes_per_sec"] = unavailable;
+    out["measured_upload_display"] = unavailable;
+    out["measurement_availability"] = unavailable;
+    out["measurement_status"] = unavailable;
+    out["measurement_source"] = unavailable;
+    out["measurement_age_seconds"] = unavailable;
+    out["measurement_sample_at_ms"] = unavailable;
+    out["measurement_sample_count"] = unavailable;
+    out["measurement_reason"] = unavailable;
+    // Declared capacity and threshold are configuration only, never PoI Power
+    // or a live speed. They are cleared too until Core reports verified data.
+    out["declared_capacity_bytes"] = unavailable;
+    out["declared_capacity_display"] = unavailable;
+    out["poi_threshold_bytes"] = unavailable;
+    out["poi_threshold_display"] = unavailable;
+    out["cumulative_visibility"] = QStringLiteral("internal");
+  };
+  clearVerifiedFields();
   out["node_online"] = node_online_;
   out["connected_peers"] = connection_count_;
   out["backend_supported"] = false;
-  out["backend_note"] = tr("Bandwidth limit/domain is stored in the Qt wallet config. PoI backend enforcement/control requires RPC/daemon support.");
+  out["backend_note"] = tr("Node PoI control uses RPC. Worker registration and share accounting use the MiningPool HTTP API at %1.").arg(mining_.poolApiUrl);
   auto r = nodeCall("getpoiinfo", {});
   if (r.ok()) {
     out["poi_available"] = true;
     out["backend_supported"] = true;
     const auto& res = r.value().result;
+    // Merge Core getpoiinfo's authoritative verified fields with their original
+    // names. Stop revokes authority locally, so even a lagging node response
+    // cannot keep a verified value on screen after Stop.
+    const bool coreVerified = activeSession &&
+        coreField(res, "measurement_status") == QStringLiteral("pool_verified");
+    if (coreVerified) {
+      out["poi_power_bytes_per_sec"] = coreField(res, "poi_power_bytes_per_sec");
+      out["poi_power_display"] = coreField(res, "poi_power_display");
+      out["measured_download_bytes_per_sec"] = coreField(res, "measured_download_bytes_per_sec");
+      out["measured_download_display"] = coreField(res, "measured_download_display");
+      out["measured_upload_bytes_per_sec"] = coreField(res, "measured_upload_bytes_per_sec");
+      out["measured_upload_display"] = coreField(res, "measured_upload_display");
+      out["measurement_availability"] = coreField(res, "measurement_availability");
+      out["measurement_status"] = QStringLiteral("pool_verified");
+      out["measurement_source"] = coreField(res, "measurement_source");
+      out["measurement_age_seconds"] = coreField(res, "measurement_age_seconds");
+      out["measurement_sample_at_ms"] = coreField(res, "measurement_sample_at_ms");
+      out["measurement_sample_count"] = coreField(res, "measurement_sample_count");
+      out["measurement_reason"] = coreField(res, "measurement_reason");
+      out["declared_capacity_bytes"] = coreField(res, "declared_capacity_bytes");
+      out["declared_capacity_display"] = coreField(res, "declared_capacity_display");
+      out["poi_threshold_bytes"] = coreField(res, "poi_threshold_bytes");
+      out["poi_threshold_display"] = coreField(res, "poi_threshold_display");
+      out["cumulative_visibility"] = coreField(res, "cumulative_visibility");
+    }
     out["poi_status"] = QString::fromStdString(res.count("status") ? res.at("status") : "ok");
     out["poi_score"] = QString::fromStdString(res.count("score") ? res.at("score") : "Not Available");
     out["poi_epoch"] = QString::fromStdString(res.count("epoch") ? res.at("epoch") : "Not Available");
@@ -824,8 +1755,43 @@ QVariantMap WalletService::miningStatus() {
     out["poi_network_bandwidth_mbps"] = QString::fromStdString(res.count("poi_network_bandwidth_mbps") ? res.at("poi_network_bandwidth_mbps") : "Not Available");
     out["poi_network_bandwidth_display"] = QString::fromStdString(res.count("poi_network_bandwidth_display") ? res.at("poi_network_bandwidth_display") : "Not Available");
     out["poi_bandwidth_unit"] = QString::fromStdString(res.count("poi_bandwidth_unit") ? res.at("poi_bandwidth_unit") : "Mbps");
+    out["poi_total_verified_capacity_mbps"] = QString::fromStdString(res.count("total_verified_capacity_mbps") ? res.at("total_verified_capacity_mbps") : "Not Available");
+    out["poi_difficulty"] = QString::fromStdString(res.count("difficulty") ? res.at("difficulty") : "Not Available");
+    out["poi_verifiers_total"] = QString::fromStdString(res.count("verifiers_total") ? res.at("verifiers_total") : "Not Available");
+    out["poi_verifiers_online"] = QString::fromStdString(res.count("verifiers_online") ? res.at("verifiers_online") : "Not Available");
+    out["poi_finalized_height"] = QString::fromStdString(res.count("finalized_height") ? res.at("finalized_height") : "Not Available");
+    out["poi_finalized_hash"] = QString::fromStdString(res.count("finalized_hash") ? res.at("finalized_hash") : "Not Available");
+    out["poi_finality_status"] = QString::fromStdString(res.count("finality_status") ? res.at("finality_status") : "Not Available");
+    out["poi_finality_quorum"] = QString::fromStdString(res.count("finality_quorum") ? res.at("finality_quorum") : "Not Available");
+    out["poi_aggregator_cert_hash"] = QString::fromStdString(res.count("aggregator_cert_hash") ? res.at("aggregator_cert_hash") : "Not Available");
+    out["poi_aggregator_verified"] = QString::fromStdString(res.count("aggregator_verified") ? res.at("aggregator_verified") : "false");
+    out["poi_bft_finalized"] = QString::fromStdString(res.count("bft_finalized") ? res.at("bft_finalized") : "false");
+    out["poi_bft_finalized_height"] = QString::fromStdString(res.count("bft_finalized_height") ? res.at("bft_finalized_height") : "Not Available");
+    out["poi_bft_finalized_hash"] = QString::fromStdString(res.count("bft_finalized_hash") ? res.at("bft_finalized_hash") : "Not Available");
     out["score_formula_version"] = QString::fromStdString(res.count("score_formula_version") ? res.at("score_formula_version") : "Not Available");
     out["score_weights"] = QString::fromStdString(res.count("score_weights") ? res.at("score_weights") : "Not Available");
+    auto nodeField = [&res](const char* key) -> QString {
+      const auto it = res.find(key);
+      return it == res.end() ? QStringLiteral("Not Available") : QString::fromStdString(it->second);
+    };
+    out["node_pool_session_required"] = nodeField("pool_session_required");
+    out["node_fail_closed"] = nodeField("fail_closed");
+    out["node_pool_session_authorized"] = nodeField("pool_session_authorized");
+    out["node_producer_mode"] = nodeField("producer_mode");
+    out["node_finality_model"] = nodeField("finality_model");
+    out["node_finality_status"] = nodeField("finality_status");
+    out["node_aggregator_finalized"] = nodeField("aggregator_finalized");
+    out["node_bft_role"] = nodeField("bft_role");
+    out["node_poi_contribution_rate"] = nodeField("poi_contribution_rate");
+    out["node_network_poi_rate"] = nodeField("network_poi_rate");
+    out["node_network_poi_target"] = nodeField("network_poi_target");
+    out["node_cumulative_units"] = nodeField("cumulative_units");
+    out["node_cumulative_shares"] = nodeField("cumulative_shares");
+    if (res.count("pool_session_authorized") != 0) {
+      pool_session_authorized_ = res.at("pool_session_authorized") == "true";
+      pool_session_status_ = pool_session_authorized_ ? QStringLiteral("Authorized")
+                                                      : QStringLiteral("Not authorized");
+    }
   } else {
     out["poi_available"] = false;
     out["poi_status"] = "Not Available";

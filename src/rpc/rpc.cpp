@@ -4,6 +4,7 @@
 #include <sstream>
 
 namespace phantomx::rpc {
+extern thread_local std::string g_rpc_remote_ip;
 namespace {
 
 std::string json_escape(const std::string& in) {
@@ -16,7 +17,18 @@ std::string json_escape(const std::string& in) {
       case '\n': out += "\\n"; break;
       case '\r': out += "\\r"; break;
       case '\t': out += "\\t"; break;
-      default: out += c; break;
+      default:
+        // JSON strings must escape every C0 control character. Node RPC
+        // results include binary protocol tags such as "PHXVERPOP\1".
+        if (static_cast<unsigned char>(c) < 0x20) {
+          static const char* hex = "0123456789abcdef";
+          out += "\\u00";
+          out += hex[(static_cast<unsigned char>(c) >> 4) & 0x0f];
+          out += hex[static_cast<unsigned char>(c) & 0x0f];
+        } else {
+          out += c;
+        }
+        break;
     }
   }
   return out;
@@ -50,6 +62,10 @@ bool RpcServer::authorized(const RpcUser& user, const std::string& method) const
 }
 
 bool RpcServer::rate_limited(const std::string& user, std::uint64_t now_seconds) {
+  // Local wallet/pool processes share the daemon's RPC token and legitimately
+  // issue bursts (block backfill plus nested sendmany UTXO calls). Remote
+  // clients stay rate limited; loopback is trusted by the bind configuration.
+  if (g_rpc_remote_ip == "127.0.0.1" || g_rpc_remote_ip == "::1") return false;
   auto& times = request_times_[user];
   const std::uint64_t cutoff = now_seconds > window_seconds_ ? (now_seconds - window_seconds_) : 0;
   times.erase(std::remove_if(times.begin(), times.end(), [&](std::uint64_t t) { return t < cutoff; }), times.end());
@@ -155,7 +171,7 @@ void register_default_methods(RpcServer& server) {
   reg("getblockhash", "foundation"); reg("gettransaction", "foundation"); reg("sendrawtransaction", "foundation");
   // Wallet
   reg("getnewaddress", "foundation"); reg("getbalance", "foundation"); reg("listtransactions", "foundation");
-  reg("sendtoaddress", "foundation"); reg("backupwallet", "foundation");
+  reg("sendtoaddress", "foundation"); reg("sendmany", "foundation"); reg("backupwallet", "foundation");
   // PoI
   reg("getpoistats", "foundation"); reg("getcontributions", "foundation"); reg("getpoievidence", "foundation"); reg("getepochinfo", "foundation");
   // Verifier

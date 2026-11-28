@@ -76,22 +76,22 @@ Result<RawRequest> parse_request(const std::string& raw) {
     req.token = json_string_value(token);
   }
   json_t* params = json_object_get(root, "params");
-  if (params != nullptr) {
-    if (!json_is_object(params)) {
-      json_decref(root);
-      return MakeError(ErrorCode::kInvalidArgument, "params must be an object");
-    }
+  if (params != nullptr && json_is_object(params)) {
     const char* key = nullptr;
     json_t* value = nullptr;
     json_object_foreach(params, key, value) {
       if (json_is_string(value)) {
         req.params[key] = json_string_value(value);
       } else if (json_is_integer(value)) {
-        // Handlers parse many params with std::stoull; coercing booleans,
-        // reals, or null would turn an omitted/default value into an error.
         req.params[key] = std::to_string(json_integer_value(value));
       }
     }
+  } else if (params != nullptr && json_is_array(params)) {
+    // Accept JSON-RPC 1.0-style positional params from generic clients (e.g. MiningPool).
+    // PhantomX handlers use named params; ignore positional values.
+  } else if (params != nullptr) {
+    json_decref(root);
+    return MakeError(ErrorCode::kInvalidArgument, "params must be an object or array");
   }
   json_decref(root);
   if (req.method.empty()) return MakeError(ErrorCode::kInvalidArgument, "missing method");
@@ -157,6 +157,21 @@ std::string peer_ip_from_fd(socket_t fd) {
   return std::string(buf);
 }
 
+static std::string base64_decode(const std::string& in) {
+  static const std::string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  std::vector<int> T(256, -1);
+  for (int i = 0; i < 64; i++) T[(unsigned char)chars[i]] = i;
+  int val = 0, bits = -8;
+  for (unsigned char c : in) {
+    if (T[c] == -1) break;
+    val = (val << 6) + T[c];
+    bits += 6;
+    if (bits >= 0) { out.push_back(static_cast<char>((val >> bits) & 0xFF)); bits -= 8; }
+  }
+  return out;
+}
+
 void handle_connection(socket_t fd, RpcServer& server, const std::vector<std::string>& allow_ips) {
   const auto peer_ip = peer_ip_from_fd(fd);
   if (!ip_allowed(peer_ip, allow_ips)) {
@@ -199,6 +214,26 @@ void handle_connection(socket_t fd, RpcServer& server, const std::vector<std::st
   }
   const std::string body = raw.substr(header_end == std::string::npos ? 0 : header_end,
                                       raw.size() - (header_end == std::string::npos ? 0 : header_end));
+  std::string header_token;
+  if (header_end != std::string::npos) {
+    auto lower = raw.substr(0, header_end);
+    for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const auto pos = lower.find("authorization:");
+    if (pos != std::string::npos) {
+      auto start = raw.find(':', pos) + 1;
+      auto end = raw.find("\r\n", start);
+      std::string val = raw.substr(start, (end == std::string::npos ? raw.size() : end) - start);
+      // trim
+      while (!val.empty() && (val.front()==' '||val.front()=='\t')) val.erase(val.begin());
+      while (!val.empty() && (val.back()==' '||val.back()=='\t'||val.back()=='\r'||val.back()=='\n')) val.pop_back();
+      if (val.rfind("Basic ", 0) == 0 || val.rfind("basic ", 0) == 0) {
+        std::string decoded = base64_decode(val.substr(6));
+        auto colon = decoded.find(':');
+        if (colon != std::string::npos) header_token = decoded.substr(colon + 1);
+        else header_token = decoded;
+      }
+    }
+  }
   auto request = parse_request(body);
   if (!request.ok()) {
     respond_bad_request(fd);
@@ -208,6 +243,7 @@ void handle_connection(socket_t fd, RpcServer& server, const std::vector<std::st
   req.id = request.value().id;
   req.method = request.value().method;
   req.auth_token = request.value().token;
+  if (req.auth_token.empty()) req.auth_token = header_token;
   req.params = request.value().params;
   g_rpc_remote_ip = peer_ip;
   const auto now = static_cast<std::uint64_t>(std::time(nullptr));

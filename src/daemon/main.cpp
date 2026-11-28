@@ -36,7 +36,7 @@ namespace {
 constexpr const char* kName = "phantomxd";
 constexpr const char* kVersion = "0.1.0";
 constexpr std::uint64_t kMaxViewJump = 16;
-[[maybe_unused]] std::uint16_t get_port(const phantomx::ParsedArgs& a, const char* key, std::uint16_t fallback) {
+[[maybe_unused]] [[maybe_unused]] std::uint16_t get_port(const phantomx::ParsedArgs& a, const char* key, std::uint16_t fallback) {
   const auto it = a.options.find(key);
   return it == a.options.end() || it->second.empty() ? fallback : static_cast<std::uint16_t>(std::stoul(it->second));
 }

@@ -39,8 +39,8 @@ Item {
                 Text { Layout.preferredWidth: Theme.formLabelWidth; text: qsTr("To"); color: Theme.text; font.pixelSize: Theme.fontBody; elide: Text.ElideRight }
                 AppInput { id: toInput; Layout.fillWidth: true; placeholderText: qsTr("PhantomX destination address") }
 
-                Text { Layout.preferredWidth: Theme.formLabelWidth; text: qsTr("Amount (atoms)"); color: Theme.text; font.pixelSize: Theme.fontBody; elide: Text.ElideRight }
-                AppInput { id: amountInput; Layout.fillWidth: true; placeholderText: qsTr("100000000 = 1 PHX") }
+                Text { Layout.preferredWidth: Theme.formLabelWidth; text: qsTr("Amount (PHX)"); color: Theme.text; font.pixelSize: Theme.fontBody; elide: Text.ElideRight }
+                AppInput { id: amountInput; Layout.fillWidth: true; placeholderText: qsTr("Example: 10") }
 
                 Text { Layout.preferredWidth: Theme.formLabelWidth; text: qsTr("Fee preset"); color: Theme.text; font.pixelSize: Theme.fontBody; elide: Text.ElideRight }
                 AppComboBox {

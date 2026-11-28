@@ -1,11 +1,17 @@
 #include "WalletBridge.hpp"
 
+#include <algorithm>
+
 #include <QClipboard>
+#include <QDateTime>
 #include <QFileDialog>
 #include <QGuiApplication>
+#include <QTimer>
 #include <QtGlobal>
 
 #include "WalletService.hpp"
+
+#include "phantomx/common/types.hpp"
 
 namespace {
 QString atomsToPhx(quint64 atoms) {
@@ -25,6 +31,12 @@ WalletBridge::WalletBridge(WalletService* service, QObject* parent) : QObject(pa
   connect(service_, &WalletService::networkChanged, this, [this]() { emit stateChanged(); });
   connect(service_, &WalletService::miningChanged, this, [this]() { refreshPoiState(); emit poiChanged(); });
   connect(service_, &WalletService::message, this, &WalletBridge::message);
+  // Advance the displayed Core measurement age once per second without an RPC
+  // call. Only Core's observed sample timestamp is used as the baseline.
+  poiAgeTimer_ = new QTimer(this);
+  poiAgeTimer_->setInterval(1000);
+  connect(poiAgeTimer_, &QTimer::timeout, this, &WalletBridge::tickPoiAge);
+  poiAgeTimer_->start();
   refreshPoiState();
 }
 
@@ -126,6 +138,13 @@ bool WalletBridge::poiRunning() const { return service_ && service_->poiRunning(
 int WalletBridge::poiBandwidthValue() const { return service_ ? static_cast<int>(service_->miningSettings().bandwidthValue) : 100; }
 QString WalletBridge::poiBandwidthUnit() const { return service_ ? service_->miningSettings().bandwidthUnit.toUpper() : QStringLiteral("MB"); }
 QString WalletBridge::poiDomain() const { return service_ ? service_->miningSettings().domain : QString(); }
+QString WalletBridge::poiPoolApiUrl() const { return service_ ? service_->miningSettings().poolApiUrl : QString(); }
+QString WalletBridge::poiWorkerName() const { return service_ ? service_->miningSettings().workerName : QString(); }
+QString WalletBridge::poiWorkerId() const { return poiStatus_.value(QStringLiteral("pool_worker_id")).toString(); }
+QString WalletBridge::poiPoolStatus() const { return na(poiStatus_.value(QStringLiteral("pool_status")).toString()); }
+QString WalletBridge::poiPoolError() const { return na(poiStatus_.value(QStringLiteral("pool_error")).toString()); }
+int WalletBridge::poiPoolShares() const { return poiStatus_.value(QStringLiteral("pool_shares")).toInt(); }
+qlonglong WalletBridge::poiPoolUnits() const { return poiStatus_.value(QStringLiteral("pool_units")).toLongLong(); }
 
 QString WalletBridge::poiPeersDisplay() const {
   if (!service_ || !service_->nodeOnline()) return QStringLiteral("—");
@@ -162,23 +181,92 @@ QVariantList WalletBridge::poiStatusRows() const {
 
   const bool running = service_ && service_->poiRunning();
   const bool enabled = m.enabled;
+  const QString unavailable = QStringLiteral("not_available");
+  const QString measurementStatus = s.value("measurement_status").toString();
+  const bool verified = running && enabled && measurementStatus == QStringLiteral("pool_verified");
+  // Before the first verified sample say so explicitly. After Stop the same
+  // rows show "Not Available" so no stale value can survive.
+  const QString awaiting = running && enabled ? QStringLiteral("Awaiting verified measurement")
+                                              : QStringLiteral("Not Available");
+  const auto verifiedValue = [&s, &unavailable, &verified, &awaiting](const char* key) {
+    if (!verified) return awaiting;
+    const QString value = s.value(QString::fromLatin1(key)).toString().trimmed();
+    return value.isEmpty() || value == unavailable ? awaiting : value;
+  };
   add(QStringLiteral("Connection"), QStringLiteral("Node"), on ? QStringLiteral("Online") : QStringLiteral("Offline"), on ? QStringLiteral("Online") : QStringLiteral("Offline"), on ? QStringLiteral("success") : QStringLiteral("warning"));
   add(QStringLiteral("Connection"), QStringLiteral("Connected Peers"), on ? QString::number(service_->connectionCount()) : QStringLiteral("—"));
   add(QStringLiteral("Connection"), QStringLiteral("PoI RPC"), na(s.value("poi_status").toString()), s.value("poi_available").toBool() ? QStringLiteral("Available") : QStringLiteral("Not Available"), s.value("poi_available").toBool() ? QStringLiteral("success") : QStringLiteral("muted"));
 
+  // Authoritative values from Core getpoiinfo. Declared bandwidth is never
+  // used here: it is configuration, not measured PoI Power.
+  const QString age = verifiedValue("measurement_age_seconds");
+  const bool numericAge = verified && !age.isEmpty() && age == QString::number(age.toDouble());
+  add(QStringLiteral("Verified PoI"), QStringLiteral("Verified PoI Power"), verifiedValue("poi_power_display"),
+      verified ? QStringLiteral("pool_verified") : QStringLiteral("Not Available"), verified ? QStringLiteral("success") : QStringLiteral("muted"));
+  add(QStringLiteral("Verified PoI"), QStringLiteral("Verified Download"), verifiedValue("measured_download_display"));
+  add(QStringLiteral("Verified PoI"), QStringLiteral("Verified Upload"), verifiedValue("measured_upload_display"));
+  add(QStringLiteral("Verified PoI"), QStringLiteral("Measurement age"), numericAge ? age + QStringLiteral(" s") : age);
+  add(QStringLiteral("Verified PoI"), QStringLiteral("Measurement source"), verifiedValue("measurement_source"));
+
   add(QStringLiteral("Performance"), QStringLiteral("Running"), running ? QStringLiteral("Yes") : QStringLiteral("No"), running ? QStringLiteral("Running") : QStringLiteral("Stopped"), running ? QStringLiteral("success") : QStringLiteral("muted"));
+  add(QStringLiteral("Performance"), QStringLiteral("PoI Contribution Rate"), QString::number(s.value("poi_contribution_rate").toDouble(), 'f', 2));
+  add(QStringLiteral("Performance"), QStringLiteral("Share Rate"), QString::number(s.value("share_rate").toDouble(), 'f', 2));
+  add(QStringLiteral("Performance"), QStringLiteral("Network Contribution Rate"), QString::number(s.value("network_poi_rate").toDouble(), 'f', 2));
+  add(QStringLiteral("Performance"), QStringLiteral("Network Contribution Target"), QString::number(s.value("network_poi_target").toDouble(), 'f', 2));
+  add(QStringLiteral("Performance"), QStringLiteral("Cumulative Units (accounting only, not a live speed)"), QString::number(s.value("cumulative_units").toULongLong()));
+  add(QStringLiteral("Performance"), QStringLiteral("Cumulative Shares (accounting only, not a live speed)"), QString::number(s.value("cumulative_shares").toULongLong()));
   add(QStringLiteral("Performance"), QStringLiteral("Score"), na(s.value("poi_score").toString()));
   add(QStringLiteral("Performance"), QStringLiteral("Bandwidth Score"), na(s.value("poi_score_bandwidth").toString()) == QStringLiteral("—") ? QStringLiteral("—") : na(s.value("poi_score_bandwidth").toString()) + QStringLiteral("%"));
-  add(QStringLiteral("Performance"), QStringLiteral("Latency Score"), na(s.value("poi_score_latency").toString()) == QStringLiteral("—") ? QStringLiteral("—") : na(s.value("poi_score_latency").toString()) + QStringLiteral("%"));
   add(QStringLiteral("Performance"), QStringLiteral("Uptime Score"), na(s.value("poi_score_uptime").toString()) == QStringLiteral("—") ? QStringLiteral("—") : na(s.value("poi_score_uptime").toString()) + QStringLiteral("%"));
-  add(QStringLiteral("Performance"), QStringLiteral("Latency"), na(s.value("poi_latency_ms").toString()) == QStringLiteral("—") ? QStringLiteral("—") : na(s.value("poi_latency_ms").toString()) + QStringLiteral(" ms"));
-  add(QStringLiteral("Performance"), QStringLiteral("Network Bandwidth"), na(s.value("poi_network_bandwidth_display").toString()));
+  // Prefer the pool-issued ping echo RTT. Core P2P RTT is only a fallback;
+  // declared latency is never used for this displayed value.
+  const QString poolRtt = na(s.value("measured_rtt_ms").toString());
+  const QString coreRtt = na(s.value("poi_latency_ms").toString());
+  const QString latency = poolRtt != QStringLiteral("—") ? poolRtt + QStringLiteral(" ms")
+                        : (coreRtt != QStringLiteral("—") ? coreRtt + QStringLiteral(" ms") : QStringLiteral("—"));
+  add(QStringLiteral("Performance"), QStringLiteral("Latency"), latency);
+  add(QStringLiteral("Performance"), QStringLiteral("Network declared bandwidth (configuration only)"), na(s.value("poi_network_bandwidth_display").toString()));
   add(QStringLiteral("Performance"), QStringLiteral("Epoch"), na(s.value("poi_epoch").toString()));
   add(QStringLiteral("Performance"), QStringLiteral("Active Miners"), na(s.value("poi_active_miners").toString()));
   add(QStringLiteral("Performance"), QStringLiteral("Target Block Interval"), na(s.value("poi_target_block_interval_ms").toString()) == QStringLiteral("—") ? QStringLiteral("—") : na(s.value("poi_target_block_interval_ms").toString()) + QStringLiteral(" ms"));
+  add(QStringLiteral("Capacity"), QStringLiteral("Total declared capacity (configuration only)"), na(s.value("poi_total_verified_capacity_mbps").toString()) == QStringLiteral("—") ? QStringLiteral("—") : na(s.value("poi_total_verified_capacity_mbps").toString()) + QStringLiteral(" Mbps"));
+  add(QStringLiteral("Capacity"), QStringLiteral("Difficulty"), na(s.value("poi_difficulty").toString()));
+  add(QStringLiteral("Verifier"), QStringLiteral("Verifiers Total"), na(s.value("poi_verifiers_total").toString()));
+  add(QStringLiteral("Verifier"), QStringLiteral("Verifiers Online"), na(s.value("poi_verifiers_online").toString()));
+  add(QStringLiteral("Verifier"), QStringLiteral("Finality Status"), na(s.value("poi_finality_status").toString()));
+  add(QStringLiteral("Verifier"), QStringLiteral("Finalized Height"), na(s.value("poi_finalized_height").toString()));
+  add(QStringLiteral("Verifier"), QStringLiteral("Finality Quorum"), na(s.value("poi_finality_quorum").toString()));
+  add(QStringLiteral("Aggregator"), QStringLiteral("Certificate Hash"), na(s.value("poi_aggregator_cert_hash").toString()));
+  add(QStringLiteral("Aggregator"), QStringLiteral("Verified"), na(s.value("poi_aggregator_verified").toString()));
+  add(QStringLiteral("BFT"), QStringLiteral("Finalized"), na(s.value("poi_bft_finalized").toString()));
+  add(QStringLiteral("BFT"), QStringLiteral("Finalized Height"), na(s.value("poi_bft_finalized_height").toString()));
+  add(QStringLiteral("BFT"), QStringLiteral("Finalized Hash"), na(s.value("poi_bft_finalized_hash").toString()));
 
   add(QStringLiteral("Configuration"), QStringLiteral("Enabled Setting"), enabled ? QStringLiteral("Yes") : QStringLiteral("No"), enabled ? QStringLiteral("Enabled") : QStringLiteral("Disabled"), enabled ? QStringLiteral("info") : QStringLiteral("muted"));
-  add(QStringLiteral("Configuration"), QStringLiteral("Bandwidth Limit"), m.displayLimit());
+  // This is a configured limit only. It is not PoI Power and not a live speed.
+  add(QStringLiteral("Configuration"), QStringLiteral("Declared limit (configuration only)"), m.displayLimit(), QStringLiteral("Declared"), QStringLiteral("muted"));
+  // Informational local probe results are kept separate from Core's verified
+  // values so a probe cannot be mistaken for authoritative PoI Power.
+  const auto speedValue = [&s](const char* key) {
+    const QVariant v = s.value(QString::fromLatin1(key));
+    return v.isValid() && v.toDouble() >= 0.0 ? QString::number(v.toDouble(), 'f', 2) + QStringLiteral(" Mbps") : QStringLiteral("—");
+  };
+  const auto latencyValue = [&s](const char* key) {
+    const QVariant v = s.value(QString::fromLatin1(key));
+    return v.isValid() && v.toDouble() >= 0.0 ? QString::number(v.toDouble(), 'f', 2) + QStringLiteral(" ms") : QStringLiteral("—");
+  };
+  add(QStringLiteral("Configuration"), QStringLiteral("Local probe download (informational)"), speedValue("measured_download_mbps"), QStringLiteral("Local probe"), QStringLiteral("muted"));
+  add(QStringLiteral("Configuration"), QStringLiteral("Local probe upload (informational)"), speedValue("measured_upload_mbps"), QStringLiteral("Local probe"), QStringLiteral("muted"));
+  add(QStringLiteral("Configuration"), QStringLiteral("Local probe RTT (informational)"), latencyValue("measured_rtt_ms"), QStringLiteral("Local probe"), QStringLiteral("muted"));
+  add(QStringLiteral("Configuration"), QStringLiteral("Local probe jitter (informational)"), latencyValue("measured_jitter_ms"), QStringLiteral("Local probe"), QStringLiteral("muted"));
+  if (!s.value("measurement_error").toString().isEmpty()) {
+    add(QStringLiteral("Configuration"), QStringLiteral("Local probe error"),
+        s.value("measurement_error").toString(), QStringLiteral("Probe failed"), QStringLiteral("warning"));
+  }
+  if (!s.value("capacity_warning").toString().isEmpty()) {
+    add(QStringLiteral("Configuration"), QStringLiteral("Declared capacity note (informational)"),
+        s.value("capacity_warning").toString(), QStringLiteral("Warning"), QStringLiteral("warning"));
+  }
   add(QStringLiteral("Configuration"), QStringLiteral("Domain"), m.domain.trimmed().isEmpty() ? QStringLiteral("—") : m.domain.trimmed());
   return rows;
 }
@@ -186,6 +274,19 @@ QVariantList WalletBridge::poiStatusRows() const {
 void WalletBridge::refreshPoiState() {
   if (!service_) return;
   poiStatus_ = service_->miningStatus();
+}
+
+void WalletBridge::tickPoiAge() {
+  const QString status = poiStatus_.value(QStringLiteral("measurement_status")).toString();
+  if (status != QStringLiteral("pool_verified")) return;
+  bool ok = false;
+  const qint64 sampleAt = poiStatus_.value(QStringLiteral("measurement_sample_at_ms")).toLongLong(&ok);
+  if (!ok || sampleAt <= 0) return;
+  const qint64 age = std::max<qint64>(0, (QDateTime::currentMSecsSinceEpoch() - sampleAt) / 1000);
+  const QString ageText = QString::number(age);
+  if (poiStatus_.value(QStringLiteral("measurement_age_seconds")).toString() == ageText) return;
+  poiStatus_[QStringLiteral("measurement_age_seconds")] = ageText;
+  emit poiChanged();
 }
 
 void WalletBridge::refresh() {
@@ -212,13 +313,17 @@ void WalletBridge::stopPoi() {
   emit poiChanged();
 }
 
-void WalletBridge::applyPoiSettings(bool enabled, int bandwidthValue, const QString& bandwidthUnit, const QString& domain) {
+void WalletBridge::applyPoiSettings(bool enabled, int bandwidthValue, const QString& bandwidthUnit, const QString& domain,
+                                    const QString& poolApiUrl, const QString& workerName, const QString& poolAuthToken) {
   if (!service_) return;
   MiningSettings s = service_->miningSettings();
   s.enabled = enabled;
   s.bandwidthValue = static_cast<quint64>(qMax(1, bandwidthValue));
   s.bandwidthUnit = bandwidthUnit.toUpper();
   s.domain = domain.trimmed();
+  s.poolApiUrl = poolApiUrl.trimmed();
+  s.workerName = workerName.trimmed();
+  if (!poolAuthToken.trimmed().isEmpty()) s.poolAuthToken = poolAuthToken.trimmed();
   service_->setMiningSettings(s);
   refreshPoiState();
   emit stateChanged();
@@ -273,13 +378,14 @@ void WalletBridge::copyText(const QString& text) {
   emit message(QStringLiteral("Copied."), false);
 }
 
-QString WalletBridge::sendToAddress(const QString& destination, const QString& amountAtoms, int feePresetIndex) {
+QString WalletBridge::sendToAddress(const QString& destination, const QString& amountPhx, int feePresetIndex) {
   if (!service_) return QStringLiteral("ERR:No service");
-  bool okA = false;
-  const quint64 amount = amountAtoms.trimmed().toULongLong(&okA);
-  if (!okA) return QStringLiteral("ERR:Amount must be a valid number of atoms.");
+  std::uint64_t amountAtoms = 0;
+  if (!phantomx::parse_phx_atoms(amountPhx.trimmed().toStdString(), amountAtoms) || amountAtoms == 0) {
+    return QStringLiteral("ERR:Amount must be a valid PHX amount, for example 10 or 0.5.");
+  }
   const quint64 fee = feePresetIndex == 0 ? 5000ULL : (feePresetIndex == 2 ? 1000ULL : 2000ULL);
-  const auto r = service_->sendToAddress(destination.trimmed(), amount, fee);
+  const auto r = service_->sendToAddress(destination.trimmed(), amountAtoms, fee);
   if (r.value("ok").toBool()) return QStringLiteral("OK:") + r.value("txid").toString();
   return QStringLiteral("ERR:") + r.value("error").toString();
 }

@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <filesystem>
 #include <jansson.h>
 #include "../test_framework.hpp"
@@ -82,4 +83,12 @@ PHX_EXPECT(sent.ok);
   PHX_EXPECT_EQ(std::stoull(bal2.result.at("atoms")), 100000000ULL);
 }
 
-int main(){ return phantomx::test::run_all(); }
+int main(){
+#ifndef PHANTOMX_TEST_POI_DEV_CONF
+#define PHANTOMX_TEST_POI_DEV_CONF ""
+#endif
+  if (PHANTOMX_TEST_POI_DEV_CONF[0] != '\0') {
+    setenv("PHANTOMX_POI_MASTER_CONF", PHANTOMX_TEST_POI_DEV_CONF, 1);
+  }
+  return phantomx::test::run_all();
+}

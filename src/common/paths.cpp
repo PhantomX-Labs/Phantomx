@@ -28,7 +28,7 @@ bool is_truthy(std::string_view value) {
   return v == "1" || v == "true" || v == "yes" || v == "on";
 }
 
-[[maybe_unused]] bool is_falsey(std::string_view value) {
+[[maybe_unused]] [[maybe_unused]] bool is_falsey(std::string_view value) {
   const auto v = lower_ascii(value);
   return v == "0" || v == "false" || v == "no" || v == "off" || v.empty();
 }

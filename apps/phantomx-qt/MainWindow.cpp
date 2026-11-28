@@ -25,6 +25,8 @@
 
 #include <algorithm>
 
+#include "phantomx/common/types.hpp"
+
 namespace {
 
 QString atomsToPhx(quint64 atoms) {
@@ -297,7 +299,7 @@ QWidget* MainWindow::buildSendPage() {
   sendToEdit_ = new QLineEdit();
   sendToEdit_->setPlaceholderText("PhantomX destination address");
   sendAmountEdit_ = new QLineEdit();
-  sendAmountEdit_->setPlaceholderText("Amount in atoms (example: 100000000 = 1 PHX)");
+  sendAmountEdit_->setPlaceholderText("Amount in PHX (example: 10)");
   sendPresetCombo_ = new QComboBox();
   sendPresetCombo_->addItems({"Fast (2 conf)", "Normal (6 conf)", "Slow (12 conf)"});
   sendPresetCombo_->setCurrentIndex(1);
@@ -311,7 +313,7 @@ QWidget* MainWindow::buildSendPage() {
 
   form->addWidget(new QLabel("To"), 0, 0);
   form->addWidget(sendToEdit_, 0, 1);
-  form->addWidget(new QLabel("Amount (atoms)"), 1, 0);
+  form->addWidget(new QLabel("Amount (PHX)"), 1, 0);
   form->addWidget(sendAmountEdit_, 1, 1);
   form->addWidget(new QLabel("Fee preset"), 2, 0);
   form->addWidget(sendPresetCombo_, 2, 1);
@@ -327,17 +329,18 @@ QWidget* MainWindow::buildSendPage() {
     const int idx = sendPresetCombo_->currentIndex();
     const quint64 fee = idx == 0 ? 5000ULL : (idx == 2 ? 1000ULL : 2000ULL);
     const QString conf = idx == 0 ? "2 conf" : (idx == 2 ? "12 conf" : "6 conf");
-    sendFeeLabel_->setText(QString("%1 atoms (%2 PHX) • target %3").arg(fee).arg(atomsToPhx(fee), conf));
+    sendFeeLabel_->setText(QString("%1 • target %2").arg(atomsToPhx(fee), conf));
   };
   connect(sendPresetCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [updateFee](int){ updateFee(); });
   updateFee();
   connect(sendBtn, &QPushButton::clicked, this, [this]() {
-    bool okA = false;
-    const quint64 amount = sendAmountEdit_->text().trimmed().toULongLong(&okA);
-    if (!okA) { setStatusMessage("Amount must be a valid number of atoms.", true); return; }
+    std::uint64_t amountAtoms = 0;
+    if (!phantomx::parse_phx_atoms(sendAmountEdit_->text().trimmed().toStdString(), amountAtoms) || amountAtoms == 0) {
+      setStatusMessage("Amount must be a valid PHX amount, for example 10 or 0.5.", true); return;
+    }
     const int idx = sendPresetCombo_->currentIndex();
     const quint64 fee = idx == 0 ? 5000ULL : (idx == 2 ? 1000ULL : 2000ULL);
-    const auto r = service_->sendToAddress(sendToEdit_->text(), amount, fee);
+    const auto r = service_->sendToAddress(sendToEdit_->text(), amountAtoms, fee);
     if (r.value("ok").toBool()) {
       sendResultLabel_->setText("TXID: " + r.value("txid").toString());
       setStatusMessage("Transaction sent.");
@@ -975,15 +978,19 @@ void MainWindow::refreshPoi() {
   const QString epoch = st.value("poi_epoch").isValid() ? st.value("poi_epoch").toString() : QString("Not Available");
   const QString miners = st.value("poi_active_miners").isValid() ? st.value("poi_active_miners").toString() : QString("Not Available");
   const QString targetMs = st.value("poi_target_block_interval_ms").isValid() ? st.value("poi_target_block_interval_ms").toString() : QString("Not Available");
-  const QString latMs = st.value("poi_latency_ms").isValid() ? st.value("poi_latency_ms").toString() : QString("Not Available");
+  // Pool-issued ping echo RTT is the preferred observed latency. Core P2P RTT
+  // is used only when the pool has no fresh sample.
+  QString latMs = st.value("measured_rtt_ms").isValid() ? st.value("measured_rtt_ms").toString() : QString("Not Available");
+  if (latMs.isEmpty() || latMs == QStringLiteral("Not Available")) {
+    latMs = st.value("poi_latency_ms").isValid() ? st.value("poi_latency_ms").toString() : QString("Not Available");
+  }
   const QString relRatio = st.value("poi_relay_ratio").isValid() ? st.value("poi_relay_ratio").toString() : QString("Not Available");
   const QString sBw = st.value("poi_score_bandwidth").isValid() ? st.value("poi_score_bandwidth").toString() : QString("Not Available");
-  const QString sLat = st.value("poi_score_latency").isValid() ? st.value("poi_score_latency").toString() : QString("Not Available");
   const QString sRel = st.value("poi_score_relay").isValid() ? st.value("poi_score_relay").toString() : QString("Not Available");
   const QString sNet = st.value("poi_score_network").isValid() ? st.value("poi_score_network").toString() : QString("Not Available");
   const QString scoreNote = st.value("poi_score_partial").toBool() ? " (partial: some components Not Available)" : "";
   poiStatusLabel_->setText(
-      QString("Running: %1\nEnabled setting: %2\nBandwidth limit: %3\nDomain: %4\nPoI RPC: %5\nScore: %6%10\nEpoch (dynamic): %7\nActive miners: %8\nTarget block interval: %9 ms\nLatency: %13 ms (comp %14)\nRelay ratio: %15 (comp %16)\nBandwidth comp: %17 | Network comp: %18\nNode: %11\nConnected Peers (Node): %12")
+      QString("Running: %1\nEnabled setting: %2\nBandwidth limit: %3\nDomain: %4\nPoI RPC: %5\nScore: %6%10\nEpoch (dynamic): %7\nActive miners: %8\nTarget block interval: %9 ms\nLatency: %13 ms\nRelay ratio: %14 (comp %15)\nBandwidth comp: %16 | Network comp: %17\nNode: %11\nConnected Peers (Node): %12")
           .arg(run,
                m.enabled ? "true" : "false",
                m.displayLimit(),
@@ -996,7 +1003,7 @@ void MainWindow::refreshPoi() {
                scoreNote,
                service_->nodeOnline() ? "online" : "offline",
                service_->nodeOnline() ? QString::number(service_->connectionCount()) : "Not Available",
-               latMs, sLat, relRatio, sRel, sBw, sNet));
+               latMs, relRatio, sRel, sBw, sNet));
   poiBackendLabel_->setText(st.value("backend_note").toString() + "\nFormula: epoch=max(1,ceil(active_miners/10)); score=100*(0.35*bw+0.25*lat+0.25*relay+0.15*miners); NA components are reweighted; T_find=clamp(60000/(F_score*F_epoch),15000,300000).");
 }
 

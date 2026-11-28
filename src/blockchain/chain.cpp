@@ -181,7 +181,11 @@ Result<void> ChainDatabase::put_verifier_challenge_with_quota(const VerifierChal
 #ifdef _WIN32
   const std::uint64_t pid = static_cast<std::uint64_t>(_getpid());
 #else
+#ifdef _WIN32
+  const std::uint64_t pid = static_cast<std::uint64_t>(_getpid());
+#else
   const std::uint64_t pid = static_cast<std::uint64_t>(::getpid());
+#endif
 #endif
   const std::uint64_t tid = static_cast<std::uint64_t>(std::hash<std::thread::id>{}(std::this_thread::get_id()));
 

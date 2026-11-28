@@ -17,6 +17,10 @@ add_executable(phantomx_unit_tests
 )
 target_link_libraries(phantomx_unit_tests PRIVATE PhantomX::common)
 target_include_directories(phantomx_unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(phantomx_unit_tests PRIVATE
+  PHANTOMX_TEST_POI_DEV_CONF="${CMAKE_CURRENT_SOURCE_DIR}/config/poi-dev.conf"
+  PHANTOMX_TEST_POI_PROD_CONF="${CMAKE_CURRENT_SOURCE_DIR}/config/poi-prod.conf"
+  PHANTOMX_TEST_POI_SESSION_CONF="${CMAKE_CURRENT_SOURCE_DIR}/config/poi-session.conf")
 target_compile_features(phantomx_unit_tests PRIVATE cxx_std_20)
 phantomx_apply_warnings(phantomx_unit_tests)
 add_test(NAME phantomx.unit COMMAND phantomx_unit_tests)
@@ -27,6 +31,8 @@ if(PHANTOMX_BUILD_INTEGRATION_TESTS)
   )
   target_link_libraries(phantomx_integration_tests PRIVATE PhantomX::common)
   target_include_directories(phantomx_integration_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_compile_definitions(phantomx_integration_tests PRIVATE
+    PHANTOMX_TEST_POI_DEV_CONF="${CMAKE_CURRENT_SOURCE_DIR}/config/poi-dev.conf")
   target_compile_features(phantomx_integration_tests PRIVATE cxx_std_20)
   phantomx_apply_warnings(phantomx_integration_tests)
   add_test(NAME phantomx.integration COMMAND phantomx_integration_tests)

@@ -66,7 +66,11 @@ void emit_conn_event_global(std::uint64_t conn_id, std::uint64_t open_attempt_id
 #ifdef _WIN32
   ev.process_id = static_cast<std::uint64_t>(_getpid());
 #else
+#ifdef _WIN32
+  ev.process_id = static_cast<std::uint64_t>(_getpid());
+#else
   ev.process_id = static_cast<std::uint64_t>(::getpid());
+#endif
 #endif
   ev.thread_id = static_cast<std::uint64_t>(std::hash<std::thread::id>{}(std::this_thread::get_id()));
   ev.database_role = role;

@@ -25,6 +25,7 @@ static inline int unsetenv(const char* name) { return _putenv_s(name, ""); }
 #include "phantomx/poi/simulator.hpp"
 #include "phantomx/poi/uptime_proof.hpp"
 #include "phantomx/pool/pool.hpp"
+#include "phantomx/primitives/hash.hpp"
 #include "phantomx/rpc/node_handlers.hpp"
 #include "phantomx/rpc/rpc.hpp"
 #include "phantomx/utxo/mempool.hpp"
@@ -512,6 +513,39 @@ PHX_TEST(poi_state_malformed_json_does_not_crash_or_corrupt) {
     phantomx::rpc::RpcRequest req; req.id="1"; req.method="getpoiinfo"; req.auth_token="t";
     auto r = server.call(req, 1);
     PHX_EXPECT(r.ok);
+  }
+  { std::error_code _ec; fs::remove_all(tmp, _ec); }
+}
+
+PHX_TEST(poi_finality_reports_one_binding_certificate) {
+  namespace fs = std::filesystem;
+  auto tmp = fs::temp_directory_path() / "phx_poi_binding_cert";
+  { std::error_code _ec; fs::remove_all(tmp, _ec); } fs::create_directories(tmp);
+  {
+    auto chain = phantomx::blockchain::ChainDatabase::open(tmp / "chain.db");
+    PHX_EXPECT(chain.ok()); if (!chain.ok()) return;
+    const std::string block_hash(64, 'a');
+    const std::string cert_hash(64, 'b');
+    PHX_EXPECT(chain.value().set_metadata("finalized_height", "1").ok());
+    PHX_EXPECT(chain.value().set_metadata("finalized_hash", block_hash).ok());
+    PHX_EXPECT(chain.value().set_metadata("poi_block_binding_" + block_hash,
+        "{\"aggregator_certificate_hash\":\"" + cert_hash + "\"}").ok());
+
+    phantomx::Mempool mempool; phantomx::pool::PoolLedger pool; phantomx::aggregator::AggregationEngine agg;
+    phantomx::rpc::RpcServer server; phantomx::rpc::register_default_methods(server); server.add_user({"u","t",{}});
+    PHX_EXPECT(phantomx::rpc::register_node_rpc_handlers(server, chain.value(), mempool, pool, agg).ok());
+
+    phantomx::rpc::RpcRequest pi; pi.id="pi"; pi.method="getpoiinfo"; pi.auth_token="t";
+    auto p = server.call(pi, 1);
+    PHX_EXPECT(p.ok);
+    PHX_EXPECT(p.result.count("aggregator_cert_hash") && p.result.at("aggregator_cert_hash") == cert_hash);
+    PHX_EXPECT(p.result.count("aggregator_cert_source") && p.result.at("aggregator_cert_source") == "finalized_block_binding");
+    PHX_EXPECT(p.result.count("finalized_hash") && p.result.at("finalized_hash") == block_hash);
+
+    phantomx::rpc::RpcRequest fi; fi.id="fi"; fi.method="getfinalityinfo"; fi.auth_token="t";
+    auto f = server.call(fi, 1);
+    PHX_EXPECT(f.ok);
+    PHX_EXPECT(f.result.count("aggregator_certificate_hash") && f.result.at("aggregator_certificate_hash") == cert_hash);
   }
   { std::error_code _ec; fs::remove_all(tmp, _ec); }
 }
@@ -1303,4 +1337,400 @@ PHX_TEST(ptm015c7_lifecycle_pending_rejected_active_allowed_local) {
   PHX_EXPECT(!server.call(hb,9).ok);
   unsetenv("PHANTOMX_ADMIN_TOKEN");
   { std::error_code _ec; fs::remove_all(tmp, _ec); }
+}
+
+#ifndef PHANTOMX_TEST_POI_PROD_CONF
+#define PHANTOMX_TEST_POI_PROD_CONF ""
+#endif
+#ifndef PHANTOMX_TEST_POI_DEV_CONF
+#define PHANTOMX_TEST_POI_DEV_CONF ""
+#endif
+
+PHX_TEST(poi_master_fail_closed_pool_authorization) {
+  namespace fs = std::filesystem;
+  if (PHANTOMX_TEST_POI_PROD_CONF[0] == '\0') return;
+  auto tmp = fs::temp_directory_path() / "phx_poi_master_fail_closed";
+  { std::error_code ec; fs::remove_all(tmp, ec); }
+  fs::create_directories(tmp);
+
+  setenv("PHANTOMX_POI_MASTER_CONF", PHANTOMX_TEST_POI_PROD_CONF, 1);
+  auto chain = phantomx::blockchain::ChainDatabase::open(tmp / "chain.db");
+  PHX_EXPECT(chain.ok());
+  if (!chain.ok()) return;
+  phantomx::Mempool mempool;
+  phantomx::pool::PoolLedger pool;
+  phantomx::aggregator::AggregationEngine agg;
+  phantomx::rpc::RpcServer server;
+  phantomx::rpc::register_default_methods(server);
+  server.add_user({"u", "t", {}});
+  auto registered = phantomx::rpc::register_node_rpc_handlers(server, chain.value(), mempool, pool, agg);
+  PHX_EXPECT(registered.ok());
+  if (!registered.ok()) return;
+
+  auto call = [&](const std::string& method,
+                  std::unordered_map<std::string, std::string> params = {}) {
+    phantomx::rpc::RpcRequest r;
+    r.id = "1"; r.method = method; r.auth_token = "t"; r.params = std::move(params);
+    return server.call(r, 1);
+  };
+
+  (void)call("stoppoi");
+  phantomx::rpc::g_rpc_remote_ip = "203.0.113.140";
+  auto unauth_start = call("startpoi", {{"participant", "p1"}, {"reward_address", "tphx1local"}});
+  phantomx::rpc::g_rpc_remote_ip.clear();
+  PHX_EXPECT(!unauth_start.ok);
+  auto info = call("getpoiinfo");
+  PHX_EXPECT(info.ok);
+  PHX_EXPECT(info.result.at("running") == "false");
+  PHX_EXPECT(info.result.at("pool_session_required") == "true");
+  PHX_EXPECT(info.result.at("pool_session_authorized") == "false");
+  PHX_EXPECT(info.result.at("producer_mode") == "pool_authorized_poi");
+
+  auto gen = call("generatetoaddress", {{"address", "tphx1local"}});
+  PHX_EXPECT(!gen.ok);
+  PHX_EXPECT(gen.error_message.find("disabled by pool-authorized production policy") != std::string::npos);
+  auto gen1 = call("generateblock", {{"address", "tphx1local"}});
+  PHX_EXPECT(!gen1.ok);
+  auto submit = call("submitblock", {{"hex", "00"}});
+  PHX_EXPECT(!submit.ok);
+  PHX_EXPECT(submit.error_message.find("active pool session") != std::string::npos);
+  auto bft = call("bft_propose");
+  PHX_EXPECT(!bft.ok);
+  PHX_EXPECT(bft.error_message.find("finalization_only") != std::string::npos ||
+             bft.error_message.find("BFT block creation is disabled") != std::string::npos);
+
+  const std::string worker = "tphx1worker.qt";
+  const std::string reward = "tphx1reward";
+  const std::string evidence = std::string(64, 'a');
+  const std::string material = "test-prod-session-secret|" + worker + "|7|" + evidence;
+  const std::vector<std::uint8_t> bytes(material.begin(), material.end());
+  const std::string token = phantomx::to_hex(phantomx::sha256(bytes));
+
+  auto bad = call("poi_session_heartbeat", {{"worker_id", worker}, {"reward_address", reward},
+                                             {"epoch", "7"}, {"units", "40"},
+                                             {"evidence_hash_hex", evidence}, {"session_token", std::string(64, '0')}});
+  PHX_EXPECT(!bad.ok);
+  PHX_EXPECT(bad.error_message.find("does not match") != std::string::npos);
+
+  auto auth = call("poi_session_heartbeat", {{"worker_id", worker}, {"reward_address", reward},
+                                              {"epoch", "7"}, {"units", "40"},
+                                              {"evidence_hash_hex", evidence}, {"session_token", token}});
+  PHX_EXPECT(!auth.ok);
+  PHX_EXPECT(auth.error_message.find("aggregator certificate is required") != std::string::npos);
+
+  auto after = call("getpoiinfo");
+  PHX_EXPECT(after.ok);
+  PHX_EXPECT(after.result.at("pool_session_authorized") == "false");
+  PHX_EXPECT(after.result.at("cumulative_units_as_speed") == "false");
+  PHX_EXPECT(after.result.find("network_poi_rate") != after.result.end());
+  PHX_EXPECT(after.result.find("network_poi_target") != after.result.end());
+
+  const std::string bindingHash(64, 'b');
+  (void)chain.value().set_metadata("poi_block_binding_" + bindingHash,
+      "{\"block_hash\":\"" + bindingHash + "\",\"height\":1,\"epoch\":7,"
+      "\"poi_contribution_rate\":0.5,\"cumulative_units\":42}");
+  auto binding = call("getpoiblockbinding", {{"block_hash", bindingHash}});
+  PHX_EXPECT(binding.ok);
+  PHX_EXPECT(binding.result.at("height") == "1");
+  PHX_EXPECT(binding.result.at("epoch") == "7");
+  PHX_EXPECT(binding.result.at("cumulative_units") == "42");
+  PHX_EXPECT(binding.result.at("poi_contribution_rate").find("0.5") == 0);
+
+  if (PHANTOMX_TEST_POI_DEV_CONF[0] != '\0') {
+    setenv("PHANTOMX_POI_MASTER_CONF", PHANTOMX_TEST_POI_DEV_CONF, 1);
+  }
+  { std::error_code ec; fs::remove_all(tmp, ec); }
+}
+
+PHX_TEST(poi_stop_clears_session_and_rejects_stale_heartbeat) {
+#ifndef PHANTOMX_TEST_POI_SESSION_CONF
+#define PHANTOMX_TEST_POI_SESSION_CONF ""
+#endif
+  if (PHANTOMX_TEST_POI_SESSION_CONF[0] == '\0') return;
+  namespace fs = std::filesystem;
+  auto tmp = fs::temp_directory_path() / "phx_poi_session_lifecycle";
+  { std::error_code ec; fs::remove_all(tmp, ec); } fs::create_directories(tmp);
+  setenv("PHANTOMX_POI_MASTER_CONF", PHANTOMX_TEST_POI_SESSION_CONF, 1);
+  phantomx::rpc::g_rpc_remote_ip.clear();
+  auto chain = phantomx::blockchain::ChainDatabase::open(tmp / "chain.db");
+  PHX_EXPECT(chain.ok()); if (!chain.ok()) return;
+  phantomx::Mempool mempool;
+  phantomx::pool::PoolLedger pool;
+  phantomx::aggregator::AggregationEngine agg;
+  phantomx::rpc::RpcServer server;
+  phantomx::rpc::register_default_methods(server);
+  server.add_user({"u", "t", {}});
+  PHX_EXPECT(phantomx::rpc::register_node_rpc_handlers(server, chain.value(), mempool, pool, agg).ok());
+  auto call = [&](const std::string& method,
+                  std::unordered_map<std::string, std::string> params = {}) {
+    phantomx::rpc::RpcRequest r;
+    r.id = "1"; r.method = method; r.auth_token = "t"; r.params = std::move(params);
+    return server.call(r, 1);
+  };
+
+  const std::string reward = "tphx1toggle";
+  const std::string worker = "tphx1toggle.qt";
+  const std::string evidence = std::string(64, 'e');
+  const std::string material = "test-session-lifecycle-secret|" + worker + "|3|" + evidence;
+  const std::vector<std::uint8_t> bytes(material.begin(), material.end());
+  const std::string token = phantomx::to_hex(phantomx::sha256(bytes));
+
+  auto start = call("startpoi", {{"participant", reward}, {"reward_address", reward},
+                                  {"owner_address", reward}, {"machine_id", "toggle-host"},
+                                  {"bandwidth_bytes", "104857600"}, {"bandwidth_unit", "MB"},
+                                  {"running", "true"}});
+  PHX_EXPECT(start.ok);
+
+  std::unordered_map<std::string, std::string> heartbeat{
+      {"worker_id", worker}, {"reward_address", reward}, {"epoch", "3"}, {"units", "40"},
+      {"evidence_hash_hex", evidence}, {"session_token", token},
+      {"poi_rate", "8.5"}, {"share_rate", "0.2"}, {"network_poi_rate", "8.5"},
+      {"network_poi_target", "510"}, {"cumulative_units", "400"}, {"cumulative_shares", "10"}};
+  auto auth = call("poi_session_heartbeat", heartbeat);
+  PHX_EXPECT(auth.ok);
+  auto active = call("getpoiinfo");
+  PHX_EXPECT(active.result.at("running") == "true");
+  PHX_EXPECT(active.result.at("pool_session_authorized") == "true");
+  PHX_EXPECT(active.result.at("poi_contribution_rate") != "0.000000");
+
+  auto stop = call("stoppoi", {{"participant", reward}, {"owner_address", reward},
+                                {"machine_id", "toggle-host"}});
+  PHX_EXPECT(stop.ok);
+  auto stopped = call("getpoiinfo");
+  PHX_EXPECT(stopped.result.at("running") == "false");
+  PHX_EXPECT(stopped.result.at("pool_session_authorized") == "false");
+  PHX_EXPECT(stopped.result.at("poi_contribution_rate") == "0.000000");
+  PHX_EXPECT(stopped.result.at("share_rate") == "0.000000");
+
+  auto stale = call("poi_session_heartbeat", heartbeat);
+  PHX_EXPECT(!stale.ok);
+  PHX_EXPECT(stale.error_message.find("participant is not running") != std::string::npos);
+  auto after = call("getpoiinfo");
+  PHX_EXPECT(after.result.at("running") == "false");
+  PHX_EXPECT(after.result.at("pool_session_authorized") == "false");
+
+  if (PHANTOMX_TEST_POI_DEV_CONF[0] != '\0') {
+    setenv("PHANTOMX_POI_MASTER_CONF", PHANTOMX_TEST_POI_DEV_CONF, 1);
+  }
+  phantomx::rpc::g_rpc_remote_ip.clear();
+  { std::error_code ec; fs::remove_all(tmp, ec); }
+}
+
+PHX_TEST(rpc_bandwidth_change_updates_active_poi_score) {
+  namespace fs = std::filesystem;
+  auto tmp = fs::temp_directory_path() / "phx_poi_bandwidth_change";
+  { std::error_code ec; fs::remove_all(tmp, ec); } fs::create_directories(tmp);
+  if (PHANTOMX_TEST_POI_DEV_CONF[0] != '\0') {
+    setenv("PHANTOMX_POI_MASTER_CONF", PHANTOMX_TEST_POI_DEV_CONF, 1);
+  }
+  phantomx::rpc::g_rpc_remote_ip.clear();
+  auto chain = phantomx::blockchain::ChainDatabase::open(tmp / "chain.db");
+  PHX_EXPECT(chain.ok()); if (!chain.ok()) return;
+  phantomx::Mempool mempool;
+  phantomx::pool::PoolLedger pool;
+  phantomx::aggregator::AggregationEngine agg;
+  phantomx::rpc::RpcServer server;
+  phantomx::rpc::register_default_methods(server);
+  server.add_user({"u", "t", {}});
+  PHX_EXPECT(phantomx::rpc::register_node_rpc_handlers(server, chain.value(), mempool, pool, agg).ok());
+
+  auto kp = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kNodeIdentity);
+  PHX_EXPECT(kp.ok()); if (!kp.ok()) return;
+  auto startWith = [&](const std::string& bytes) {
+    const auto ts = static_cast<std::uint64_t>(std::time(nullptr));
+    phantomx::rpc::RpcRequest req;
+    req.id = "1"; req.method = "startpoi"; req.auth_token = "t";
+    req.params["participant"] = "bwowner";
+    req.params["owner_address"] = "bwowner";
+    req.params["machine_id"] = "bw-host";
+    req.params["bandwidth_bytes"] = bytes;
+    req.params["bandwidth_unit"] = "MB";
+    req.params["running"] = "true";
+    const std::string msg = "PHX/poi/identity/v1|bwowner|bw-host|bwowner|" + std::to_string(ts);
+    auto sig = phantomx::crypto::sign(
+        std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(msg.data()), msg.size()), kp.value().sec);
+    PHX_EXPECT(sig.ok());
+    req.params["identity_pubkey"] = phantomx::crypto::serialize_public_key_hex(kp.value().pub);
+    req.params["identity_sig"] = phantomx::crypto::serialize_signature_hex(sig.value());
+    req.params["identity_ts"] = std::to_string(ts);
+    return server.call(req, 1);
+  };
+  auto info = [&]() {
+    phantomx::rpc::RpcRequest req;
+    req.id = "1"; req.method = "getpoiinfo"; req.auth_token = "t";
+    return server.call(req, 1);
+  };
+
+  auto high = startWith("104857600"); // 100 MB -> 800 Mbps
+  PHX_EXPECT(high.ok); if (!high.ok) return;
+  auto hi = info();
+  PHX_EXPECT(hi.ok);
+  const int hiBw = std::stoi(hi.result.at("score_bandwidth"));
+  const int hiScore = std::stoi(hi.result.at("score"));
+  PHX_EXPECT(hiBw > 50);
+  PHX_EXPECT(hi.result.at("bandwidth_mbps") == "800");
+  PHX_EXPECT(hi.result.at("poi_network_bandwidth_mbps") == "800");
+  PHX_EXPECT(std::stod(hi.result.at("poi_bandwidth_mib_s")) > 99.9);
+  PHX_EXPECT(std::stod(hi.result.at("poi_network_bandwidth_mib_s")) > 99.9);
+  PHX_EXPECT(hi.result.at("declared_capacity_bytes") == "104857600");
+  PHX_EXPECT(hi.result.at("declared_capacity_display") == "100.000 MiB");
+  PHX_EXPECT(hi.result.at("poi_power_bytes") == "not_available");
+  PHX_EXPECT(hi.result.at("poi_threshold_bytes") == "not_available");
+  PHX_EXPECT(hi.result.at("measurement_availability") == "not_available");
+  PHX_EXPECT(hi.result.at("hashrate_availability") == "not_available");
+  PHX_EXPECT(hi.result.at("difficulty_availability") == "not_available");
+
+  auto low = startWith("1048576"); // 1 MB -> 8 Mbps
+  PHX_EXPECT(low.ok); if (!low.ok) return;
+  auto lo = info();
+  PHX_EXPECT(lo.ok);
+  const int loBw = std::stoi(lo.result.at("score_bandwidth"));
+  const int loScore = std::stoi(lo.result.at("score"));
+  PHX_EXPECT(loBw < 10);
+  PHX_EXPECT(loScore < hiScore);
+  PHX_EXPECT(lo.result.at("bandwidth_mbps") == "8");
+  PHX_EXPECT(lo.result.at("poi_network_bandwidth_mbps") == "8");
+  PHX_EXPECT(std::stod(lo.result.at("poi_bandwidth_mib_s")) < 1.01);
+  PHX_EXPECT(std::stod(lo.result.at("poi_network_bandwidth_mib_s")) < 1.01);
+  PHX_EXPECT(lo.result.at("declared_capacity_bytes") == "1048576");
+  PHX_EXPECT(lo.result.at("declared_capacity_display") == "1.000 MiB");
+  PHX_EXPECT(lo.result.at("poi_power_bytes") == "not_available");
+
+  auto kib = startWith("1024"); // 1 KiB
+  PHX_EXPECT(kib.ok); if (!kib.ok) return;
+  auto ki = info();
+  PHX_EXPECT(ki.ok);
+  PHX_EXPECT(ki.result.at("declared_capacity_display") == "1.000 KiB");
+
+  auto pib = startWith("1125899906842624"); // 1 PiB
+  PHX_EXPECT(pib.ok); if (!pib.ok) return;
+  auto pi = info();
+  PHX_EXPECT(pi.ok);
+  PHX_EXPECT(pi.result.at("declared_capacity_display") == "1.000 PiB");
+
+  phantomx::rpc::g_rpc_remote_ip.clear();
+  { std::error_code ec; fs::remove_all(tmp, ec); }
+}
+
+PHX_TEST(rpc_getnewaddress_uses_selected_network_hrp) {
+  namespace fs = std::filesystem;
+  auto tmp = fs::temp_directory_path() / "phx_getnewaddress_hrp_test";
+  { std::error_code ec; fs::remove_all(tmp, ec); }
+  fs::create_directories(tmp);
+  auto chain = phantomx::blockchain::ChainDatabase::open(tmp / "chain.db");
+  PHX_EXPECT(chain.ok());
+  if (!chain.ok()) return;
+  phantomx::Mempool mempool;
+  phantomx::pool::PoolLedger pool;
+  phantomx::aggregator::AggregationEngine agg;
+  phantomx::rpc::RpcServer server;
+  phantomx::rpc::register_default_methods(server);
+  server.add_user({"u", "t", {}});
+  PHX_EXPECT(phantomx::rpc::register_node_rpc_handlers(server, chain.value(), mempool, pool, agg,
+                                                       "", "", nullptr, nullptr, nullptr, nullptr, nullptr,
+                                                       phantomx::Network::kTestnet).ok());
+  phantomx::rpc::RpcRequest req;
+  req.id = "1";
+  req.method = "getnewaddress";
+  req.auth_token = "t";
+  const std::string label = "hrp_test_" + std::to_string(std::time(nullptr));
+  req.params["label"] = label;
+  auto r = server.call(req, 1);
+  PHX_EXPECT(r.ok);
+  const std::string expected = std::string(phantomx::address_hrp(phantomx::Network::kTestnet)) + "1";
+  PHX_EXPECT(r.result.at("address").compare(0, expected.size(), expected) == 0);
+  { std::error_code ec; fs::remove_all(tmp, ec); }
+}
+
+PHX_TEST(rpc_pool_measurement_attest_drives_verified_poi_power) {
+  namespace fs = std::filesystem;
+  auto tmp = fs::temp_directory_path() / "phx_poi_verified_measurement";
+  { std::error_code ec; fs::remove_all(tmp, ec); } fs::create_directories(tmp);
+  if (PHANTOMX_TEST_POI_DEV_CONF[0] != '\0') setenv("PHANTOMX_POI_MASTER_CONF", PHANTOMX_TEST_POI_DEV_CONF, 1);
+  phantomx::rpc::g_rpc_remote_ip.clear();
+  auto chain = phantomx::blockchain::ChainDatabase::open(tmp / "chain.db");
+  PHX_EXPECT(chain.ok()); if (!chain.ok()) return;
+  phantomx::Mempool mempool;
+  phantomx::pool::PoolLedger pool;
+  phantomx::aggregator::AggregationEngine agg;
+  phantomx::rpc::RpcServer server;
+  phantomx::rpc::register_default_methods(server);
+  server.add_user({"u", "t", {}});
+  PHX_EXPECT(phantomx::rpc::register_node_rpc_handlers(server, chain.value(), mempool, pool, agg).ok());
+
+  auto kp = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kNodeIdentity);
+  PHX_EXPECT(kp.ok()); if (!kp.ok()) return;
+  const std::string reward = "measure-owner";
+  const std::string machine = "measure-host";
+  const auto ts = static_cast<std::uint64_t>(std::time(nullptr));
+  phantomx::rpc::RpcRequest start;
+  start.id = "1"; start.method = "startpoi"; start.auth_token = "t";
+  start.params["participant"] = reward;
+  start.params["owner_address"] = reward;
+  start.params["machine_id"] = machine;
+  start.params["bandwidth_bytes"] = "104857600";
+  start.params["bandwidth_unit"] = "MB";
+  start.params["running"] = "true";
+  const std::string identity = "PHX/poi/identity/v1|" + reward + "|" + machine + "|" + reward + "|" + std::to_string(ts);
+  auto sig = phantomx::crypto::sign(
+      std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(identity.data()), identity.size()), kp.value().sec);
+  PHX_EXPECT(sig.ok()); if (!sig.ok()) return;
+  start.params["identity_pubkey"] = phantomx::crypto::serialize_public_key_hex(kp.value().pub);
+  start.params["identity_sig"] = phantomx::crypto::serialize_signature_hex(sig.value());
+  start.params["identity_ts"] = std::to_string(ts);
+  PHX_EXPECT(server.call(start, 1).ok);
+
+  const std::uint64_t sampleAt = static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+  const std::string canonical = "pool_measurement_v1|measure-worker|1|measure-owner||2097152|1048576|" + std::to_string(sampleAt);
+  const auto inner = phantomx::sha256(std::vector<std::uint8_t>({
+      't','e','s','t','-','d','e','v','-','s','e','s','s','i','o','n','-','s','e','c','r','e','t'}));
+  const std::string innerHex = phantomx::to_hex(std::span<const std::uint8_t>(inner.data(), inner.size()));
+  const std::string material = innerHex + "|" + canonical;
+  const auto digest = phantomx::sha256(std::vector<std::uint8_t>(material.begin(), material.end()));
+  const std::string mac = phantomx::to_hex(std::span<const std::uint8_t>(digest.data(), digest.size()));
+
+  phantomx::rpc::RpcRequest attest;
+  attest.id = "1"; attest.method = "poi_measurement_attest"; attest.auth_token = "t";
+  attest.params["worker_id"] = "measure-worker";
+  attest.params["epoch"] = "1";
+  attest.params["reward_address"] = reward;
+  attest.params["evidence_hash_hex"] = "";
+  attest.params["download_bytes_per_sec"] = "2097152";
+  attest.params["upload_bytes_per_sec"] = "1048576";
+  attest.params["sample_at_ms"] = std::to_string(sampleAt);
+  attest.params["signature"] = mac;
+  auto accepted = server.call(attest, 1);
+  PHX_EXPECT(accepted.ok); if (!accepted.ok) return;
+
+  phantomx::rpc::RpcRequest info;
+  info.id = "1"; info.method = "getpoiinfo"; info.auth_token = "t";
+  auto measured = server.call(info, 1);
+  PHX_EXPECT(measured.ok);
+  PHX_EXPECT(measured.result.at("measurement_status") == "pool_verified");
+  PHX_EXPECT(measured.result.at("poi_power_bytes") == "1048576");
+  PHX_EXPECT(measured.result.at("poi_power_display") == "1.000 MiB/s");
+  PHX_EXPECT(measured.result.at("measured_download_display") == "2.000 MiB/s");
+  PHX_EXPECT(measured.result.at("measured_upload_display") == "1.000 MiB/s");
+  PHX_EXPECT(measured.result.at("poi_threshold_bytes") == "not_available");
+
+  attest.params["signature"] = std::string(64, '0');
+  auto rejected = server.call(attest, 1);
+  PHX_EXPECT(!rejected.ok);
+
+  phantomx::rpc::RpcRequest withdraw;
+  withdraw.id = "1"; withdraw.method = "poi_measurement_withdraw"; withdraw.auth_token = "t";
+  withdraw.params["worker_id"] = "measure-worker";
+  const std::string withdrawMaterial = innerHex + "|pool_measurement_withdraw_v1|measure-worker";
+  const auto withdrawDigest = phantomx::sha256(std::vector<std::uint8_t>(withdrawMaterial.begin(), withdrawMaterial.end()));
+  withdraw.params["signature"] = phantomx::to_hex(
+      std::span<const std::uint8_t>(withdrawDigest.data(), withdrawDigest.size()));
+  PHX_EXPECT(server.call(withdraw, 1).ok);
+  auto cleared = server.call(info, 1);
+  PHX_EXPECT(cleared.result.at("measurement_availability") == "not_available");
+  PHX_EXPECT(cleared.result.at("poi_power_display") == "not_available");
+
+  if (PHANTOMX_TEST_POI_DEV_CONF[0] != '\0') setenv("PHANTOMX_POI_MASTER_CONF", PHANTOMX_TEST_POI_DEV_CONF, 1);
+  phantomx::rpc::g_rpc_remote_ip.clear();
+  { std::error_code ec; fs::remove_all(tmp, ec); }
 }

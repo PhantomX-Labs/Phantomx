@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDateTime>
+#include <QJsonObject>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -12,13 +13,20 @@
 
 #include "phantomx/wallet/wallet.hpp"
 
+class QNetworkAccessManager;
+class QTimer;
+
 struct MiningSettings {
   bool enabled = false;
   quint64 bandwidthValue = 100;
   QString bandwidthUnit = QStringLiteral("MB"); // MB, GB, TB
   QString domain;
+  QString poolApiUrl = QStringLiteral("http://127.0.0.1:3000");
+  QString workerName = QStringLiteral("qt-wallet");
+  QString poolAuthToken;
   [[nodiscard]] quint64 bandwidthBytes() const;
   [[nodiscard]] QString displayLimit() const;
+  [[nodiscard]] double declaredMbps() const;
 };
 
 class WalletService final : public QObject {
@@ -114,6 +122,64 @@ class WalletService final : public QObject {
       std::unordered_map<std::string, std::string> params = {}) const;
   void saveMiningConfig() const;
   void loadLocalChainFallback();
+
+  [[nodiscard]] QString poolWorkerId() const;
+  void ensurePoolAuthToken();
+  [[nodiscard]] QVariantMap poolRequest(const QString& method, const QString& path, const QJsonObject& body);
+  [[nodiscard]] QVariantMap registerPoolWorker();
+  [[nodiscard]] QVariantMap submitPoolShare();
+  [[nodiscard]] QVariantMap authorizePoolSession(const QVariantMap& submitResult, int epoch,
+                                                 const QString& evidenceHash, double units);
+  [[nodiscard]] QVariantMap markPoolWorkerOffline(const QString& workerId = QString(), const QString& token = QString());
+  void refreshPoolStatus();
+  void runPoolMeasurement();
+  [[nodiscard]] QVariantMap measurePoolThroughput();
+  void startPoolShareTimer();
+  void stopPoolShareTimer();
+  [[nodiscard]] static int scoreMilli(const QString& value);
+  [[nodiscard]] std::unordered_map<std::string, std::string> poiIdentityParams(const QString& reward) const;
+  [[nodiscard]] std::unordered_map<std::string, std::string> poiStartParams() const;
+  [[nodiscard]] bool staleGeneration(quint64 generation) const;
+
+  QNetworkAccessManager* pool_network_ = nullptr;
+  QTimer* pool_share_timer_ = nullptr;
+  QTimer* pool_measurement_timer_ = nullptr;
+  bool pool_measurement_running_ = false;
+  double measured_download_mbps_ = -1.0;
+  double measured_upload_mbps_ = -1.0;
+  double measured_rtt_ms_ = -1.0;
+  double measured_jitter_ms_ = -1.0;
+  QString measurement_status_ = QStringLiteral("not_available");
+  QString measurement_warning_;
+  QString measurement_error_;
+  QString pool_worker_id_;
+  QString pool_status_ = QStringLiteral("Not connected");
+  QString pool_last_error_;
+  int pool_shares_ = 0;
+  qulonglong pool_units_ = 0;
+  qint64 pool_last_seen_ms_ = 0;
+  qint64 pool_last_refresh_ms_ = 0;
+
+  bool pool_session_authorized_ = false;
+  QString pool_session_status_ = QStringLiteral("Not authorized");
+  QString pool_session_error_;
+  QString pool_session_token_;
+  QString pool_certificate_hash_;
+  QString pool_evidence_hash_;
+  QString pool_reward_address_;
+  int pool_session_epoch_ = 0;
+  double pool_poi_rate_ = 0.0;
+  double pool_share_rate_ = 0.0;
+  double pool_network_poi_rate_ = 0.0;
+  double pool_network_poi_target_ = 0.0;
+  // Local wallet accounting only. These are incremented by this wallet when a
+  // contribution is actually submitted; the pool's cumulative counters are
+  // never used as the Qt source and are never presented as a live speed.
+  qulonglong local_cumulative_units_ = 0;
+  qulonglong local_cumulative_shares_ = 0;
+  // Incremented on every Start/Stop so an HTTP call that was in flight when
+  // the state changed cannot re-authorize a session after Stop.
+  quint64 mining_generation_ = 0;
 
   phantomx::wallet::Wallet wallet_;
   QString node_rpc_ = QStringLiteral("http://127.0.0.1:8741");

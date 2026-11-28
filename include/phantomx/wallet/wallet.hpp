@@ -2,8 +2,10 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "phantomx/common/error.hpp"
@@ -84,6 +86,23 @@ class Wallet {
   // Change is returned to the default account.
   [[nodiscard]] Result<std::string> send(const std::string& destination, std::uint64_t amount_atoms,
                                          std::uint64_t fee_atoms) const;
+  // One signed transaction with one output per recipient. The fee is charged
+  // once for the whole batch, not once per address.
+  [[nodiscard]] Result<std::string> send_many(
+      const std::vector<std::pair<std::string, std::uint64_t>>& outputs,
+      std::uint64_t fee_atoms) const;
+
+  // Same signing/payout logic with locally supplied node operations. Used by
+  // the daemon's own RPC handler so sendmany does not call back over HTTP into
+  // the single-threaded RPC server it is already running on.
+  using UtxoJsonFetcher = std::function<Result<std::string>(const std::string&)>;
+  using RawTxSubmitter = std::function<Result<std::string>(const std::string&)>;
+  [[nodiscard]] Result<std::string> send_many_local(
+      const std::vector<std::pair<std::string, std::uint64_t>>& outputs,
+      std::uint64_t fee_atoms,
+      UtxoJsonFetcher fetch_utxos,
+      RawTxSubmitter submit_tx) const;
+
   [[nodiscard]] Result<std::vector<TransactionInfo>> utxos() const;
   [[nodiscard]] Result<phantomx::rpc::RpcResponse> call_rpc(
       const std::string& method, std::unordered_map<std::string, std::string> params) const;

@@ -138,6 +138,25 @@ PHX_TEST(wallet_send_fails_without_utxos_without_node) {
   PHX_EXPECT(!sent.ok());  // no utxos available: cannot spend
 }
 
+PHX_TEST(wallet_send_many_rejects_invalid_batches_before_node_access) {
+  const auto path = temp_keystore_path("send_many_invalid");
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
+
+  phantomx::wallet::Wallet wallet(path, "http://127.0.0.1:8740");
+  PHX_EXPECT(wallet.create().ok());
+  auto kp = wallet.key_pair();
+  PHX_EXPECT(kp.has_value());
+  auto dest = phantomx::encode_phantomx_address("rphx", 0, kp->pub.bytes);
+  PHX_EXPECT(dest.ok());
+
+  // Invalid batches must fail before UTXO selection or signing. These calls
+  // need no node, so they also prove no partial batch can be broadcast.
+  PHX_EXPECT(!wallet.send_many({}, 2000ULL).ok());
+  PHX_EXPECT(!wallet.send_many({{"", 1000000}}, 2000ULL).ok());
+  PHX_EXPECT(!wallet.send_many({{dest.value(), 0}}, 2000ULL).ok());
+}
+
 PHX_TEST(wallet_history_parse_utxos_json) {
   // Smoke-check parse_utxos_json behavior via a wallet with no node: returns empty.
   const auto path = temp_keystore_path("history");

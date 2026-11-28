@@ -99,7 +99,8 @@ Production should persist audit logs append-only and protect them from tampering
 - `getnewaddress`
 - `getbalance`
 - `listtransactions`
-- `sendtoaddress`
+- `sendtoaddress` — `amount` and optional `fee` are PHX amounts (`10`, `0.5`, `0.001`), not atom counts
+- `sendmany` — `amounts_json` maps each reward address to a PHX amount (number or numeric string); optional `fee` is one PHX amount charged once for the whole batch. Responses keep exact integer fields such as `total_atoms` for accounting.
 - `backupwallet`
 
 ### PoI RPC
@@ -133,3 +134,31 @@ Production should persist audit logs append-only and protect them from tampering
 - `apps/phantomx-cli/main.cpp`
 - `tests/unit/test_rpc.cpp`
 - `docs/RPC_REFERENCE.md`
+
+## Verified PoI Throughput
+
+`poi_measurement_attest` and `poi_measurement_withdraw` are pool-only RPC
+methods. The MiningPool authenticates each sample with a double SHA256 MAC over
+a canonical pipe-delimited payload. The secret is
+`pool.measurement_shared_secret` from `PHANTOMX_POI_MASTER_CONF`, or
+`pool.session_shared_secret` when the measurement secret is not configured.
+No wallet-supplied Mbps, RTT, jitter, or declared capacity is accepted.
+
+`getpoiinfo` exposes the resulting authoritative fields:
+
+- `poi_power_bytes_per_sec` / `poi_power_display`: sum of each active worker's
+  verified effective rate, `min(download, upload)`, in binary units with `/s`.
+- `measured_download_bytes_per_sec` / `measured_upload_bytes_per_sec` and their
+  `*_display` forms: aggregate pool-observed rates.
+- `measurement_status`, `measurement_availability`, `measurement_source`,
+  `measurement_age_seconds`, `measurement_sample_count`, `measurement_reason`.
+- `declared_capacity_bytes` / `declared_capacity_display`: configuration only,
+  never used as PoI Power or as proof of internet throughput.
+- `poi_threshold_bytes` / `poi_threshold_display`: `not_available`.
+
+A sample is accepted only while the worker's PoI participant is running or a
+matching authorized pool session exists. Samples expire after
+`metrics.measurement_ttl_seconds` (180 by default). `stoppoi`, session clear,
+and `poi_measurement_withdraw` remove live readings immediately. Cumulative
+units and shares are accounting-only (`cumulative_visibility=internal`) and are
+rendered only by the Qt wallet.

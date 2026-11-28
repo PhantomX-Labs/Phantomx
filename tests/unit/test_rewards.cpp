@@ -68,6 +68,27 @@ PHX_TEST(rewards_distribution_90_10_no_pool) {
              phantomx::rewards::kBpsDenom);
 }
 
+PHX_TEST(rewards_rolling_verifier_index_is_one_based) {
+  // Four online verifiers: block 1 -> v1, 4 -> v4, 5 -> v1 again.
+  PHX_EXPECT(phantomx::rewards::rolling_verifier_index(1, 4) == 0);
+  PHX_EXPECT(phantomx::rewards::rolling_verifier_index(2, 4) == 1);
+  PHX_EXPECT(phantomx::rewards::rolling_verifier_index(3, 4) == 2);
+  PHX_EXPECT(phantomx::rewards::rolling_verifier_index(4, 4) == 3);
+  PHX_EXPECT(phantomx::rewards::rolling_verifier_index(5, 4) == 0);
+  // Offline verifiers are removed before the call, so the same height can
+  // select a different online verifier without skipping the reward.
+  PHX_EXPECT(phantomx::rewards::rolling_verifier_index(2, 3) == 1);
+  PHX_EXPECT(phantomx::rewards::rolling_verifier_index(1, 0) == 0);
+}
+
+PHX_TEST(rewards_configured_verifier_fails_closed_when_none_online) {
+  // Configured verifiers must not have their 10% share silently paid to the
+  // contributor pool. With no configured addresses there is no owner to verify.
+  PHX_EXPECT(phantomx::rewards::verifier_share_fail_closed(2, false));
+  PHX_EXPECT(!phantomx::rewards::verifier_share_fail_closed(2, true));
+  PHX_EXPECT(!phantomx::rewards::verifier_share_fail_closed(0, false));
+}
+
 PHX_TEST(rewards_large_epoch_no_u64_overflow) {
   // Regression: (total * bps) overflows uint64 above ~9.22e14 atoms.
   constexpr std::uint64_t kLarge = 1'000'000'000'000'000ULL;  // 1e15 atoms

@@ -1,19 +1,26 @@
 # PhantomX
 
-> Do not add or implement BFT or validator consensus; use PoI + Verifier attestation.
+> BFT is a finalization stamp only: PoI work is measured and attested, then BFT marks the result final. Do not add independent validator consensus or block production.
 
-Independent Layer 1 blockchain focused on verifiable internet contribution through Proof of Internet (PoI), independent verification, aggregator certificates, and PoI + Verifier attestation finality.
+Independent Layer 1 blockchain where pool-authorized Proof of Internet (PoI) work is measured by the pool, attested by independent verifiers, stamped final by BFT, and settled through deterministic contribution-weighted rewards. The repository includes the Core node, MiningPool, Qt wallet, and a factual block explorer.
 
 ## Summary
 
-PhantomX (PHX) is a C++20 blockchain implementation with a transparent UTXO ledger, 60-second target blocks, deterministic integer-based tokenomics, and a modular PoI contribution network. Contributors provide measurable internet-service evidence; independent verifiers validate that evidence; aggregators produce certificates; verifier attestations finalize blocks through PoI + Verifier attestation consensus.
+PhantomX (PHX) is a C++20 Layer 1 blockchain with a transparent UTXO ledger, 60-second target blocks, bech32m addresses, 8-decimal PHX accounting, zero premine, and a 105,000,000 PHX maximum supply. Production block creation is fail-closed: a block is produced only from a live, authorized pool session with verified contribution evidence, verifier attestations, an aggregator certificate, and a BFT finalization stamp. Local and daemon-only production paths are disabled.
+
+PoI measurement is pool-observed, MAC-authenticated, sampled every 60 seconds, and treated as fresh for 180 seconds. Live PoI Power is the sum of `min(download, upload)` across online workers with fresh verified samples, displayed in binary units. Declared capacity is configuration/scoring evidence only, `PoI Threshold` is `not_available`, and cumulative counters remain internal/Qt accounting rather than public live speed. Workers unseen for more than five minutes disappear from public rosters and counts, but they remain in accounting for already-earned rewards.
+
+Rewards are 90% to PoI contributors and 10% to verifiers, with no pool subsidy. The verifier share is paid directly by the Core coinbase; the pool broadcasts one batched `sendmany` per 10-minute cycle for matured contributor rewards after 100 confirmations. Fee targets 2/4/6 change broadcast priority only. Payment history distinguishes successful on-chain payments from failed audit attempts; malformed reward addresses never enter a batch.
+
+The explorer reads only official Core RPC and the indexer DB derived from it. It renders Core-verified PoI/latency fields, finality binding, observable transaction attribution, and explicit `not_available` reasons instead of fabricated values. All natural-language documentation and UI text are English-only. The deployment target is `https://explorer.phantomx.biz.id/`; public rollout still requires host/proxy repair, public service endpoints, production secrets, and replacement of development verifier/aggregator keys.
 
 ## Core Features
 
 - Independent Layer 1 blockchain
-- Proof of Internet (PoI) contribution measurement
+- Fail-closed, pool-authorized production block creation
+- Pool-observed Proof of Internet (PoI) measurement and attestation
 - Verifier and Aggregator protocol
-- PoI + Verifier attestation finality
+- BFT finalization-only stamp over PoI + Verifier attested blocks
 - Transparent UTXO transaction model
 - Native C++20 node and CLI foundation
 - Qt desktop wallet foundation
@@ -21,6 +28,8 @@ PhantomX (PHX) is a C++20 blockchain implementation with a transparent UTXO ledg
 - SQLite-backed chain and wallet data
 - Bech32m address format
 - PHX token: 8 decimals, zero premine, 105,000,000 PHX maximum theoretical supply
+- Contribution-weighted 90/10 rewards with batched contributor payouts
+- Factual explorer with Core-verified PoI overlay and indexer-backed data
 - No storage mining, storage marketplace, bridge, or smart-contract VM in the initial scope
 
 ## Architecture
@@ -50,7 +59,7 @@ See `docs/BUILDING.md` for platform-specific instructions.
 
 ## Project Status
 
-Active development. The repository contains the core blockchain, UTXO, wallet, PoI, verifier, aggregator, consensus, pool, RPC, and networking foundations. Mainnet security claims require completed audits and adversarial testing.
+Active development. Local Core, MiningPool, explorer, and Qt builds/tests and end-to-end checks are green in the current working tree. Public/mainnet deployment is not complete: the target host still needs proxy repair, public Core/pool endpoints, production secrets and independent verifier keys, plus completed audits and adversarial testing before any security claim.
 
 ## Documentation
 

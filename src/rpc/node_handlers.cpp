@@ -2,14 +2,22 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <limits>
 #include <sstream>
 #include <cmath>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include <jansson.h>
 
@@ -25,6 +33,7 @@
 #include "phantomx/pool/pool.hpp"
 #include "phantomx/primitives/bech32m.hpp"
 #include "phantomx/primitives/merkle.hpp"
+#include "phantomx/primitives/hash.hpp"
 #include "phantomx/rewards/rewards.hpp"
 #include "phantomx/utxo/validation.hpp"
 #include "phantomx/wallet/wallet.hpp"
@@ -36,10 +45,11 @@ extern thread_local std::string g_rpc_remote_ip;
 namespace {
 
 std::atomic<bool> g_poi_running{false};
+static double g_poi_avg_score_ema = -1.0;
 std::atomic<std::uint64_t> g_poi_bandwidth_bytes{100ULL * 1024ULL * 1024ULL};
 std::string g_poi_bandwidth_unit = "MB";
 std::string g_poi_reward_address;
-std::atomic<bool> g_poi_autoproduce{true}; // produce blocks while PoI running
+std::atomic<bool> g_poi_autoproduce{false}; // production is pool-authorized; dev config may enable legacy path
 std::atomic<bool> g_poi_producer_started{false};
 std::atomic<std::uint64_t> g_poi_blocks_found{0};
 std::atomic<std::uint64_t> g_poi_last_block_at{0};
@@ -55,6 +65,85 @@ double g_poi_last_relay_ratio = -1.0;
 constexpr std::uint64_t kPoiHeartbeatMinIntervalSec = 5;
 constexpr std::uint64_t kPoiMaxAttestationsPerBlock = 256;
 constexpr std::uint64_t kPoiAttestationMaxAgeSec = 3600;
+
+// Pool-authorized PoI production (master plan WS-0..WS-10).
+struct PoiMasterConfig {
+  bool requireActivePoolSession = true;
+  bool failClosed = true;
+  bool poolAuthorizedProduction = true;
+  bool allowLocalAutoproduce = false;
+  bool allowDaemonStateProduction = false;
+  bool disableBlockGeneration = true;
+  bool bftBlockCreation = false;
+  bool bftFinalizePoolCandidatesOnly = true;
+  bool verificationEnabled = true;
+  bool requireVerifierAttestation = true;
+  bool requireAggregatorCertificate = true;
+  bool requireBftQc = false;
+  bool certificateRequired = true;
+  std::uint64_t minQuorum = 1;
+  std::string poolSharedSecret = "local-dev-session-secret";
+  // Authenticates pool-observed throughput attestations. When unset, the
+  // session shared secret is reused so existing deployments keep working.
+  std::string measurementSharedSecret;
+  std::uint64_t measurementTtlSeconds = 180;
+  std::uint64_t sessionHeartbeatSeconds = 120;
+  std::uint64_t targetBlockIntervalSeconds = 60;
+  std::uint64_t poiRateWindowSeconds = 300;
+  bool networkPoiRateEnabled = true;
+  bool networkPoiTargetEnabled = true;
+  // Pool-owned coinbase destination. The 90% contributor share of every
+  // authorized block is paid here first; the pool pays contributors later.
+  std::string poolPoiRewardAddress;
+  // Optional verifier allowlist. When set, only these registered, online
+  // verifier addresses receive the chain-paid 10% verifier share.
+  std::vector<std::string> verifierRewardAddresses;
+  bool verifierRolling = true;
+};
+PoiMasterConfig g_poi_master;
+
+std::atomic<bool> g_poi_pool_authorized{false};
+std::atomic<std::uint64_t> g_poi_session_epoch{0};
+std::atomic<std::uint64_t> g_poi_session_last_ms{0};
+std::atomic<std::uint64_t> g_poi_session_units_milli{0};
+std::atomic<double> g_poi_session_poi_rate{0.0};
+std::atomic<double> g_poi_session_share_rate{0.0};
+std::atomic<double> g_poi_session_network_rate{0.0};
+std::atomic<double> g_poi_session_network_target{0.0};
+std::atomic<std::uint64_t> g_poi_session_cumulative_units{0};
+std::atomic<std::uint64_t> g_poi_session_cumulative_shares{0};
+std::string g_poi_session_worker_id;
+std::string g_poi_session_reward_address;
+std::string g_poi_session_evidence_hash;
+std::string g_poi_session_certificate_hash;
+std::mutex g_poi_session_mu;
+
+// Pool-observed throughput samples. Only the MiningPool can authenticate these
+// records; declared miner capacity is never stored here.
+struct PoiVerifiedMeasurement {
+  std::uint64_t download_bytes_per_sec = 0;
+  std::uint64_t upload_bytes_per_sec = 0;
+  std::uint64_t sample_at_ms = 0;
+  std::uint64_t epoch = 0;
+  std::string reward_address;
+  std::string evidence_hash;
+};
+std::mutex g_poi_measurement_mu;
+std::unordered_map<std::string, PoiVerifiedMeasurement> g_poi_measurements;
+// Retained across withdraw so an old authenticated sample cannot be replayed.
+std::unordered_map<std::string, std::uint64_t> g_poi_measurement_last_ms;
+
+// Verifier actually selected for each locally produced block. Stored at block
+// creation time so explorer attribution cannot change when the registry or the
+// online set changes later.
+struct PoiVerifierAttribution {
+  std::string verifier_id;
+  std::string verifier_name;
+  std::string verifier_address;
+  std::string verifier_pubkey;
+};
+std::mutex g_poi_block_verifier_mu;
+std::unordered_map<std::uint64_t, PoiVerifierAttribution> g_poi_block_verifier;
 
 struct PoiBlockAttestation {
   std::string verifier_pubkey_hex;
@@ -85,6 +174,12 @@ struct PoiParticipant {
   bool running = false;
   double latency_ms = -1.0;   // <0 = not available
   double relay_ratio = -1.0;  // <0 = not available
+  double measured_ping_ms = -1.0;
+  double measured_jitter_ms = -1.0;
+  double measured_down_mbps = -1.0;
+  double measured_up_mbps = -1.0;
+  std::uint64_t measured_at = 0;
+  double verified_capacity_mbps = -1.0;
   std::uint64_t uptime_ok = 0;
   std::uint64_t uptime_expected = 0;
   std::uint64_t uptime_window_start = 0;
@@ -177,7 +272,7 @@ static void poi_save_identity_bindings() {
   json_decref(root);
 }
 
-[[maybe_unused]] static void poi_load_identity_bindings() {
+[[maybe_unused]] [[maybe_unused]] static void poi_load_identity_bindings() {
   g_poi_identity_by_owner.clear();
   g_poi_owner_by_identity_pubkey.clear();
   if (g_poi_identity_path.empty()) return;
@@ -285,7 +380,82 @@ double poi_bandwidth_mbps(std::uint64_t bandwidth_bytes, const std::string& unit
   return (std::isfinite(mbps) && mbps >= 0.0) ? mbps : -1.0;
 }
 
+// MiB/s view of the same declared capacity. Hashrate remains not_available:
+// this is bandwidth, not hashes computed per second.
+double poi_bandwidth_mib(std::uint64_t bandwidth_bytes, const std::string& unit) {
+  if (bandwidth_bytes == 0) return 0.0;
+  std::string u = unit;
+  for (auto& c : u) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  const double v = static_cast<double>(bandwidth_bytes);
+  if (!std::isfinite(v) || v < 0.0) return -1.0;
+  constexpr double kMib = 1024.0 * 1024.0;
+  if (u == "MBPS" || u == "MBIT" || u == "MBIT/S") return v / 8.0 / kMib;
+  if (u == "GBPS" || u == "GBIT/S") return v * 1000.0 / 8.0 / kMib;
+  if (u == "KBPS") return v * 1000.0 / 8.0 / kMib;
+  if (u == "TB") return v / (1024.0 * kMib);
+  if (u == "GB") return v / kMib;
+  return v / kMib; // MB default
+}
+
+std::string poi_format_mib(double mib) {
+  if (!std::isfinite(mib) || mib < 0.0) return "Not Available";
+  std::ostringstream os;
+  os << std::fixed << std::setprecision(3) << mib;
+  return os.str();
+}
+
+// Binary byte formatting for declared capacity and verified throughput. Units
+// are binary bytes, never hashes per second.
+std::string poi_format_binary_bytes(double bytes) {
+  static const char* units[] = {"B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB", "ZiB"};
+  if (!std::isfinite(bytes) || bytes < 0.0) return "Not Available";
+  std::size_t i = 0;
+  double v = bytes;
+  constexpr std::size_t kUnitCount = sizeof(units) / sizeof(units[0]);
+  while (v >= 1024.0 && i + 1 < kUnitCount) { v /= 1024.0; ++i; }
+  std::ostringstream os;
+  os << std::fixed << std::setprecision(3) << v << " " << units[i];
+  return os.str();
+}
+
+// Binary rate display used only for verified throughput. Decimal MB/s labels
+// are never used for PoI values.
+std::string poi_format_binary_rate(double bytes_per_sec) {
+  const std::string value = poi_format_binary_bytes(bytes_per_sec);
+  if (value == "Not Available") return value;
+  return value + "/s";
+}
+
+// The MiningPool authenticates each sample with a double SHA256 construction.
+// Using the hashed secret as the prefix avoids hash-extension ambiguity while
+// keeping the shared secret out of every transmitted field.
+std::string poi_measurement_signature(const std::string& canonical) {
+  const auto inner = phantomx::sha256(std::vector<std::uint8_t>(
+      g_poi_master.measurementSharedSecret.begin(), g_poi_master.measurementSharedSecret.end()));
+  const std::string material = phantomx::to_hex(std::span<const std::uint8_t>(inner.data(), inner.size())) + "|" + canonical;
+  const auto digest = phantomx::sha256(std::vector<std::uint8_t>(material.begin(), material.end()));
+  return phantomx::to_hex(std::span<const std::uint8_t>(digest.data(), digest.size()));
+}
+
+bool poi_measurement_signature_valid(const std::string& canonical, const std::string& signature) {
+  if (signature.size() != 64) return false;
+  for (char c : signature) {
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+  }
+  return poi_measurement_signature(canonical) == signature;
+}
+
 // Legacy helper removed: use poi_bandwidth_mbps(bytes, unit).
+
+double poi_verified_capacity_mbps(double ping_ms, double jitter_ms, double down_mbps, double up_mbps) {
+  if (down_mbps <= 0.0 || up_mbps <= 0.0) return -1.0;
+  const double base = std::min(down_mbps, up_mbps);
+  const double loss_factor = 1.0; // placeholder; extend with packet loss if available
+  const double jitter_pen = (jitter_ms >= 0.0) ? (1.0 / (1.0 + (jitter_ms / 50.0))) : 1.0;
+  const double lat_pen = (ping_ms >= 0.0) ? (1.0 / (1.0 + (ping_ms / 200.0))) : 1.0;
+  const double cap = base * loss_factor * jitter_pen * lat_pen;
+  return (std::isfinite(cap) && cap >= 0.0) ? cap : -1.0;
+}
 
 double poi_uptime_ratio(const PoiParticipant& p, std::uint64_t now_sec) {
   if (p.uptime_window_start == 0 || now_sec < p.uptime_window_start) return -1.0;
@@ -346,6 +516,20 @@ std::uint64_t poi_active_miners(std::uint64_t now_sec) {
     if (now_sec >= p.last_heartbeat && (now_sec - p.last_heartbeat) <= kPoiHeartbeatWindowSec) ++n;
   }
   return n;
+}
+
+// A session heartbeat may only re-enable production when its participant is
+// still running. After an explicit Stop the participant flag is cleared, so a
+// delayed or in-flight heartbeat cannot turn PoI back on.
+bool poi_participant_running_for_reward(const std::string& reward) {
+  if (reward.empty()) return false;
+  std::scoped_lock lk(g_poi_mu);
+  auto it = g_poi_participants.find(reward);
+  if (it != g_poi_participants.end()) return it->second.running;
+  for (const auto& [_, p] : g_poi_participants) {
+    if (p.owner_address == reward) return p.running;
+  }
+  return false;
 }
 
 std::uint64_t poi_epoch(std::uint64_t active_miners) {
@@ -429,7 +613,7 @@ void poi_upsert_participant_locked(const std::string& id, std::uint64_t bandwidt
   if (p.uptime_ok < p.uptime_expected) ++p.uptime_ok;
 }
 
-[[maybe_unused]] void poi_upsert_participant(const std::string& id, std::uint64_t bandwidth_bytes, const std::string& unit, bool running) {
+[[maybe_unused]] [[maybe_unused]] void poi_upsert_participant(const std::string& id, std::uint64_t bandwidth_bytes, const std::string& unit, bool running) {
   std::scoped_lock lk(g_poi_mu);
   poi_upsert_participant_locked(id, bandwidth_bytes, unit, running);
 }
@@ -454,6 +638,177 @@ RpcResponse err(std::string id, RpcErrorCode code, std::string msg) {
 
 // Local convenience mirror of phantomx::to_hex for Hash256Bytes spans.
 std::string to_hex_local(std::span<const std::uint8_t> bytes) { return phantomx::to_hex(bytes); }
+
+std::string trim_local(std::string value) {
+  const auto first = value.find_first_not_of(" \t\r\n");
+  if (first == std::string::npos) return {};
+  const auto last = value.find_last_not_of(" \t\r\n");
+  return value.substr(first, last - first + 1);
+}
+
+bool bool_from_conf(const std::unordered_map<std::string, std::string>& values, const std::string& key, bool fallback) {
+  const auto it = values.find(key);
+  if (it == values.end()) return fallback;
+  const auto value = trim_local(it->second);
+  return value == "true" || value == "1" || value == "yes" || value == "on";
+}
+
+std::uint64_t uint_from_conf(const std::unordered_map<std::string, std::string>& values, const std::string& key, std::uint64_t fallback) {
+  const auto it = values.find(key);
+  if (it == values.end()) return fallback;
+  try {
+    const auto value = std::stoull(trim_local(it->second));
+    return static_cast<std::uint64_t>(value);
+  } catch (...) {
+    return fallback;
+  }
+}
+
+// Wallet RPCs run inside the daemon process. Allow the operator to point at
+// the active datadir/RPC endpoint; otherwise use the network defaults. This
+// avoids assuming a regtest wallet when the node is running on testnet.
+std::filesystem::path wallet_keystore_path(Network network) {
+  if (const char* configured = std::getenv("PHANTOMX_WALLET_KEYSTORE"); configured != nullptr && *configured != '\0') {
+    return std::filesystem::path(configured);
+  }
+  if (const char* datadir = std::getenv("PHANTOMX_DATADIR"); datadir != nullptr && *datadir != '\0') {
+    return std::filesystem::path(datadir) / "wallet" / "wallet.keystore";
+  }
+  return phantomx::default_datadir(network) / "wallet" / "wallet.keystore";
+}
+
+std::string wallet_node_rpc(Network network) {
+  if (const char* configured = std::getenv("PHANTOMX_RPC_URL"); configured != nullptr && *configured != '\0') {
+    return std::string(configured);
+  }
+  return "http://127.0.0.1:" + std::to_string(phantomx::default_rpc_port(network));
+}
+
+std::vector<std::string> split_csv_local(const std::string& value) {
+  std::vector<std::string> out;
+  std::istringstream in(value);
+  std::string part;
+  while (std::getline(in, part, ',')) {
+    const auto item = trim_local(part);
+    if (!item.empty()) out.push_back(item);
+  }
+  return out;
+}
+
+void load_poi_master_config() {
+  const char* env = std::getenv("PHANTOMX_POI_MASTER_CONF");
+  const std::string path = env && *env ? env : "poi-master.conf";
+  std::ifstream in(path);
+  if (!in) {
+    std::clog << "{\"event\":\"poi_master_config_missing\",\"path\":\"" << path << "\"}" << std::endl;
+    return;
+  }
+  std::unordered_map<std::string, std::string> values;
+  std::string line;
+  while (std::getline(in, line)) {
+    auto trimmed = trim_local(line);
+    if (trimmed.empty() || trimmed.front() == '#') continue;
+    const auto eq = trimmed.find('=');
+    if (eq == std::string::npos) continue;
+    values[trim_local(trimmed.substr(0, eq))] = trim_local(trimmed.substr(eq + 1));
+  }
+  g_poi_master.requireActivePoolSession = bool_from_conf(values, "production.require_active_pool_session", true);
+  g_poi_master.failClosed = bool_from_conf(values, "production.fail_closed", true);
+  g_poi_master.poolAuthorizedProduction = bool_from_conf(values, "production.pool_authorized_production", true);
+  g_poi_master.allowLocalAutoproduce = bool_from_conf(values, "production.allow_local_autoproduce", false);
+  g_poi_master.allowDaemonStateProduction = bool_from_conf(values, "production.allow_daemon_state_production", false);
+  g_poi_master.disableBlockGeneration = bool_from_conf(values, "rpc.disable_block_generation", true);
+  g_poi_master.bftBlockCreation = bool_from_conf(values, "bft.block_creation_enabled", false);
+  g_poi_master.bftFinalizePoolCandidatesOnly = bool_from_conf(values, "bft.finalize_pool_candidates_only", true);
+  g_poi_master.verificationEnabled = bool_from_conf(values, "verification.enabled", true);
+  g_poi_master.requireVerifierAttestation = bool_from_conf(values, "verification.require_verifier_attestation", true);
+  g_poi_master.requireAggregatorCertificate = bool_from_conf(values, "verification.require_aggregator_certificate", true);
+  g_poi_master.requireBftQc = bool_from_conf(values, "verification.require_bft_qc", false);
+  g_poi_master.certificateRequired = bool_from_conf(values, "verification.certificate_required", true);
+  g_poi_master.minQuorum = uint_from_conf(values, "verification.min_quorum", 1);
+  g_poi_master.sessionHeartbeatSeconds = uint_from_conf(values, "pool.session_heartbeat_seconds", 120);
+  g_poi_master.targetBlockIntervalSeconds = uint_from_conf(values, "metrics.target_block_interval_seconds", 60);
+  g_poi_master.poiRateWindowSeconds = uint_from_conf(values, "metrics.poi_rate_window_seconds", 300);
+  g_poi_master.networkPoiRateEnabled = bool_from_conf(values, "metrics.network_poi_rate_enabled", true);
+  g_poi_master.networkPoiTargetEnabled = bool_from_conf(values, "metrics.network_poi_target_enabled", true);
+  const auto poolReward = values.find("reward.pool_poi_address");
+  if (poolReward != values.end()) g_poi_master.poolPoiRewardAddress = trim_local(poolReward->second);
+  std::vector<std::string> verifierAddresses;
+  const auto oneVerifier = values.find("reward.verifier_address");
+  if (oneVerifier != values.end()) {
+    const auto address = trim_local(oneVerifier->second);
+    if (!address.empty()) verifierAddresses.push_back(address);
+  }
+  const auto manyVerifiers = values.find("reward.verifier_addresses");
+  if (manyVerifiers != values.end()) {
+    for (const auto& address : split_csv_local(manyVerifiers->second)) {
+      if (std::find(verifierAddresses.begin(), verifierAddresses.end(), address) == verifierAddresses.end()) {
+        verifierAddresses.push_back(address);
+      }
+    }
+  }
+  g_poi_master.verifierRewardAddresses = verifierAddresses;
+  g_poi_master.verifierRolling = bool_from_conf(values, "reward.verifier_rolling", verifierAddresses.size() > 1);
+  const auto secret = values.find("pool.session_shared_secret");
+  if (secret != values.end() && !trim_local(secret->second).empty()) g_poi_master.poolSharedSecret = trim_local(secret->second);
+  const auto measurementSecret = values.find("pool.measurement_shared_secret");
+  g_poi_master.measurementSharedSecret = (measurementSecret != values.end() && !trim_local(measurementSecret->second).empty())
+      ? trim_local(measurementSecret->second)
+      : g_poi_master.poolSharedSecret;
+  g_poi_master.measurementTtlSeconds = uint_from_conf(values, "metrics.measurement_ttl_seconds", 180);
+  const auto api = values.find("pool.api_url");
+  const auto token = values.find("pool.api_token");
+  (void)api;
+  (void)token;
+  // Legacy autonomous production is off unless a config explicitly opts in.
+  g_poi_autoproduce.store(g_poi_master.allowLocalAutoproduce);
+  std::clog << "{\"event\":\"poi_master_config_loaded\",\"path\":\"" << path
+            << "\",\"require_pool_session\":" << (g_poi_master.requireActivePoolSession ? "true" : "false")
+            << ",\"allow_local_autoproduce\":" << (g_poi_master.allowLocalAutoproduce ? "true" : "false")
+            << ",\"disable_block_generation_rpc\":" << (g_poi_master.disableBlockGeneration ? "true" : "false")
+            << ",\"pool_poi_reward_configured\":" << (!g_poi_master.poolPoiRewardAddress.empty() ? "true" : "false")
+            << ",\"verifier_reward_addresses\":" << g_poi_master.verifierRewardAddresses.size()
+            << ",\"verifier_rolling\":" << (g_poi_master.verifierRolling ? "true" : "false") << "}" << std::endl;
+}
+
+std::string poi_session_token(const std::string& workerId, std::uint64_t epoch, const std::string& evidenceHash) {
+  const std::string material = g_poi_master.poolSharedSecret + "|" + workerId + "|" +
+                               std::to_string(epoch) + "|" + evidenceHash;
+  const std::vector<std::uint8_t> bytes(material.begin(), material.end());
+  return to_hex_local(phantomx::sha256(bytes));
+}
+
+bool poi_session_authorized(std::uint64_t nowMs) {
+  if (!g_poi_master.requireActivePoolSession) return true;
+  if (!g_poi_pool_authorized.load()) return false;
+  const auto last = g_poi_session_last_ms.load();
+  if (last == 0 || nowMs < last) return false;
+  const auto ttl = static_cast<std::uint64_t>(g_poi_master.sessionHeartbeatSeconds) * 1000ULL;
+  return (nowMs - last) <= ttl;
+}
+
+void clear_poi_session() {
+  std::scoped_lock lock(g_poi_session_mu);
+  g_poi_pool_authorized.store(false);
+  g_poi_session_epoch.store(0);
+  g_poi_session_last_ms.store(0);
+  g_poi_session_units_milli.store(0);
+  g_poi_session_poi_rate.store(0.0);
+  g_poi_session_share_rate.store(0.0);
+  g_poi_session_network_rate.store(0.0);
+  g_poi_session_network_target.store(0.0);
+  g_poi_session_cumulative_units.store(0);
+  g_poi_session_cumulative_shares.store(0);
+  g_poi_session_worker_id.clear();
+  g_poi_session_reward_address.clear();
+  g_poi_session_evidence_hash.clear();
+  g_poi_session_certificate_hash.clear();
+  // A stopped or expired session must not leave a live throughput reading.
+  {
+    std::scoped_lock lk(g_poi_measurement_mu);
+    g_poi_measurements.clear();
+  }
+}
 
 // Parse the "public_key_hex" request param into a PublicKey.
 Result<crypto::PublicKey> parse_pub(const RpcRequest& req) {
@@ -504,6 +859,33 @@ std::string dump_utxos_json(const blockchain::ChainDatabase& chain, const crypto
   return out;
 }
 
+// Wallet RPCs run on the same single-threaded HTTP server as the chain state.
+// Supplying these local callbacks to Wallet::send_many_local avoids RPC loops
+// that would wait for the very handler that is currently executing.
+Result<std::string> local_wallet_utxos(const blockchain::ChainDatabase& chain, const std::string& pubhex) {
+  auto pub = crypto::parse_public_key_hex(pubhex);
+  if (!pub.ok()) return pub.error();
+  return dump_utxos_json(chain, pub.value());
+}
+
+Result<std::string> local_wallet_submit_tx(blockchain::ChainDatabase& chain, Mempool& mempool,
+                                           const std::string& tx_hex) {
+  std::vector<std::uint8_t> raw;
+  if (!phantomx::from_hex(tx_hex, raw)) {
+    return MakeError(ErrorCode::kParseError, "wallet produced invalid transaction hex");
+  }
+  auto tx = phantomx::deserialize_transaction(raw);
+  if (!tx.ok()) return tx.error();
+  auto utxos = chain.load_utxo_set();
+  if (!utxos.ok()) return utxos.error();
+  auto tip = chain.tip();
+  const std::uint32_t spend_h =
+      (tip.ok() && tip.value().has_value()) ? tip.value()->height + 1 : 0u;
+  auto added = mempool.add(tx.value(), utxos.value(), true, spend_h);
+  if (!added.ok()) return added.error();
+  return to_hex_local(phantomx::txid(tx.value()));
+}
+
 struct BalanceSplit {
   std::uint64_t spendable = 0;
   std::uint64_t immature = 0;
@@ -548,6 +930,9 @@ Result<FoundTx> find_tx(const blockchain::ChainDatabase& chain, const Hash256Byt
 }  // namespace
 
 Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainDatabase& chain, phantomx::Mempool& mempool, pool::PoolLedger& pool, aggregator::AggregationEngine& aggregator, std::string aggregator_state_path, std::string aggregator_db_path, network::P2PNode* p2p, consensus::BftEngine* bft, const crypto::KeyPair* local_bft_key, std::function<void(const consensus::BlockProposal&)> on_local_proposal, std::function<std::array<std::uint8_t, 32>(std::uint64_t, std::uint64_t)> proposer_selector, phantomx::Network network) {
+  load_poi_master_config();
+  clear_poi_session();
+
   // Node status
   server.register_method("getnodeinfo", [&chain, &mempool](const RpcRequest& req) {
     auto tip = chain.tip();
@@ -679,7 +1064,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   server.register_method("getconnectioncount", [p2p](const RpcRequest& req) { return ok(req.id, {{"count", p2p ? std::to_string(p2p->peer_count()) : "0"}}); });
 
   // Wallet-facing
-  server.register_method("getnewaddress", [](const RpcRequest& req) {
+  server.register_method("getnewaddress", [network](const RpcRequest& req) {
     // Persist in local datadir keystore when available (exchange-friendly: 1 keystore, many addresses).
     try {
       const auto dd = phantomx::default_datadir(phantomx::Network::kRegtest);
@@ -693,30 +1078,143 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       const std::string label = req.params.count("label") ? req.params.at("label") : ("addr_" + std::to_string(w.account_labels().size() + 1));
       auto ca = w.create_account(label);
       if (!ca.ok()) return err(req.id, RpcErrorCode::kInternalError, ca.error().to_string());
-      return ok(req.id, {{"address", w.address_for(label)}, {"label", label}, {"public_key_hex", w.public_key_hex_for(label)}});
+
+      // The shared local keystore encodes regtest addresses. Re-encode the
+      // same witness program for the selected network so callers never receive
+      // an address with the wrong HRP.
+      std::string address = w.address_for(label);
+      if (network != phantomx::Network::kRegtest) {
+        auto decoded = phantomx::bech32m_decode(address);
+        if (!decoded.ok()) return err(req.id, RpcErrorCode::kInternalError, decoded.error().to_string());
+        auto encoded = phantomx::bech32m_encode(phantomx::address_hrp(network), decoded.value().second);
+        if (!encoded.ok()) return err(req.id, RpcErrorCode::kInternalError, encoded.error().to_string());
+        address = encoded.value();
+      }
+      return ok(req.id, {{"address", address}, {"label", label}, {"public_key_hex", w.public_key_hex_for(label)}});
     } catch (const std::exception& ex) {
       return err(req.id, RpcErrorCode::kInternalError, ex.what());
     }
   });
 
-  server.register_method("sendtoaddress", [&chain, &mempool](const RpcRequest& req) {
-    (void)chain; (void)mempool;
+  server.register_method("sendtoaddress", [&chain, &mempool, network](const RpcRequest& req) {
     auto ait = req.params.find("address");
     auto amt = req.params.find("amount");
     if (ait == req.params.end() || amt == req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing address/amount");
-    const std::uint64_t amount_atoms = std::stoull(amt->second);
-    const std::uint64_t fee_atoms = req.params.count("fee") ? std::stoull(req.params.at("fee")) : 2000ULL;
+    std::uint64_t amount_atoms = 0;
+    std::uint64_t fee_atoms = 2000ULL;
+    if (!phantomx::parse_phx_atoms(amt->second, amount_atoms) || amount_atoms == 0) {
+      return err(req.id, RpcErrorCode::kInvalidParams, "invalid amount; use a PHX amount such as 10 or 0.5");
+    }
+    if (req.params.count("fee")) {
+      if (!phantomx::parse_phx_atoms(req.params.at("fee"), fee_atoms)) {
+        return err(req.id, RpcErrorCode::kInvalidParams, "invalid fee; use a PHX amount such as 0.001");
+      }
+    }
     try {
-      const auto dd = phantomx::default_datadir(phantomx::Network::kRegtest);
-      const auto ks = (dd / "wallet" / "wallet.keystore");
-      // Use local RPC to broadcast through normal path
-      phantomx::wallet::Wallet w(ks.string(), "http://127.0.0.1:8740");
+      phantomx::wallet::Wallet w(wallet_keystore_path(network).string(), wallet_node_rpc(network));
+      w.set_network(std::string(phantomx::network_name(network)));
       if (const char* tok = std::getenv("PHANTOMX_RPC_TOKEN"); tok != nullptr && *tok != '\0') w.set_rpc_token(tok);
       (void)w.open();
       if (!w.has_wallet()) return err(req.id, RpcErrorCode::kNotFound, "wallet not found in datadir");
-      auto sent = w.send(ait->second, amount_atoms, fee_atoms);
+      auto sent = w.send_many_local(
+          {{ait->second, amount_atoms}}, fee_atoms,
+          [&chain](const std::string& pubhex) { return local_wallet_utxos(chain, pubhex); },
+          [&chain, &mempool](const std::string& hex) { return local_wallet_submit_tx(chain, mempool, hex); });
       if (!sent.ok()) return err(req.id, RpcErrorCode::kInternalError, sent.error().to_string());
-      return ok(req.id, {{"txid", sent.value()}, {"address", ait->second}, {"amount_atoms", std::to_string(amount_atoms)}, {"fee_atoms", std::to_string(fee_atoms)}});
+      return ok(req.id, {
+        {"txid", sent.value()},
+        {"address", ait->second},
+        {"amount", phantomx::atoms_to_phx_string(amount_atoms)},
+        {"amount_atoms", std::to_string(amount_atoms)},
+        {"fee", phantomx::atoms_to_phx_string(fee_atoms)},
+        {"fee_atoms", std::to_string(fee_atoms)},
+      });
+    } catch (const std::exception& ex) {
+      return err(req.id, RpcErrorCode::kInternalError, ex.what());
+    }
+  });
+
+  // One transaction pays every contributor in the settlement cycle. The 10%
+  // verifier share is already paid by the chain coinbase. All addresses are
+  // validated before any input is selected or signed.
+  server.register_method("sendmany", [&chain, &mempool, network](const RpcRequest& req) {
+    const auto ait = req.params.find("amounts_json");
+    if (ait == req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing amounts_json");
+    std::uint64_t fee_atoms = 2000ULL;
+    if (req.params.count("fee")) {
+      if (!phantomx::parse_phx_atoms(req.params.at("fee"), fee_atoms)) {
+        return err(req.id, RpcErrorCode::kInvalidParams, "invalid fee; use a PHX amount such as 0.001");
+      }
+    }
+
+    json_error_t parse_error{};
+    json_t* root = json_loads(ait->second.c_str(), 0, &parse_error);
+    if (root == nullptr || !json_is_object(root)) {
+      json_decref(root);
+      return err(req.id, RpcErrorCode::kInvalidParams, "amounts_json must be a JSON object");
+    }
+
+    std::vector<std::pair<std::string, std::uint64_t>> outputs;
+    std::uint64_t total_atoms = 0;
+    bool valid = true;
+    std::string failure;
+    for (void* iter = json_object_iter(root); iter != nullptr; iter = json_object_iter_next(root, iter)) {
+      const char* address = json_object_iter_key(iter);
+      json_t* value = json_object_iter_value(iter);
+      if (address == nullptr || *address == '\0') {
+        valid = false; failure = "empty recipient address"; break;
+      }
+      std::string raw_amount;
+      if (json_is_string(value)) {
+        raw_amount = json_string_value(value);
+      } else if (json_is_integer(value)) {
+        const auto signed_amount = json_integer_value(value);
+        if (signed_amount <= 0) { valid = false; failure = "amount must be a positive PHX amount"; break; }
+        raw_amount = std::to_string(signed_amount);
+      } else if (json_is_real(value)) {
+        // Jansson serialises small reals in scientific notation (1e-07), which
+        // is not a valid fixed-point PHX amount. Render it with exactly eight
+        // decimal places instead.
+        std::ostringstream oss;
+        oss << std::fixed << std::setprecision(8) << json_real_value(value);
+        raw_amount = oss.str();
+      } else {
+        valid = false; failure = "amount must be a PHX number or numeric string"; break;
+      }
+      std::uint64_t amount_atoms = 0;
+      if (!phantomx::parse_phx_atoms(raw_amount, amount_atoms) || amount_atoms == 0) {
+        valid = false; failure = "invalid PHX amount for " + std::string(address); break;
+      }
+      if (amount_atoms > std::numeric_limits<std::uint64_t>::max() - total_atoms) {
+        valid = false; failure = "batch total overflows uint64"; break;
+      }
+      outputs.emplace_back(address, amount_atoms);
+      total_atoms += amount_atoms;
+    }
+    json_decref(root);
+    if (!valid) return err(req.id, RpcErrorCode::kInvalidParams, failure);
+    if (outputs.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "amounts_json has no recipients");
+
+    try {
+      phantomx::wallet::Wallet w(wallet_keystore_path(network).string(), wallet_node_rpc(network));
+      w.set_network(std::string(phantomx::network_name(network)));
+      if (const char* tok = std::getenv("PHANTOMX_RPC_TOKEN"); tok != nullptr && *tok != '\0') w.set_rpc_token(tok);
+      (void)w.open();
+      if (!w.has_wallet()) return err(req.id, RpcErrorCode::kNotFound, "wallet not found in datadir");
+      auto sent = w.send_many_local(
+          outputs, fee_atoms,
+          [&chain](const std::string& pubhex) { return local_wallet_utxos(chain, pubhex); },
+          [&chain, &mempool](const std::string& hex) { return local_wallet_submit_tx(chain, mempool, hex); });
+      if (!sent.ok()) return err(req.id, RpcErrorCode::kInternalError, sent.error().to_string());
+      return ok(req.id, {
+        {"txid", sent.value()},
+        {"address_count", std::to_string(outputs.size())},
+        {"output_count", std::to_string(outputs.size())},
+        {"total", phantomx::atoms_to_phx_string(total_atoms)},
+        {"total_atoms", std::to_string(total_atoms)},
+        {"fee", phantomx::atoms_to_phx_string(fee_atoms)},
+        {"fee_atoms", std::to_string(fee_atoms)},
+      });
     } catch (const std::exception& ex) {
       return err(req.id, RpcErrorCode::kInternalError, ex.what());
     }
@@ -1135,6 +1633,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     json_decref(root);
   };
   if (!load_poi_state()) { load_poi_participants(); load_poi_attestations(); }
+  // Persisted "running" state is liveness metadata only. It never grants
+  // authority to create a block unless the config explicitly allows legacy
+  // daemon-state production.
+  if (!g_poi_master.allowDaemonStateProduction) g_poi_running.store(false);
   auto verifier_online = [](json_t* v) -> bool {
     const char* st = json_string_value(json_object_get(v, "status"));
     const std::string status = st ? st : "ACTIVE";
@@ -1218,18 +1720,54 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
     return false;
   };
-  // Deterministic selection for consensus/coinbase: all registered verifiers by height.
-  auto pick_rolling_verifier = [load_verifiers](std::uint64_t height) -> json_t* {
+  // Deterministic selection for consensus/coinbase. Only registered verifiers
+  // with a fresh heartbeat are eligible; a configured allowlist further
+  // restricts the 10% reward to the owner's verifier addresses. Offline
+  // verifiers are excluded before rolling, so a stopped node is never paid and
+  // does not consume a slot.
+  auto pick_rolling_verifier = [load_verifiers, verifier_online](std::uint64_t height) -> json_t* {
     json_t* arr = load_verifiers();
-    std::vector<json_t*> all;
+    std::vector<json_t*> online;
     size_t i; json_t* v;
-    json_array_foreach(arr, i, v) { all.push_back(v); }
-    if (all.empty()) { json_decref(arr); return nullptr; }
-    const size_t idx = static_cast<size_t>(height % all.size());
-    json_t* picked = json_deep_copy(all[idx]);
+    json_array_foreach(arr, i, v) {
+      if (!verifier_online(v)) continue;
+      const char* address = json_string_value(json_object_get(v, "address"));
+      if (!address || !*address) continue;
+      if (!g_poi_master.verifierRewardAddresses.empty() &&
+          std::find(g_poi_master.verifierRewardAddresses.begin(),
+                    g_poi_master.verifierRewardAddresses.end(),
+                    trim_local(address)) == g_poi_master.verifierRewardAddresses.end()) {
+        continue;
+      }
+      online.push_back(v);
+    }
+    std::vector<json_t*> eligible;
+    std::vector<std::string> selectedAddresses;
+    if (!g_poi_master.verifierRewardAddresses.empty()) {
+      // Use the configured order so block 1 -> verifier 1, 2 -> verifier 2, ...
+      // independent of registration order in the chain registry.
+      for (const auto& wanted : g_poi_master.verifierRewardAddresses) {
+        for (json_t* candidate : online) {
+          const char* address = json_string_value(json_object_get(candidate, "address"));
+          if (!address || trim_local(address) != wanted) continue;
+          if (std::find(selectedAddresses.begin(), selectedAddresses.end(), wanted) != selectedAddresses.end()) continue;
+          selectedAddresses.push_back(wanted);
+          eligible.push_back(candidate);
+          break;
+        }
+      }
+    } else {
+      eligible = online;
+    }
+    if (eligible.empty()) { json_decref(arr); return nullptr; }
+    const size_t idx = g_poi_master.verifierRolling
+      ? phantomx::rewards::rolling_verifier_index(height, eligible.size())
+      : 0;
+    json_t* picked = json_deep_copy(eligible[idx]);
     json_object_set_new(picked, "rolling_index", json_integer(static_cast<json_int_t>(idx)));
-    json_object_set_new(picked, "rolling_total", json_integer(static_cast<json_int_t>(all.size())));
+    json_object_set_new(picked, "rolling_total", json_integer(static_cast<json_int_t>(eligible.size())));
     json_object_set_new(picked, "block_height", json_integer(static_cast<json_int_t>(height)));
+    json_object_set_new(picked, "eligibility", json_string("online_registered_verifier"));
     json_decref(arr);
     return picked; // caller owns
   };
@@ -1762,38 +2300,15 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"verifier_json", vjson}});
   });
 
-  auto mine_one = [&chain, &mempool, pick_rolling_verifier](const std::string& reward_address, bool dev_generate = false) -> Result<Hash256Bytes> {
+  auto mine_one = [&chain, &mempool, pick_rolling_verifier, network](const std::string& reward_address, bool dev_generate = false) -> Result<Hash256Bytes> {
     auto tip_r = chain.tip();
     if (!tip_r.ok()) return tip_r.error();
     const bool has_tip = tip_r.value().has_value();
     const std::uint32_t next_height = has_tip ? tip_r.value()->height + 1 : 0;
     const Hash256Bytes prev = has_tip ? tip_r.value()->hash : Hash256Bytes{};
 
-    auto script_r = script_pubkey_for_address(reward_address, address_hrp(Network::kRegtest));
+    auto script_r = script_pubkey_for_address(reward_address, address_hrp(network));
     if (!script_r.ok()) return script_r.error();
-    // PoI score influences contributor share in PoI mode (deterministic, bounded). 
-    // Uptime is self-reported heartbeat accounting; production settlement requires verified proofs.
-    double poi_settlement_score = 0.0;
-    if (g_poi_running.load()) {
-      const auto now_sec = static_cast<std::uint64_t>(std::time(nullptr));
-      std::scoped_lock lk(g_poi_mu);
-      for (const auto& [_, p] : g_poi_participants) {
-        if (!p.running) continue;
-        if (p.last_heartbeat == 0 || (now_sec >= p.last_heartbeat && (now_sec - p.last_heartbeat) > kPoiHeartbeatWindowSec)) continue;
-        const double up = poi_uptime_ratio(p, now_sec);
-        phantomx::poi::PoiCompositeInput in;
-        in.bandwidth_mbps = static_cast<std::uint64_t>(std::llround(std::max(0.0, poi_bandwidth_mbps(p.bandwidth_bytes, p.bandwidth_unit))));
-        in.bandwidth_valid = in.bandwidth_mbps > 0;
-        in.latency_ms = p.latency_ms;
-        in.uptime_ratio = up;
-        in.relay_ratio = p.relay_ratio;
-        in.active_miners = poi_active_miners(now_sec);
-        in.network_valid = true;
-        auto sr = phantomx::poi::poi_composite_score_v2(in);
-        if (sr.available) poi_settlement_score = std::max(poi_settlement_score, sr.score);
-      }
-    }
-
     // Collect mempool txs that are still valid against current UTXO.
     auto utxos_r = chain.load_utxo_set();
     if (!utxos_r.ok()) return utxos_r.error();
@@ -1814,6 +2329,16 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     const auto poi_e = poi_epoch(poi_m);
     std::string cbmsg = (dev_generate ? "PhantomX-" : "PHXPOI-") + std::to_string(next_height);
     if (g_poi_running.load()) cbmsg += "|POI|e=" + std::to_string(poi_e) + "|m=" + std::to_string(poi_m);
+    if (g_poi_master.requireActivePoolSession && poi_session_authorized(static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count()))) {
+      std::scoped_lock lk(g_poi_session_mu);
+      cbmsg += "|W=" + g_poi_session_worker_id;
+      cbmsg += "|SE=" + std::to_string(g_poi_session_epoch.load());
+      cbmsg += "|EV=" + g_poi_session_evidence_hash;
+      cbmsg += "|AC=" + g_poi_session_certificate_hash;
+      cbmsg += "|CU=" + std::to_string(g_poi_session_cumulative_units.load());
+    }
     cb_in.script_sig.assign(cbmsg.begin(), cbmsg.end());
     cb_in.sequence = 0xFFFFFFFFu;
     coinbase.inputs.push_back(cb_in);
@@ -1853,21 +2378,22 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
 
     const std::uint64_t subsidy = phantomx::rewards::block_subsidy_atoms(next_height);
     const std::uint64_t verifier_share = phantomx::rewards::bps_share(subsidy, phantomx::rewards::kVerifierShareBps);
-    std::uint64_t contributor_share = subsidy - verifier_share;
-    if (g_poi_running.load()) {
-      // Deterministic bounded settlement: contributor share scaled by PoI score [0,100].
-      // Remainder stays unminted in this block output (conservative; no inflation).
-      const double factor = std::clamp(poi_settlement_score / 100.0, 0.0, 1.0);
-      contributor_share = static_cast<std::uint64_t>(static_cast<double>(contributor_share) * factor);
-    }
-    // All non-verifier subsidy (PoI contributors, 90%) goes to the mining
-    // reward address. There is no pool reward category in the master plan.
+    // The canonical split is 90% to verified PoI contributors and 10% to
+    // verifiers. Contribution weighting selects the eligible payout address;
+    // it does not mint less than the contributor share or create a pool subsidy.
+    const std::uint64_t contributor_share = subsidy - verifier_share;
     const std::uint64_t miner_share = contributor_share;
     json_t* vpick = pick_rolling_verifier(static_cast<std::uint64_t>(next_height));
+    if (phantomx::rewards::verifier_share_fail_closed(
+            g_poi_master.verifierRewardAddresses.size(), vpick != nullptr)) {
+      if (vpick) json_decref(vpick);
+      return MakeError(ErrorCode::kConfigError,
+                       "no online configured verifier; refusing to mint a block with an unattributed verifier share");
+    }
     const char* vaddr = vpick ? json_string_value(json_object_get(vpick, "address")) : nullptr;
     bool paid_verifier = false;
     if (vaddr && verifier_share > 0) {
-      auto vscript = phantomx::script_pubkey_for_address(vaddr, phantomx::address_hrp(phantomx::Network::kRegtest));
+      auto vscript = phantomx::script_pubkey_for_address(vaddr, phantomx::address_hrp(network));
       if (vscript.ok()) {
         block_txs[0].outputs[0].amount_atoms = miner_share + fees;
         TxOut vout;
@@ -1879,6 +2405,19 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
     if (!paid_verifier) {
       block_txs[0].outputs[0].amount_atoms = subsidy + fees;
+    }
+    if (paid_verifier && vpick) {
+      PoiVerifierAttribution attribution;
+      auto read_json_string = [vpick](const char* key) -> std::string {
+        const char* value = json_string_value(json_object_get(vpick, key));
+        return value ? std::string(value) : std::string();
+      };
+      attribution.verifier_id = read_json_string("id");
+      attribution.verifier_name = read_json_string("name");
+      attribution.verifier_address = read_json_string("address");
+      attribution.verifier_pubkey = read_json_string("pubkey");
+      std::scoped_lock lk(g_poi_block_verifier_mu);
+      g_poi_block_verifier[static_cast<std::uint64_t>(next_height)] = std::move(attribution);
     }
     if (vpick) json_decref(vpick);
 
@@ -1954,6 +2493,9 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         n = static_cast<std::uint32_t>(nv);
       } catch (...) { return err(req.id, RpcErrorCode::kInvalidParams, "invalid nblocks"); }
     }
+    if (g_poi_master.disableBlockGeneration) {
+      return err(req.id, RpcErrorCode::kForbidden, "block generation RPC is disabled by pool-authorized production policy");
+    }
     auto tip = chain.tip();
     const std::uint32_t cur_h = (tip.ok() && tip.value().has_value()) ? tip.value()->height : 0u;
     if (cur_h + n > 100u) {
@@ -1976,6 +2518,9 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   });
 
   server.register_method("generateblock", [&chain, mine_one](const RpcRequest& req) {
+    if (g_poi_master.disableBlockGeneration) {
+      return err(req.id, RpcErrorCode::kForbidden, "block generation RPC is disabled by pool-authorized production policy");
+    }
     auto ait = req.params.find("address");
     if (ait == req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing param address");
     auto tip = chain.tip();
@@ -2017,10 +2562,24 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                        {"poi_network_bandwidth_mbps", std::to_string(static_cast<std::uint64_t>(std::llround(network_mbps)))},
                        {"poi_network_bandwidth_display", phantomx::poi::format_poi_bandwidth_si(network_mbps)},
                        {"poi_bandwidth_unit", "Mbps"},
-                       {"active_miners", std::to_string(active_miners)}});
+                       {"active_miners", std::to_string(active_miners)},
+                        {"poi_contribution_rate", std::to_string(g_poi_session_poi_rate.load())},
+                        {"share_rate", std::to_string(g_poi_session_share_rate.load())},
+                        {"network_poi_rate", std::to_string(g_poi_session_network_rate.load())},
+                        {"network_poi_target", std::to_string(g_poi_session_network_target.load())},
+                        {"cumulative_units", std::to_string(g_poi_session_cumulative_units.load())},
+                        {"cumulative_shares", std::to_string(g_poi_session_cumulative_shares.load())},
+                        {"cumulative_units_as_speed", "false"},
+                        {"pool_session_required", g_poi_master.requireActivePoolSession ? "true" : "false"},
+                        {"pool_session_authorized", poi_session_authorized(static_cast<std::uint64_t>(
+                            std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::system_clock::now().time_since_epoch()).count())) ? "true" : "false"}});
   });
 
   server.register_method("getblocktemplate", [&chain, pick_rolling_verifier](const RpcRequest& req) {
+    if (g_poi_master.disableBlockGeneration) {
+      return err(req.id, RpcErrorCode::kForbidden, "block template RPC is disabled by pool-authorized production policy");
+    }
     auto tip = chain.tip();
     const bool has_tip = tip.ok() && tip.value().has_value();
     const std::uint32_t next_h = has_tip ? tip.value()->height + 1 : 0;
@@ -2039,6 +2598,11 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     json_t* split = json_object();
     json_object_set_new(split, "contributor_percent", json_integer(90));
     json_object_set_new(split, "verifier_percent", json_integer(10));
+    if (!g_poi_master.poolPoiRewardAddress.empty()) {
+      json_object_set_new(split, "pool_reward_address", json_string(g_poi_master.poolPoiRewardAddress.c_str()));
+    } else {
+      json_object_set_new(split, "pool_reward_address", json_null());
+    }
     json_object_set_new(split, "miner_subsidy_atoms", json_integer(static_cast<json_int_t>(miner_share)));
     json_object_set_new(split, "verifier_subsidy_atoms", json_integer(static_cast<json_int_t>(verifier_share)));
     json_t* vpick = pick_rolling_verifier(static_cast<std::uint64_t>(next_h));
@@ -2059,10 +2623,19 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     std::string out = text != nullptr ? text : "{}";
     if (text != nullptr) free(text);
     json_decref(obj);
-    return ok(req.id, {{"template_json", out}, {"algorithm", "poi"}});
+    return ok(req.id, {{"template_json", out}, {"algorithm", "poi"},
+                       {"height", std::to_string(next_h)},
+                       {"previousblockhash", to_hex_local(prev)},
+                       {"bits", "207fffff"},
+                       {"difficulty", std::to_string(1.0)}});
   });
 
   server.register_method("submitblock", [&chain, &mempool](const RpcRequest& req) {
+    if (g_poi_master.requireActivePoolSession && !poi_session_authorized(
+            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count()))) {
+      return err(req.id, RpcErrorCode::kForbidden, "submitblock requires an active pool session");
+    }
     const auto it = req.params.find("hex");
     if (it == req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing param hex");
     std::vector<std::uint8_t> raw;
@@ -2079,6 +2652,54 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     std::vector<std::uint8_t> b;
     if (!from_hex(hex, b) || b.size() != 32) return false;
     std::copy(b.begin(), b.end(), out.begin());
+    return true;
+  };
+
+  // A session is production-ready only when the pool token, contribution
+  // evidence, verifier certificate, and reward address all match. Missing
+  // evidence fails closed; there is no legacy fallback in production mode.
+  auto verify_session_certificate = [&](const std::string& certificate_hash_hex,
+                                        std::uint64_t epoch,
+                                        const std::string& evidence_hex,
+                                        std::string& reason) -> bool {
+    if (!g_poi_master.verificationEnabled) return true;
+    if (g_poi_master.requireAggregatorCertificate || g_poi_master.certificateRequired) {
+      if (certificate_hash_hex.empty()) {
+        reason = "aggregator certificate is required for pool-authorized production";
+        return false;
+      }
+      Hash256Bytes cert_hash{};
+      if (!parse_id32(certificate_hash_hex, cert_hash)) {
+        reason = "invalid certificate_hash";
+        return false;
+      }
+      const auto* cert = aggregator.get_certificate(cert_hash);
+      if (!cert) {
+        reason = "aggregator certificate not found";
+        return false;
+      }
+      if (!aggregator.verify_certificate(*cert)) {
+        reason = "aggregator certificate signature is invalid";
+        return false;
+      }
+      if (cert->result != phantomx::aggregator::AttestationResult::kAccept) {
+        reason = "aggregator certificate result is not accept";
+        return false;
+      }
+      if (cert->epoch_id != epoch) {
+        reason = "aggregator certificate epoch does not match pool session epoch";
+        return false;
+      }
+      Hash256Bytes evidence_hash{};
+      if (!parse_id32(evidence_hex, evidence_hash) || cert->evidence_hash != evidence_hash) {
+        reason = "aggregator certificate evidence does not match pool session evidence";
+        return false;
+      }
+      if (g_poi_master.requireVerifierAttestation && cert->verifier_set.size() < g_poi_master.minQuorum) {
+        reason = "verifier quorum not reached in aggregator certificate";
+        return false;
+      }
+    }
     return true;
   };
 
@@ -2277,10 +2898,52 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   });
 
   // PoI
-  server.register_method("getpoiinfo", [&pool, p2p, &chain, load_verifiers, verifier_online](const RpcRequest& req) {
+  // A pool block binds exactly one aggregator certificate. Every public read
+  // path must use that binding hash instead of whichever certificate happens to
+  // be newest in an in-memory list or in the current wallet session.
+  auto poi_binding_string = [&chain](const std::string& block_hash, const char* field) -> std::string {
+    if (block_hash.empty()) return std::string{};
+    auto meta = chain.get_metadata("poi_block_binding_" + block_hash);
+    if (!meta.ok() || !meta.value().has_value()) return std::string{};
+    json_error_t je{};
+    json_t* parsed = json_loads(meta.value()->c_str(), 0, &je);
+    if (!parsed || !json_is_object(parsed)) {
+      if (parsed) json_decref(parsed);
+      return std::string{};
+    }
+    json_t* value = json_object_get(parsed, field);
+    std::string out = json_is_string(value) && json_string_value(value) ? json_string_value(value) : std::string{};
+    json_decref(parsed);
+    return out;
+  };
+  auto poi_effective_finalized = [&chain]() -> std::pair<std::uint64_t, std::string> {
+    std::uint64_t height = g_poi_finalized_height.load();
+    std::string hash;
+    { std::scoped_lock lk(g_poi_mu); hash = g_poi_finalized_hash; }
+    auto meta_h = chain.get_metadata("finalized_height");
+    if (meta_h.ok() && meta_h.value().has_value()) {
+      std::uint64_t stored = 0;
+      try { stored = std::stoull(*meta_h.value()); } catch (...) { stored = 0; }
+      if (stored > height) {
+        height = stored;
+        auto meta_hash = chain.get_metadata("finalized_hash");
+        hash = meta_hash.ok() && meta_hash.value().has_value() ? *meta_hash.value() : std::string{};
+      }
+    }
+    return {height, hash};
+  };
+
+  server.register_method("getpoiinfo", [&pool, p2p, &chain, load_verifiers, verifier_online, poi_binding_string, poi_effective_finalized](const RpcRequest& req) {
     (void)chain;
     const auto now_sec = static_cast<std::uint64_t>(std::time(nullptr));
-    const auto active_miners = poi_active_miners(now_sec);
+    const auto now_ms = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+    const bool session_active = poi_session_authorized(now_ms);
+    // A registered participant heartbeat is the primary liveness source. In
+    // pool-authorized production an accepted pool session also proves at least
+    // one active worker even after a daemon restart clears local heartbeats.
+    const std::uint64_t active_miners = std::max(poi_active_miners(now_sec), session_active ? std::uint64_t{1} : std::uint64_t{0});
     const auto epoch = poi_epoch(active_miners);
 
     // Compute average score across active participants; fallback to local config.
@@ -2320,7 +2983,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
     if (scored == 0) {
       // No active heartbeat participants; if node is running, compute from local config with missing uptime.
-      if (g_poi_running.load()) {
+      if (g_poi_running.load() && active_miners > 0) {
         const double lms = poi_latency_ms(p2p);
         const double rratio = poi_relay_ratio(p2p);
         auto sr = poi_compute_score(g_poi_bandwidth_bytes.load(), g_poi_bandwidth_unit, lms, rratio, -1.0, active_miners);
@@ -2347,10 +3010,13 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     r["algorithm"] = "poi";
     r["status"] = g_poi_running.load() ? "running" : "stopped";
     r["running"] = g_poi_running.load() ? "true" : "false";
-    r["workers"] = std::to_string(pool.pool_dashboard().workers);
+    r["workers"] = std::to_string(std::max(static_cast<std::uint64_t>(pool.pool_dashboard().workers), session_active ? std::uint64_t{1} : std::uint64_t{0}));
     r["connections"] = p2p ? std::to_string(p2p->peer_count()) : "0";
     const double local_mbps = poi_bandwidth_mbps(g_poi_bandwidth_bytes.load(), g_poi_bandwidth_unit);
+    const double local_mib = poi_bandwidth_mib(g_poi_bandwidth_bytes.load(), g_poi_bandwidth_unit);
     double network_mbps = 0.0;
+    double network_mib = 0.0;
+    double network_bytes = 0.0;
     {
       std::scoped_lock lk(g_poi_mu);
       for (const auto& [_, p] : g_poi_participants) {
@@ -2358,14 +3024,82 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         if (now_sec < p.last_heartbeat || (now_sec - p.last_heartbeat) > kPoiHeartbeatWindowSec) continue;
         const double pm = poi_bandwidth_mbps(p.bandwidth_bytes, p.bandwidth_unit);
         if (std::isfinite(pm) && pm > 0.0) network_mbps += pm;
+        const double pb = poi_bandwidth_mib(p.bandwidth_bytes, p.bandwidth_unit);
+        if (std::isfinite(pb) && pb > 0.0) network_mib += pb;
+        if (std::isfinite(static_cast<double>(p.bandwidth_bytes))) network_bytes += static_cast<double>(p.bandwidth_bytes);
       }
     }
-    if (network_mbps <= 0.0 && g_poi_running.load() && std::isfinite(local_mbps) && local_mbps > 0.0) network_mbps = local_mbps;
+    const bool capacity_fallback_allowed = g_poi_running.load() && active_miners > 0;
+    if (network_mbps <= 0.0 && capacity_fallback_allowed && std::isfinite(local_mbps) && local_mbps > 0.0) network_mbps = local_mbps;
+    if (network_mib <= 0.0 && capacity_fallback_allowed && std::isfinite(local_mib) && local_mib > 0.0) network_mib = local_mib;
+    if (network_bytes <= 0.0 && capacity_fallback_allowed) network_bytes = static_cast<double>(g_poi_bandwidth_bytes.load());
+    const std::uint64_t declared_capacity_bytes = static_cast<std::uint64_t>(
+        std::llround(std::max(0.0, network_bytes)));
     r["bandwidth_bytes"] = std::to_string(g_poi_bandwidth_bytes.load());
     r["bandwidth_mbps"] = std::to_string(static_cast<std::uint64_t>(std::llround(std::max(0.0, local_mbps))));
+    r["poi_bandwidth_mib_s"] = poi_format_mib(local_mib);
     r["poi_network_bandwidth_mbps"] = std::to_string(static_cast<std::uint64_t>(std::llround(network_mbps)));
+    r["poi_network_bandwidth_mib_s"] = poi_format_mib(network_mib);
     r["poi_network_bandwidth_display"] = phantomx::poi::format_poi_bandwidth_si(network_mbps);
     r["poi_bandwidth_unit"] = "Mbps";
+    // PoI Power is the sum of each active worker's verified effective rate:
+    // min(pool-observed download bytes/s, pool-observed upload bytes/s).
+    // Declared capacity is configuration only and can never become PoI Power.
+    std::uint64_t verified_download_bps = 0;
+    std::uint64_t verified_upload_bps = 0;
+    std::uint64_t verified_effective_bps = 0;
+    std::uint64_t verified_samples = 0;
+    std::uint64_t newest_sample_ms = 0;
+    {
+      std::scoped_lock lk(g_poi_measurement_mu);
+      for (auto it = g_poi_measurements.begin(); it != g_poi_measurements.end();) {
+        const auto& s = it->second;
+        if (now_ms > s.sample_at_ms + g_poi_master.measurementTtlSeconds * 1000ULL ||
+            s.sample_at_ms > now_ms + 30000ULL || s.download_bytes_per_sec == 0 || s.upload_bytes_per_sec == 0) {
+          it = g_poi_measurements.erase(it);
+          continue;
+        }
+        const std::uint64_t effective = std::min(s.download_bytes_per_sec, s.upload_bytes_per_sec);
+        verified_download_bps += s.download_bytes_per_sec;
+        verified_upload_bps += s.upload_bytes_per_sec;
+        verified_effective_bps += effective;
+        newest_sample_ms = std::max(newest_sample_ms, s.sample_at_ms);
+        ++verified_samples;
+        ++it;
+      }
+    }
+    const bool verified_available = verified_samples > 0 && (g_poi_running.load() || session_active || poi_active_miners(now_sec) > 0);
+    if (!verified_available) {
+      verified_download_bps = 0;
+      verified_upload_bps = 0;
+      verified_effective_bps = 0;
+      newest_sample_ms = 0;
+    }
+    r["poi_power_bytes"] = verified_available ? std::to_string(verified_effective_bps) : "not_available";
+    r["poi_power_bytes_per_sec"] = r["poi_power_bytes"];
+    r["poi_power_display"] = verified_available ? poi_format_binary_rate(static_cast<double>(verified_effective_bps)) : "not_available";
+    r["poi_threshold_bytes"] = "not_available";
+    r["poi_threshold_bytes_per_sec"] = "not_available";
+    r["poi_threshold_display"] = "not_available";
+    r["measured_download_bytes_per_sec"] = verified_available ? std::to_string(verified_download_bps) : "not_available";
+    r["measured_download_display"] = verified_available ? poi_format_binary_rate(static_cast<double>(verified_download_bps)) : "not_available";
+    r["measured_upload_bytes_per_sec"] = verified_available ? std::to_string(verified_upload_bps) : "not_available";
+    r["measured_upload_display"] = verified_available ? poi_format_binary_rate(static_cast<double>(verified_upload_bps)) : "not_available";
+    r["measurement_availability"] = verified_available ? "available" : "not_available";
+    r["measurement_status"] = verified_available ? "pool_verified" : "not_available";
+    r["measurement_source"] = verified_available ? "pool_speedtest_mac" : "not_available";
+    r["measurement_age_seconds"] = verified_available ? std::to_string((now_ms - newest_sample_ms) / 1000ULL) : "not_available";
+    // Clients use this observed timestamp to advance the displayed age every
+    // second without re-querying Core. It is never a client-supplied hint.
+    r["measurement_sample_at_ms"] = verified_available ? std::to_string(newest_sample_ms) : "not_available";
+    r["measurement_sample_count"] = std::to_string(verified_available ? verified_samples : 0);
+    r["measurement_reason"] = verified_available ? "" : "No active worker has a fresh pool-verified throughput sample.";
+    r["declared_capacity_bytes"] = std::to_string(declared_capacity_bytes);
+    r["declared_capacity_display"] = poi_format_binary_bytes(static_cast<double>(declared_capacity_bytes));
+    r["declared_capacity_note"] = "Configuration only; never used as live PoI Power or as proof of internet throughput.";
+    r["cumulative_visibility"] = "internal";
+    r["hashrate_availability"] = "not_available";
+    r["difficulty_availability"] = "not_available";
     r["network_capacity_metric"] = "poi_bandwidth";
     r["epoch"] = std::to_string(epoch);
     r["active_miners"] = std::to_string(active_miners);
@@ -2393,13 +3127,45 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
     g_poi_verifiers_online.store(ver_online);
     r["autoproduce"] = g_poi_autoproduce.load() ? "true" : "false";
-    r["producer_mode"] = "poi";
+    r["pool_session_required"] = g_poi_master.requireActivePoolSession ? "true" : "false";
+    r["fail_closed"] = g_poi_master.failClosed ? "true" : "false";
+    r["pool_poi_reward_address"] = g_poi_master.poolPoiRewardAddress;
+    r["verifier_reward_rolling"] = g_poi_master.verifierRolling ? "true" : "false";
+    {
+      std::string joined;
+      for (const auto& address : g_poi_master.verifierRewardAddresses) {
+        if (!joined.empty()) joined += ",";
+        joined += address;
+      }
+      r["verifier_reward_addresses"] = joined;
+    }
+    const auto now_ms_for_session = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+    r["pool_session_authorized"] = poi_session_authorized(now_ms_for_session) ? "true" : "false";
+    {
+      std::scoped_lock lk(g_poi_session_mu);
+      r["pool_session_worker_id"] = g_poi_session_worker_id;
+      r["pool_session_reward_address"] = g_poi_session_reward_address;
+      r["pool_session_epoch"] = std::to_string(g_poi_session_epoch.load());
+      r["pool_session_certificate_hash"] = g_poi_session_certificate_hash;
+    }
+    r["poi_contribution_rate"] = std::to_string(g_poi_session_poi_rate.load());
+    r["share_rate"] = std::to_string(g_poi_session_share_rate.load());
+    r["network_poi_rate"] = std::to_string(g_poi_session_network_rate.load());
+    r["network_poi_target"] = std::to_string(g_poi_session_network_target.load());
+    r["cumulative_units"] = std::to_string(g_poi_session_cumulative_units.load());
+    r["cumulative_shares"] = std::to_string(g_poi_session_cumulative_shares.load());
+    r["rate_window_seconds"] = std::to_string(g_poi_master.poiRateWindowSeconds);
+    r["cumulative_units_as_speed"] = "false";
+    r["producer_mode"] = g_poi_master.requireActivePoolSession ? "pool_authorized_poi" : "local_dev_poi";
     r["consensus_mode"] = "poi";
     r["finality_model"] = "poi_attested";
     r["finality_quorum"] = std::to_string(g_poi_finality_quorum.load());
     r["q_min"] = std::to_string(g_poi_q_min.load());
+    const auto effective_finalized = poi_effective_finalized();
     {
-      const auto fh = g_poi_finalized_height.load();
+      const auto fh = effective_finalized.first;
       const auto tip_h = [&](){ auto t=chain.tip(); return t.ok()&&t.value().has_value()?t.value()->height:0; }();
       r["finality_status"] = (fh >= tip_h && tip_h > 0) ? "finalized" : (fh == 0 && tip_h == 0 ? "genesis" : "pending_attestation");
     }
@@ -2408,12 +3174,216 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     { std::scoped_lock lk(g_poi_mu); r["last_block_hash"] = g_poi_last_block_hash; }
     r["verifiers_total"] = std::to_string(ver_total);
     r["verifiers_online"] = std::to_string(ver_online);
+    // Verified network capacity (sum of verified miner capacities).
+    double total_verified = 0.0;
+    {
+      std::scoped_lock lk(g_poi_mu);
+      const auto now_sec = static_cast<std::uint64_t>(std::time(nullptr));
+      for (const auto& [_, p] : g_poi_participants) {
+        if (!p.running) continue;
+        if (p.last_heartbeat == 0 || (now_sec - p.last_heartbeat) > kPoiHeartbeatWindowSec) continue;
+        if (p.verified_capacity_mbps > 0.0) total_verified += p.verified_capacity_mbps;
+      }
+    }
+    r["total_verified_capacity_mbps"] = std::to_string(static_cast<std::uint64_t>(std::llround(std::max(0.0, total_verified))));
+    // Difficulty derived from available formula (target interval).
+    const double diff = (target_ms > 0) ? (static_cast<double>(base_ms) / static_cast<double>(target_ms)) : 1.0;
+    r["difficulty"] = std::to_string(std::max(1.0, diff));
+    r["finalized_height"] = std::to_string(effective_finalized.first);
+    r["finalized_hash"] = effective_finalized.second;
+    // Use the certificate hash recorded in the finalized pool block binding.
+    // getfinalityinfo and the explorer block detail use the same source.
+    const std::string agg_cert_hash = poi_binding_string(effective_finalized.second, "aggregator_certificate_hash");
+    r["aggregator_cert_hash"] = agg_cert_hash;
+    r["aggregator_cert_source"] = agg_cert_hash.empty() ? "not_available" : "finalized_block_binding";
+    r["aggregator_verified"] = agg_cert_hash.empty() ? "false" : "true";
+    r["bft_finalized"] = (effective_finalized.first > 0) ? "true" : "false";
+    r["bft_finalized_height"] = std::to_string(effective_finalized.first);
+    r["bft_finalized_hash"] = effective_finalized.second;
     r["epoch_formula"] = "max(1,ceil(active_miners/K)); K=10, window=600s";
     r["score_formula"] = "100*(0.30*bw+0.20*lat+0.25*uptime+0.15*relay+0.10*network); bw=B/(B+500Mbps), lat=1/(1+L/100ms), uptime=verified_online/window, missing components reweighted and never treated as perfect";
     return ok(req.id, std::move(r));
   });
+  server.register_method("poi_session_heartbeat", [verify_session_certificate](const RpcRequest& req) {
+    if (!g_poi_master.requireActivePoolSession) {
+      return ok(req.id, {{"status", "not_required"}});
+    }
+    const auto param = [&req](const char* key) -> std::string {
+      const auto it = req.params.find(key);
+      return it == req.params.end() ? std::string{} : it->second;
+    };
+    const auto workerId = trim_local(param("worker_id"));
+    const auto reward = trim_local(param("reward_address"));
+    const bool participantRunning = poi_participant_running_for_reward(reward);
+    const auto evidence = trim_local(param("evidence_hash_hex"));
+    const auto certificate = trim_local(param("certificate_hash"));
+    auto token = trim_local(param("session_token"));
+    std::transform(token.begin(), token.end(), token.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+    std::uint64_t epoch = 0;
+    double units = 0.0;
+    double poiRate = 0.0;
+    double shareRate = 0.0;
+    double networkRate = 0.0;
+    double networkTarget = 0.0;
+    std::uint64_t cumulativeUnits = 0;
+    std::uint64_t cumulativeShares = 0;
+    try {
+      epoch = std::stoull(param("epoch"));
+      units = std::stod(param("units"));
+      if (!param("poi_rate").empty()) poiRate = std::stod(param("poi_rate"));
+      if (!param("share_rate").empty()) shareRate = std::stod(param("share_rate"));
+      if (!param("network_poi_rate").empty()) networkRate = std::stod(param("network_poi_rate"));
+      if (!param("network_poi_target").empty()) networkTarget = std::stod(param("network_poi_target"));
+      if (!param("cumulative_units").empty()) cumulativeUnits = std::stoull(param("cumulative_units"));
+      if (!param("cumulative_shares").empty()) cumulativeShares = std::stoull(param("cumulative_shares"));
+    } catch (...) {
+      return err(req.id, RpcErrorCode::kInvalidParams, "epoch, units, and rate fields must be numbers");
+    }
+    if (workerId.empty() || reward.empty() || epoch == 0 || units <= 0.0) {
+      return err(req.id, RpcErrorCode::kInvalidParams, "worker_id, reward_address, epoch>0 and units>0 are required");
+    }
+    if (evidence.size() != 64 || !std::all_of(evidence.begin(), evidence.end(), [](unsigned char c) { return std::isxdigit(c); })) {
+      return err(req.id, RpcErrorCode::kInvalidParams, "evidence_hash_hex must be 64 hex chars");
+    }
+    const auto expected = poi_session_token(workerId, epoch, evidence);
+    if (token != expected) {
+      return err(req.id, RpcErrorCode::kUnauthorized, "pool session token does not match accepted contribution");
+    }
+    std::string verificationReason;
+    if (!verify_session_certificate(certificate, epoch, evidence, verificationReason)) {
+      clear_poi_session();
+      return err(req.id, RpcErrorCode::kForbidden, verificationReason);
+    }
+    // Reject a stale/in-flight heartbeat after Stop. Without this check a late
+    // submit could re-authorize the pool session even though no participant is
+    // running any more.
+    if (!participantRunning) {
+      return err(req.id, RpcErrorCode::kForbidden, "poi participant is not running");
+    }
+    {
+      std::scoped_lock lock(g_poi_session_mu);
+      g_poi_session_worker_id = workerId;
+      g_poi_session_reward_address = reward;
+      g_poi_session_evidence_hash = evidence;
+      g_poi_session_certificate_hash = certificate;
+      g_poi_session_epoch.store(epoch);
+      g_poi_session_units_milli.store(static_cast<std::uint64_t>(units * 1000.0));
+      g_poi_session_poi_rate.store(poiRate);
+      g_poi_session_share_rate.store(shareRate);
+      g_poi_session_network_rate.store(networkRate);
+      g_poi_session_network_target.store(networkTarget);
+      g_poi_session_cumulative_units.store(cumulativeUnits);
+      g_poi_session_cumulative_shares.store(cumulativeShares);
+      g_poi_session_last_ms.store(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()));
+      g_poi_pool_authorized.store(true);
+      // In pool-authorized production the accepted session is the authority to
+      // produce. A daemon restart must not require a separate local startpoi
+      // call before the already-authorized pool worker can continue.
+      if (g_poi_master.requireActivePoolSession && g_poi_master.poolAuthorizedProduction &&
+          participantRunning) {
+        g_poi_running.store(true);
+      }
+    }
+    return ok(req.id, {{"status", "authorized"}, {"worker_id", workerId}, {"epoch", std::to_string(epoch)},
+                       {"reward_address", reward}, {"verification", g_poi_master.verificationEnabled ? "certificate_required" : "disabled"}});
+  });
+
+  // The MiningPool is the only producer of verified throughput. Its MAC binds
+  // the sample to a worker, epoch, reward address and evidence hash; no value
+  // supplied by the wallet is accepted here.
+  server.register_method("poi_measurement_attest", [](const RpcRequest& req) {
+    const auto param = [&req](const char* key) -> std::string {
+      const auto it = req.params.find(key);
+      return it == req.params.end() ? std::string{} : it->second;
+    };
+    const auto workerId = trim_local(param("worker_id"));
+    const auto reward = trim_local(param("reward_address"));
+    const auto evidence = trim_local(param("evidence_hash_hex"));
+    const auto signature = trim_local(param("signature"));
+    std::uint64_t epoch = 0;
+    std::uint64_t downloadBps = 0;
+    std::uint64_t uploadBps = 0;
+    std::uint64_t sampleAtMs = 0;
+    try {
+      epoch = std::stoull(param("epoch"));
+      downloadBps = std::stoull(param("download_bytes_per_sec"));
+      uploadBps = std::stoull(param("upload_bytes_per_sec"));
+      sampleAtMs = std::stoull(param("sample_at_ms"));
+    } catch (...) {
+      return err(req.id, RpcErrorCode::kInvalidParams, "epoch and byte rates must be non-negative integers");
+    }
+    if (workerId.empty() || reward.empty() || downloadBps == 0 || uploadBps == 0 || sampleAtMs == 0) {
+      return err(req.id, RpcErrorCode::kInvalidParams,
+                 "worker_id, reward_address, positive byte rates and sample_at_ms are required");
+    }
+    const auto nowMs = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+    if (sampleAtMs > nowMs + 30000ULL || nowMs > sampleAtMs + g_poi_master.measurementTtlSeconds * 1000ULL) {
+      return err(req.id, RpcErrorCode::kInvalidParams, "measurement sample is stale or in the future");
+    }
+    const std::string canonical = "pool_measurement_v1|" + workerId + "|" + std::to_string(epoch) + "|" +
+        reward + "|" + evidence + "|" + std::to_string(downloadBps) + "|" +
+        std::to_string(uploadBps) + "|" + std::to_string(sampleAtMs);
+    if (!poi_measurement_signature_valid(canonical, signature)) {
+      return err(req.id, RpcErrorCode::kUnauthorized, "pool measurement authentication failed");
+    }
+    {
+      std::scoped_lock lk(g_poi_measurement_mu);
+      const auto last = g_poi_measurement_last_ms.find(workerId);
+      if (last != g_poi_measurement_last_ms.end() && sampleAtMs <= last->second) {
+        return err(req.id, RpcErrorCode::kInvalidParams, "measurement sample is a replay");
+      }
+    }
+    if (!poi_participant_running_for_reward(reward) && !poi_session_authorized(nowMs)) {
+      return err(req.id, RpcErrorCode::kForbidden, "poi is not active for this reward address");
+    }
+    {
+      std::scoped_lock lk(g_poi_measurement_mu);
+      g_poi_measurement_last_ms[workerId] = sampleAtMs;
+      PoiVerifiedMeasurement& sample = g_poi_measurements[workerId];
+      sample.download_bytes_per_sec = downloadBps;
+      sample.upload_bytes_per_sec = uploadBps;
+      sample.sample_at_ms = sampleAtMs;
+      sample.epoch = epoch;
+      sample.reward_address = reward;
+      sample.evidence_hash = evidence;
+    }
+    return ok(req.id, {{"status", "accepted"}, {"worker_id", workerId},
+                       {"source", "pool_speedtest_mac"},
+                       {"ttl_seconds", std::to_string(g_poi_master.measurementTtlSeconds)}});
+  });
+
+  server.register_method("poi_measurement_withdraw", [](const RpcRequest& req) {
+    const auto it = req.params.find("worker_id");
+    const auto workerId = it == req.params.end() ? std::string{} : trim_local(it->second);
+    const auto sigIt = req.params.find("signature");
+    const auto signature = sigIt == req.params.end() ? std::string{} : trim_local(sigIt->second);
+    if (workerId.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "worker_id is required");
+    const std::string canonical = "pool_measurement_withdraw_v1|" + workerId;
+    if (!poi_measurement_signature_valid(canonical, signature)) {
+      return err(req.id, RpcErrorCode::kUnauthorized, "pool measurement authentication failed");
+    }
+    std::size_t removed = 0;
+    {
+      std::scoped_lock lk(g_poi_measurement_mu);
+      removed = g_poi_measurements.erase(workerId);
+    }
+    return ok(req.id, {{"status", removed ? "withdrawn" : "not_found"}, {"worker_id", workerId}});
+  });
+
+  server.register_method("poi_session_clear", [](const RpcRequest& req) {
+    const char* admin_env = std::getenv("PHANTOMX_ADMIN_TOKEN");
+    auto at = req.params.find("admin_token");
+    if (!admin_env || !*admin_env || at == req.params.end() || at->second != admin_env) {
+      return err(req.id, RpcErrorCode::kForbidden, "poi_session_clear requires admin_token");
+    }
+    clear_poi_session();
+    return ok(req.id, {{"status", "cleared"}, {"pool_session_authorized", "false"}});
+  });
+
   server.register_method("startpoi", [p2p, save_poi_participants](const RpcRequest& req) {
-    g_poi_running.store(true);
     if (auto it = req.params.find("bandwidth_bytes"); it != req.params.end()) {
       try { g_poi_bandwidth_bytes.store(std::stoull(it->second)); } catch (...) {}
     }
@@ -2449,6 +3419,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       p.machine_id = machine;
       p.source_ip = g_rpc_remote_ip;
       poi_ip_bind(g_rpc_remote_ip, owner, participant, now_sec_pre);
+      g_poi_running.store(true);
     }
     save_poi_participants();
 
@@ -2505,16 +3476,21 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       if (!admin_env || !*admin_env || at == req.params.end() || at->second != admin_env) {
         return err(req.id, RpcErrorCode::kForbidden, "global stoppoi requires admin_token");
       }
-      std::scoped_lock lk(g_poi_mu);
-      g_poi_running.store(false);
-      for (auto& [_, p] : g_poi_participants) { p.running = false; p.last_heartbeat = static_cast<std::uint64_t>(std::time(nullptr)); }
-      save_poi_participants();
+      {
+        std::scoped_lock lk(g_poi_mu);
+        g_poi_running.store(false);
+        for (auto& [_, p] : g_poi_participants) { p.running = false; p.last_heartbeat = static_cast<std::uint64_t>(std::time(nullptr)); }
+        save_poi_participants();
+      }
+      // No participant is producing, so no pool session may remain authorized.
+      clear_poi_session();
       return ok(req.id, {{"status","stopped"},{"scope","all"},{"running","false"}});
     }
 
     const auto now_sec = static_cast<std::uint64_t>(std::time(nullptr));
     std::string owner = poi_effective_owner(participant, req.params);
     std::string machine = poi_effective_machine(participant, req.params);
+    bool any_running = false;
     {
       std::scoped_lock lk(g_poi_mu);
       auto itp = g_poi_participants.find(participant);
@@ -2529,11 +3505,23 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       }
       itp->second.running = false;
       itp->second.last_heartbeat = now_sec;
-      bool any_running = false;
       for (const auto& [_, p] : g_poi_participants) if (p.running) { any_running = true; break; }
       g_poi_running.store(any_running);
     }
     save_poi_participants();
+    // Stop revokes the live throughput reading for that reward immediately;
+    // another running participant keeps its own verified sample.
+    {
+      std::scoped_lock lk(g_poi_measurement_mu);
+      for (auto it = g_poi_measurements.begin(); it != g_poi_measurements.end();) {
+        if (!owner.empty() && it->second.reward_address == owner) it = g_poi_measurements.erase(it);
+        else ++it;
+      }
+    }
+    // A stopped participant must not leave cached session rates or pool
+    // authorization behind. If another participant is still running, its next
+    // accepted heartbeat will refresh the session.
+    if (!any_running) clear_poi_session();
     return ok(req.id, {{"status","stopped"},{"scope","participant"},{"running","false"},{"participant", participant}});
   });
   server.register_method("poi_heartbeat", [p2p, save_poi_participants, count_online_verifiers, poi_required_quorum](const RpcRequest& req) {
@@ -2608,6 +3596,37 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     aggregate = poi_owner_aggregate_score(owner, now_sec, sr.score);
     return ok(req.id, {{"status","ok"},{"participant",participant},{"owner_address",owner},{"machine_id",machine},{"source_ip",g_rpc_remote_ip},{"active_miners",std::to_string(active_miners)},{"epoch",std::to_string(epoch)},{"score", sr.available ? std::to_string(static_cast<int>(std::lround(sr.score))) : "Not Available"},{"aggregate_score", sr.available ? std::to_string(static_cast<int>(std::lround(aggregate))) : "Not Available"},{"score_partial", sr.partial ? "true" : "false"},{"score_bandwidth", sr.bandwidth_component},{"score_latency", sr.latency_component},{"score_uptime", sr.uptime_component},{"score_relay", sr.relay_component},{"score_network", sr.network_component},{"score_weights","bandwidth=0.30,latency=0.20,uptime=0.25,relay=0.15,network=0.10"},{"score_formula_version","v2"}});
   });
+  server.register_method("poicapacitysubmit", [](const RpcRequest& req) {
+    std::string participant = "local";
+    if (auto it = req.params.find("participant"); it != req.params.end() && !it->second.empty()) participant = it->second;
+    const std::string owner = req.params.count("owner_address") ? req.params.at("owner_address") : std::string{};
+    auto parse_d = [&](const char* k, double def=-1.0) {
+      if (req.params.count(k)) { try { return std::stod(req.params.at(k)); } catch (...) {} }
+      return def;
+    };
+    const double ping = parse_d("ping_ms");
+    const double jitter = parse_d("jitter_ms");
+    const double down = parse_d("download_mbps");
+    const double up = parse_d("upload_mbps");
+    const auto now_sec = static_cast<std::uint64_t>(std::time(nullptr));
+    std::scoped_lock lk(g_poi_mu);
+    auto itp = g_poi_participants.find(participant);
+    if (itp == g_poi_participants.end()) {
+      poi_upsert_participant_locked(participant, 0, "", false);
+      itp = g_poi_participants.find(participant);
+    }
+    itp->second.measured_ping_ms = ping;
+    itp->second.measured_jitter_ms = jitter;
+    itp->second.measured_down_mbps = down;
+    itp->second.measured_up_mbps = up;
+    itp->second.measured_at = now_sec;
+    itp->second.verified_capacity_mbps = poi_verified_capacity_mbps(ping, jitter, down, up);
+    if (!owner.empty()) itp->second.owner_address = owner;
+    return ok(req.id, {{"status","ok"},{"participant",participant},
+                       {"verified_capacity_mbps", std::to_string(itp->second.verified_capacity_mbps)},
+                       {"measured_at", std::to_string(now_sec)}});
+  });
+
   server.register_method("getpoiscore", [p2p](const RpcRequest& req) {
     const std::string participant = req.params.count("participant") ? req.params.at("participant") : "local";
     const auto now_sec = static_cast<std::uint64_t>(std::time(nullptr));
@@ -2834,7 +3853,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       {"finality_quorum",std::to_string(g_poi_finality_quorum.load())}
     });
   });
-  server.register_method("getfinalityinfo", [&chain](const RpcRequest& req) {
+  server.register_method("getfinalityinfo", [&chain, poi_binding_string](const RpcRequest& req) {
     auto tip = chain.tip();
     const auto tip_h = tip.ok()&&tip.value().has_value()?tip.value()->height:0;
 
@@ -2875,12 +3894,60 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       }
     }
     r["finality_model"]= bft_ahead ? "bft_qc" : "poi_attested";
+    r["bft_role"] = g_poi_master.bftBlockCreation ? "proposer_and_finalizer" : "finalization_only";
+    const std::string binding_cert = poi_binding_string(fhash, "aggregator_certificate_hash");
+    r["aggregator_certificate_hash"] = binding_cert;
+    r["aggregator_certificate_source"] = binding_cert.empty() ? "not_available" : "finalized_block_binding";
+    r["aggregator_finalized"] = binding_cert.empty() ? "false" : "true";
     r["finality_quorum"]=std::to_string(g_poi_finality_quorum.load());
     r["q_min"]=std::to_string(g_poi_q_min.load());
     r["verifiers_online"]=std::to_string(g_poi_verifiers_online.load());
     r["finality_status"] = (fh >= tip_h && tip_h > 0) ? "finalized" : (fh == 0 && tip_h == 0 ? "genesis" : "pending_attestation");
     return ok(req.id, r);
   });
+  server.register_method("getpoiblockbinding", [&chain](const RpcRequest& req) {
+    const auto it = req.params.find("block_hash");
+    if (it == req.params.end() || it->second.empty()) {
+      return err(req.id, RpcErrorCode::kInvalidParams, "missing param block_hash");
+    }
+    const auto meta = chain.get_metadata("poi_block_binding_" + it->second);
+    if (!meta.ok() || !meta.value().has_value()) {
+      return err(req.id, RpcErrorCode::kNotFound, "no pool-authorized binding for this block");
+    }
+    json_error_t je{};
+    json_t* parsed = json_loads(meta.value()->c_str(), 0, &je);
+    if (!parsed || !json_is_object(parsed)) {
+      if (parsed) json_decref(parsed);
+      return err(req.id, RpcErrorCode::kInternalError, "stored binding is invalid");
+    }
+    std::unordered_map<std::string, std::string> result;
+    const char* key = nullptr;
+    json_t* value = nullptr;
+    json_object_foreach(parsed, key, value) {
+      if (json_is_string(value)) {
+        result[key] = json_string_value(value) ? json_string_value(value) : "";
+      } else if (json_is_integer(value)) {
+        result[key] = std::to_string(json_integer_value(value));
+      } else if (json_is_real(value)) {
+        std::ostringstream os;
+        os << json_real_value(value);
+        result[key] = os.str();
+      } else if (json_is_true(value)) {
+        result[key] = "true";
+      } else if (json_is_false(value)) {
+        result[key] = "false";
+      } else if (json_is_null(value)) {
+        result[key] = "";
+      } else {
+        char* text = json_dumps(value, JSON_COMPACT);
+        result[key] = text ? text : "";
+        if (text) free(text);
+      }
+    }
+    json_decref(parsed);
+    return ok(req.id, std::move(result));
+  });
+
   server.register_method("getquorumcertificate", [](const RpcRequest& req) {
     return ok(req.id, {{"status","poi"}, {"available","false"}, {"note","BFT quorum removed; use getfinalityinfo/getpoiinfo for PoI finality."}});
   });
@@ -2945,6 +4012,9 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status","added"},{"validators",std::to_string(bft->validators().validators.size())}});
   });
   server.register_method("bft_propose", [&chain,bft,p2p,local_bft_key,on_local_proposal,proposer_selector](const RpcRequest& req) {
+    if (g_poi_master.requireActivePoolSession && !g_poi_master.bftBlockCreation) {
+      return err(req.id, RpcErrorCode::kForbidden, "BFT block creation is disabled; BFT finalizes pool-authorized candidates only");
+    }
     if (!bft || !local_bft_key || !p2p) return err(req.id, RpcErrorCode::kInternalError, "bft, p2p or local key disabled");
     auto tip = chain.tip();
     if (!tip.ok()) return err(req.id, RpcErrorCode::kInternalError, tip.error().to_string());
@@ -3082,10 +4152,30 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
           for (const auto& pl : payloads) (void)p2p->broadcast_poi_attestation(pl);
         }
 
-        if (!g_poi_autoproduce.load()) continue;
+        const bool poolMode = g_poi_master.requireActivePoolSession && g_poi_master.poolAuthorizedProduction;
+        if (!g_poi_autoproduce.load() && !poolMode) continue;
 
         const auto active_miners = poi_active_miners(now_sec);
         const auto epoch = poi_epoch(active_miners);
+        if (poolMode) {
+          if (!poi_session_authorized(now_ms)) continue;
+          std::string sessionWorker;
+          std::string sessionReward;
+          std::string sessionEvidence;
+          std::string sessionCertificate;
+          std::uint64_t sessionEpoch = 0;
+          {
+            std::scoped_lock lk(g_poi_session_mu);
+            sessionWorker = g_poi_session_worker_id;
+            sessionReward = g_poi_session_reward_address;
+            sessionEvidence = g_poi_session_evidence_hash;
+            sessionCertificate = g_poi_session_certificate_hash;
+            sessionEpoch = g_poi_session_epoch.load();
+          }
+          if (sessionWorker.empty() || sessionReward.empty() || sessionEvidence.empty()) continue;
+          if (sessionEpoch != epoch) continue;
+          if ((g_poi_master.requireAggregatorCertificate || g_poi_master.certificateRequired) && sessionCertificate.empty()) continue;
+        }
         // Compute avg score from active participants
         const double measured_latency = poi_latency_ms(p2p);
         const double measured_relay = poi_relay_ratio(p2p);
@@ -3108,28 +4198,49 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
           if (sr.available) { avg_score = sr.score; scored = 1; }
         }
         if (scored > 0) avg_score /= static_cast<double>(scored);
+        // Smooth score with EMA to avoid spikes on rapid start/stop.
+        if (g_poi_avg_score_ema < 0.0) g_poi_avg_score_ema = avg_score;
+        else g_poi_avg_score_ema = 0.7 * g_poi_avg_score_ema + 0.3 * avg_score;
+        if (scored > 0) avg_score = g_poi_avg_score_ema;
 
         const auto target_ms = poi_target_block_interval_ms(60000ULL, avg_score, epoch);
         if (last_produced_ms != 0 && now_ms < last_produced_ms + target_ms) continue;
 
-        // PoI production (non-BFT): mine block via mine_one
+        // Pool-authorized candidate: contribution evidence, epoch, and verifier
+        // certificate come from the accepted pool session. The coinbase 90%
+        // contributor share is always paid to the configured pool POI address;
+        // the session reward address remains the worker's payout identity in
+        // the pool ledger. There is no local wallet fallback when fail-closed.
         std::string reward;
-        { std::scoped_lock lk(g_poi_mu); reward = g_poi_reward_address; }
-        if (reward.empty()) {
-          try {
-            const auto net = phantomx::Network::kRegtest;
-            const auto dd = phantomx::default_datadir(net);
-            const auto keystore = (dd / "wallet" / "wallet.keystore").string();
-            phantomx::wallet::Wallet w(keystore, "http://127.0.0.1:8741");
-            w.set_network("regtest");
-            if (const char* tok = std::getenv("PHANTOMX_RPC_TOKEN"); tok && *tok) w.set_rpc_token(tok);
-            (void)w.open();
-            auto labels = w.account_labels();
-            if (!labels.empty()) reward = w.address_for(labels.front());
-          } catch (...) {}
+        std::string sessionPayoutAddress;
+        std::string sessionWorker;
+        std::string sessionEvidence;
+        std::string sessionCertificate;
+        std::uint64_t sessionEpoch = 0;
+        if (poolMode) {
+          std::scoped_lock lk(g_poi_session_mu);
+          reward = g_poi_master.poolPoiRewardAddress;
+          sessionPayoutAddress = g_poi_session_reward_address;
+          sessionWorker = g_poi_session_worker_id;
+          sessionEvidence = g_poi_session_evidence_hash;
+          sessionCertificate = g_poi_session_certificate_hash;
+          sessionEpoch = g_poi_session_epoch.load();
+        } else {
+          std::scoped_lock lk(g_poi_mu);
+          reward = g_poi_reward_address;
         }
-        if (!reward.empty()) {
-          auto mined = mine_one(reward, false);
+        if (reward.empty()) continue;
+        {
+          std::clog << "{\"event\":\"poi_pool_candidate_attempt\",\"height\":\""
+                    << [&](){ auto t=chain.tip(); return (t.ok()&&t.value().has_value()) ? std::to_string(t.value()->height+1) : std::string("0"); }()
+                    << "\",\"worker\":\"" << sessionWorker << "\",\"pool_reward\":\"" << reward
+                    << "\",\"session_reward\":\"" << sessionPayoutAddress
+                    << "\",\"epoch\":\"" << sessionEpoch << "\",\"certificate\":\"" << sessionCertificate
+                    << "\",\"target_ms\":\"" << target_ms << "\"}" << std::endl;
+          auto mined = mine_one(reward, !poolMode);
+          if (!mined.ok()) {
+            std::clog << "{\"event\":\"poi_pool_candidate_failed\",\"error\":\"" << mined.error().to_string() << "\"}" << std::endl;
+          }
           if (mined.ok()) {
             g_poi_blocks_found.fetch_add(1);
             g_poi_last_block_at.store(static_cast<std::uint64_t>(std::time(nullptr)));
@@ -3137,6 +4248,46 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
             std::uint64_t bh_height = 0;
             auto tipr = chain.tip();
             if (tipr.ok() && tipr.value().has_value()) bh_height = tipr.value()->height;
+
+            if (poolMode) {
+              json_t* binding = json_object();
+              json_object_set_new(binding, "block_hash", json_string(bh.c_str()));
+              json_object_set_new(binding, "height", json_integer(static_cast<json_int_t>(bh_height)));
+              json_object_set_new(binding, "session_worker_id", json_string(sessionWorker.c_str()));
+              json_object_set_new(binding, "reward_address", json_string(reward.c_str()));
+              json_object_set_new(binding, "pool_reward_address", json_string(reward.c_str()));
+              json_object_set_new(binding, "session_reward_address", json_string(sessionPayoutAddress.c_str()));
+              json_object_set_new(binding, "epoch", json_integer(static_cast<json_int_t>(sessionEpoch)));
+              json_object_set_new(binding, "contribution_evidence_hash", json_string(sessionEvidence.c_str()));
+              json_object_set_new(binding, "aggregator_certificate_hash", json_string(sessionCertificate.c_str()));
+              json_object_set_new(binding, "poi_contribution_rate", json_real(g_poi_session_poi_rate.load()));
+              json_object_set_new(binding, "network_poi_rate", json_real(g_poi_session_network_rate.load()));
+              json_object_set_new(binding, "network_poi_target", json_real(g_poi_session_network_target.load()));
+              json_object_set_new(binding, "cumulative_units", json_integer(static_cast<json_int_t>(g_poi_session_cumulative_units.load())));
+              json_object_set_new(binding, "cumulative_shares", json_integer(static_cast<json_int_t>(g_poi_session_cumulative_shares.load())));
+              PoiVerifierAttribution attribution;
+              {
+                std::scoped_lock lk(g_poi_block_verifier_mu);
+                auto it = g_poi_block_verifier.find(bh_height);
+                if (it != g_poi_block_verifier.end()) attribution = it->second;
+                g_poi_block_verifier.erase(bh_height);
+              }
+              json_object_set_new(binding, "verifier_address", attribution.verifier_address.empty()
+                ? json_null() : json_string(attribution.verifier_address.c_str()));
+              json_object_set_new(binding, "verifier_id", attribution.verifier_id.empty()
+                ? json_null() : json_string(attribution.verifier_id.c_str()));
+              json_object_set_new(binding, "verifier_name", attribution.verifier_name.empty()
+                ? json_null() : json_string(attribution.verifier_name.c_str()));
+              json_object_set_new(binding, "verifier_pubkey", attribution.verifier_pubkey.empty()
+                ? json_null() : json_string(attribution.verifier_pubkey.c_str()));
+              char* bt = json_dumps(binding, JSON_COMPACT);
+              if (bt) {
+                (void)chain.set_metadata("poi_block_binding_" + bh, bt);
+                free(bt);
+              }
+              json_decref(binding);
+            }
+
             {
               std::scoped_lock lk(g_poi_mu);
               g_poi_last_block_hash = bh;
@@ -3146,7 +4297,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
               bf.height = bh_height;
               bf.block_hash = bh;
               bf.quorum_required = quorum;
-              if (!bf.finalized && (bf.attestations.size() >= quorum || (online == 0 && g_poi_q_min.load() <= 1))) {
+              if (!bf.finalized && (bf.attestations.size() >= quorum || (online == 0 && g_poi_q_min.load() <= 1 && !poolMode))) {
                 bf.finalized = true;
                 bf.finalized_at = static_cast<std::uint64_t>(std::time(nullptr));
                 g_poi_finalized_height.store(bh_height);
@@ -3155,6 +4306,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                 (void)chain.set_metadata("finalized_hash", bh);
               }
               g_poi_finality_quorum.store(quorum);
+            }
+            if (p2p) {
+              auto stored = chain.read_block(mined.value());
+              if (stored.ok()) (void)p2p->broadcast_block(stored.value());
             }
             save_poi_attestations();
           }

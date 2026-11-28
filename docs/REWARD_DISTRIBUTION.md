@@ -33,6 +33,44 @@ so large epoch totals cannot wrap the 64-bit atom counter. PoI receives the
 remainder, so the sum always equals the total subsidy with no floating point and
 no lost atoms.
 
+## Pool Coinbase Destinations
+
+For pool-authorized production, `poi-master.conf` controls both on-chain reward
+outputs:
+
+- `reward.pool_poi_address=<address>` receives the `90%` contributor share of
+  every authorized block. The pool pays registered contributors later from its
+  own 10-minute `sendmany` batch, after the configured pool fee. A worker's
+  session reward address is only the pool-ledger payout identity; it is never
+  the coinbase recipient.
+- `reward.verifier_address=<address>` restricts the chain-paid `10%` verifier
+  share to one owner-controlled address.
+- `reward.verifier_addresses=<addr1>,<addr2>,...` is the rolling allowlist. Only
+  addresses that are registered in the daemon and have a fresh verifier
+  heartbeat are eligible. An offline verifier receives no reward and consumes
+  no rolling slot.
+- `reward.verifier_rolling=true|false` enables or disables rotation. It defaults
+  to true when more than one address is configured.
+
+Example rolling configuration with four owner verifiers:
+
+```conf
+reward.pool_poi_address=tphx1qpool...
+reward.verifier_addresses=tphx1qverifier1,...,tphx1qverifier2,...,tphx1qverifier3,...,tphx1qverifier4,...
+reward.verifier_rolling=true
+```
+
+With four online verifiers, block 1 pays verifier 1, block 2 pays verifier 2,
+block 3 pays verifier 3, block 4 pays verifier 4, and block 5 pays verifier 1
+again. If verifier 2 stops its node and loses its heartbeat, the online set
+becomes `[verifier1, verifier3, verifier4]` and block 2 pays verifier 3; the
+rotation continues over the verifiers that are actually running.
+
+If verifier addresses are configured but none is online, block production fails
+closed: the daemon refuses to mint a block rather than silently paying the `10%`
+verifier share to the contributor pool. The pool must not fabricate or replay an
+attestation to force a payout.
+
 ## Proportional Distribution
 
 For each category:

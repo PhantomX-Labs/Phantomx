@@ -5,6 +5,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+class QTimer;
 class WalletService;
 
 class WalletBridge final : public QObject {
@@ -52,6 +53,13 @@ class WalletBridge final : public QObject {
   Q_PROPERTY(int poiBandwidthValue READ poiBandwidthValue NOTIFY poiChanged)
   Q_PROPERTY(QString poiBandwidthUnit READ poiBandwidthUnit NOTIFY poiChanged)
   Q_PROPERTY(QString poiDomain READ poiDomain NOTIFY poiChanged)
+  Q_PROPERTY(QString poiPoolApiUrl READ poiPoolApiUrl NOTIFY poiChanged)
+  Q_PROPERTY(QString poiWorkerName READ poiWorkerName NOTIFY poiChanged)
+  Q_PROPERTY(QString poiWorkerId READ poiWorkerId NOTIFY poiChanged)
+  Q_PROPERTY(QString poiPoolStatus READ poiPoolStatus NOTIFY poiChanged)
+  Q_PROPERTY(QString poiPoolError READ poiPoolError NOTIFY poiChanged)
+  Q_PROPERTY(int poiPoolShares READ poiPoolShares NOTIFY poiChanged)
+  Q_PROPERTY(qlonglong poiPoolUnits READ poiPoolUnits NOTIFY poiChanged)
   Q_PROPERTY(QString poiPeersDisplay READ poiPeersDisplay NOTIFY poiChanged)
   Q_PROPERTY(QVariantList poiStatusRows READ poiStatusRows NOTIFY poiChanged)
   Q_PROPERTY(QString poiBackendNote READ poiBackendNote NOTIFY poiChanged)
@@ -113,6 +121,13 @@ class WalletBridge final : public QObject {
   int poiBandwidthValue() const;
   QString poiBandwidthUnit() const;
   QString poiDomain() const;
+  QString poiPoolApiUrl() const;
+  QString poiWorkerName() const;
+  QString poiWorkerId() const;
+  QString poiPoolStatus() const;
+  QString poiPoolError() const;
+  int poiPoolShares() const;
+  qlonglong poiPoolUnits() const;
   QString poiPeersDisplay() const;
   QVariantList poiStatusRows() const;
   QString poiBackendNote() const;
@@ -130,10 +145,11 @@ class WalletBridge final : public QObject {
   Q_INVOKABLE void refresh();
   Q_INVOKABLE void startPoi();
   Q_INVOKABLE void stopPoi();
-  Q_INVOKABLE void applyPoiSettings(bool enabled, int bandwidthValue, const QString& bandwidthUnit, const QString& domain);
+  Q_INVOKABLE void applyPoiSettings(bool enabled, int bandwidthValue, const QString& bandwidthUnit, const QString& domain,
+                                    const QString& poolApiUrl, const QString& workerName, const QString& poolAuthToken);
   Q_INVOKABLE void copyAddress();
   Q_INVOKABLE void copyText(const QString& text);
-  Q_INVOKABLE QString sendToAddress(const QString& destination, const QString& amountAtoms, int feePresetIndex);
+  Q_INVOKABLE QString sendToAddress(const QString& destination, const QString& amountPhx, int feePresetIndex);
   Q_INVOKABLE void generateNewAddress();
   Q_INVOKABLE void generateBatchAddresses(int count);
   Q_INVOKABLE void createWallet();
@@ -154,9 +170,11 @@ class WalletBridge final : public QObject {
 
  private:
   void refreshPoiState();
+  void tickPoiAge();
   QString na(const QString& value) const;
 
   WalletService* service_ = nullptr;
   QVariantMap poiStatus_;
+  QTimer* poiAgeTimer_ = nullptr;
   bool hideBalance_ = false;
 };

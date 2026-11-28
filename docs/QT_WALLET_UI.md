@@ -19,8 +19,8 @@ UI/operational guide for `phantomx-qt`: blockheader sync, ETA estimate, connecte
   - When node is offline: `Not Available`.
 
 ### Send
-- Address, amount (atoms), fee presets: **Fast (2 conf)**, **Normal (6 conf, default)**, **Slow (12 conf)**.
-- Different fee per preset; actual confirmations depend on network. Sends via wallet core/node RPC.
+- Address, amount in PHX (`10` means 10 PHX), fee presets: **Fast (2 conf)**, **Normal (6 conf, default)**, **Slow (12 conf)**.
+- The selected fee is displayed in PHX. Different fee per preset; actual confirmations depend on network. Sends via wallet core/node RPC.
 
 ### Receive
 - Shows primary **Treasury Address**.
@@ -37,6 +37,10 @@ UI/operational guide for `phantomx-qt`: blockheader sync, ETA estimate, connecte
 - Bandwidth limit: number + `MB/GB/TB` unit.
 - Domain/verifier endpoint for PoI mining/verifier node.
 - Status shows: running, enabled, bandwidth, domain, PoI RPC, score, epoch, node, connected node peers.
+- **Verified PoI**: live **Verified PoI Power**, **Verified Download**, **Verified Upload**, **Measurement age** and **Measurement source** come from Core `getpoiinfo` (`measurement_status` / `pool_verified`). Before the first verified sample the wallet shows `Awaiting verified measurement`; after Stop it shows `Not Available` so no stale value remains.
+- Declared bandwidth is a configuration limit only. It is never shown as PoI Power or a live speed (`Declared limit (configuration only)`).
+- Cumulative units/shares are local Qt wallet accounting only, not a live speed (`cumulative_units_as_speed=false`). The pool's cumulative counters are not used as the Qt source.
+- Pool throughput measurement runs automatically when PoI is enabled; there is no manual speed-test button.
 - If RPC is unsupported, UI shows `Not Available`/backend note.
 
 ### Settings

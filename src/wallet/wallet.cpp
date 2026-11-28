@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <limits>
 #include <sstream>
 
 #include <jansson.h>
@@ -303,12 +304,73 @@ Result<std::vector<TransactionInfo>> Wallet::utxos() const { return fetch_utxos_
 
 Result<std::string> Wallet::send(const std::string& destination, std::uint64_t amount_atoms,
                                  std::uint64_t fee_atoms) const {
+  return send_many({{destination, amount_atoms}}, fee_atoms);
+}
+
+Result<std::string> Wallet::send_many(
+    const std::vector<std::pair<std::string, std::uint64_t>>& outputs,
+    std::uint64_t fee_atoms) const {
+  UtxoJsonFetcher fetch = [this](const std::string& pubhex) -> Result<std::string> {
+    auto resp = call_rpc("getutxos", {{"public_key_hex", pubhex}});
+    if (!resp.ok()) return resp.error();
+    const auto it = resp.value().result.find("utxos_json");
+    return it == resp.value().result.end() ? std::string("[]") : it->second;
+  };
+  RawTxSubmitter submit = [this](const std::string& hex) -> Result<std::string> {
+    NodeClient client(node_rpc_);
+    RpcRequest req;
+    req.method = "sendrawtransaction";
+    req.auth_token = resolve_rpc_token(rpc_token_);
+    if (req.auth_token.empty()) {
+      return MakeError(ErrorCode::kInvalidArgument,
+                       "RPC token not configured (set rpctoken/rpcpassword or PHANTOMX_RPC_TOKEN)");
+    }
+    req.params["hex"] = hex;
+    auto resp = client.call(req);
+    if (!resp.ok()) return resp.error();
+    if (!resp.value().ok) return MakeError(ErrorCode::kInternalError, resp.value().error_message);
+    const auto it = resp.value().result.find("txid");
+    if (it == resp.value().result.end()) {
+      return MakeError(ErrorCode::kInternalError, "sendrawtransaction returned no txid");
+    }
+    return it->second;
+  };
+  return send_many_local(outputs, fee_atoms, std::move(fetch), std::move(submit));
+}
+
+Result<std::string> Wallet::send_many_local(
+    const std::vector<std::pair<std::string, std::uint64_t>>& outputs,
+    std::uint64_t fee_atoms,
+    UtxoJsonFetcher fetch_utxos,
+    RawTxSubmitter submit_tx) const {
   if (keystore_.account_labels().empty()) return MakeError(ErrorCode::kNotFound, "wallet is not open");
+  if (outputs.empty()) return MakeError(ErrorCode::kInvalidArgument, "no payment outputs");
 
   auto network = Network::kRegtest;
   if (auto net = network_from_string(network_); net.ok()) network = net.value();
-  auto dest_script = script_pubkey_for_address(destination, address_hrp(network));
-  if (!dest_script.ok()) return dest_script.error();
+
+  // Validate every address before selecting inputs. A bad recipient must not
+  // sign or broadcast a partial batch.
+  std::vector<std::vector<std::uint8_t>> recipient_scripts;
+  recipient_scripts.reserve(outputs.size());
+  std::uint64_t total_out = 0;
+  const auto max_atoms = std::numeric_limits<std::uint64_t>::max();
+  for (const auto& [destination, amount_atoms] : outputs) {
+    if (destination.empty() || amount_atoms == 0) {
+      return MakeError(ErrorCode::kInvalidArgument, "empty recipient or zero amount in batch");
+    }
+    if (amount_atoms > max_atoms - total_out) {
+      return MakeError(ErrorCode::kInvalidArgument, "batch output total overflows uint64");
+    }
+    auto script = script_pubkey_for_address(destination, address_hrp(network));
+    if (!script.ok()) return script.error();
+    recipient_scripts.push_back(std::move(script.value()));
+    total_out += amount_atoms;
+  }
+  if (fee_atoms > max_atoms - total_out) {
+    return MakeError(ErrorCode::kInvalidArgument, "batch amount plus fee overflows uint64");
+  }
+  const std::uint64_t needed = total_out + fee_atoms;
 
   // Gather UTXOs from all accounts; keep track of which key owns each.
   struct OwnedUtxo {
@@ -318,19 +380,21 @@ Result<std::string> Wallet::send(const std::string& destination, std::uint64_t a
   std::vector<OwnedUtxo> owned;
   for (const auto& acc : keystore_.accounts()) {
     const auto pubhex = crypto::serialize_public_key_hex(acc.keypair.pub);
-    auto part = fetch_utxos_for_pubkey("getutxos", pubhex, acc.label);
+    auto raw = fetch_utxos(pubhex);
+    if (!raw.ok()) return raw.error();
+    auto part = parse_utxos_json(raw.value(), acc.label);
     if (!part.ok()) return part.error();
     for (const auto& u : part.value()) owned.push_back(OwnedUtxo{u, acc.keypair});
   }
 
-  // Greedy: largest first to minimize input count.
+  // Greedy: largest first to minimize input count for the whole batch.
   std::sort(owned.begin(), owned.end(),
             [](const OwnedUtxo& a, const OwnedUtxo& b) { return a.info.amount_atoms > b.info.amount_atoms; });
 
   std::uint64_t total_in = 0;
   TransactionBuilder builder;
   for (const auto& o : owned) {
-    if (total_in >= amount_atoms + fee_atoms) break;
+    if (total_in >= needed) break;
     std::vector<std::uint8_t> txid_bytes;
     if (!from_hex(o.info.txid, txid_bytes) || txid_bytes.size() != 32) {
       return MakeError(ErrorCode::kParseError, "node returned an invalid utxo txid");
@@ -346,14 +410,16 @@ Result<std::string> Wallet::send(const std::string& destination, std::uint64_t a
     total_in += o.info.amount_atoms;
   }
 
-  if (total_in < amount_atoms + fee_atoms) {
+  if (total_in < needed) {
     return MakeError(ErrorCode::kNotFound,
                      "insufficient funds: balance=" + std::to_string(total_in) +
-                         " need=" + std::to_string(amount_atoms + fee_atoms));
+                         " need=" + std::to_string(needed));
   }
 
-  builder.add_output(BuilderOutput{amount_atoms, dest_script.value()});
-  const std::uint64_t change = total_in - amount_atoms - fee_atoms;
+  for (std::size_t i = 0; i < outputs.size(); ++i) {
+    builder.add_output(BuilderOutput{outputs[i].second, recipient_scripts[i]});
+  }
+  const std::uint64_t change = total_in - needed;
   if (change > 0) {
     auto change_kp = key_pair();
     if (!change_kp.has_value()) return MakeError(ErrorCode::kNotFound, "no default account for change");
@@ -363,19 +429,7 @@ Result<std::string> Wallet::send(const std::string& destination, std::uint64_t a
 
   auto tx = builder.build_and_sign();
   if (!tx.ok()) return tx.error();
-
-  NodeClient client(node_rpc_);
-  RpcRequest req;
-  req.method = "sendrawtransaction";
-  req.auth_token = resolve_rpc_token(rpc_token_);
-  if (req.auth_token.empty()) return MakeError(ErrorCode::kInvalidArgument, "RPC token not configured (set rpctoken/rpcpassword or PHANTOMX_RPC_TOKEN)");
-  req.params["hex"] = to_hex(serialize_transaction(tx.value()));
-  auto resp = client.call(req);
-  if (!resp.ok()) return resp.error();
-  if (!resp.value().ok) {
-    return MakeError(ErrorCode::kInternalError, resp.value().error_message);
-  }
-  return resp.value().result.at("txid");
+  return submit_tx(to_hex(serialize_transaction(tx.value())));
 }
 
 Result<std::string> Wallet::export_json() const {

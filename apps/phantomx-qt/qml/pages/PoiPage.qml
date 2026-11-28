@@ -7,6 +7,8 @@ import "../components"
 Item {
     id: page
     property bool nodeOffline: walletBridge ? !walletBridge.online : true
+    property bool poiActionCooldown: false
+    Timer { id: poiCooldownTimer; interval: 5000; onTriggered: page.poiActionCooldown = false }
 
     function rowsFor(groupName) {
         var src = walletBridge ? walletBridge.poiStatusRows : []
@@ -88,14 +90,42 @@ Item {
                         placeholderText: qsTr("verifier.example.org:9000")
                         text: walletBridge ? walletBridge.poiDomain : ""
                     }
+
+                    Text { Layout.preferredWidth: Theme.formLabelWidth; text: qsTr("Pool API"); color: Theme.text; font.pixelSize: Theme.fontBody; elide: Text.ElideRight }
+                    AppInput {
+                        id: poolUrlInput
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Theme.controlHeight
+                        placeholderText: qsTr("http://127.0.0.1:3000")
+                        text: walletBridge ? walletBridge.poiPoolApiUrl : ""
+                    }
+
+                    Text { Layout.preferredWidth: Theme.formLabelWidth; text: qsTr("Worker Name"); color: Theme.text; font.pixelSize: Theme.fontBody; elide: Text.ElideRight }
+                    AppInput {
+                        id: workerNameInput
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Theme.controlHeight
+                        placeholderText: qsTr("qt-wallet")
+                        text: walletBridge ? walletBridge.poiWorkerName : ""
+                    }
+
+                    Text { Layout.preferredWidth: Theme.formLabelWidth; text: qsTr("Pool Auth Token"); color: Theme.text; font.pixelSize: Theme.fontBody; elide: Text.ElideRight }
+                    AppInput {
+                        id: poolTokenInput
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Theme.controlHeight
+                        placeholderText: qsTr("Leave blank to keep the saved token")
+                        echoMode: TextInput.Password
+                        text: ""
+                    }
                 }
 
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Theme.spacing12
-                    AppButton { text: qsTr("Start PoI"); variant: "primary"; size: "M"; enabled: walletBridge ? !walletBridge.poiRunning : false; onClicked: if (walletBridge) walletBridge.startPoi() }
-                    AppButton { text: qsTr("Stop PoI"); variant: "danger"; size: "M"; enabled: walletBridge ? walletBridge.poiRunning : false; onClicked: if (walletBridge) walletBridge.stopPoi() }
-                    AppButton { text: qsTr("Apply Settings"); variant: "secondary"; size: "M"; onClicked: if (walletBridge) walletBridge.applyPoiSettings(enableSwitch.checked, bwSpin.value, bwUnit.currentText, domainInput.text) }
+                    AppButton { text: qsTr("Start PoI"); variant: "primary"; size: "M"; enabled: walletBridge ? (!walletBridge.poiRunning && !page.poiActionCooldown) : false; onClicked: { if (walletBridge) { walletBridge.startPoi(); page.poiActionCooldown = true; poiCooldownTimer.restart() } } }
+                    AppButton { text: qsTr("Stop PoI"); variant: "danger"; size: "M"; enabled: walletBridge ? (walletBridge.poiRunning && !page.poiActionCooldown) : false; onClicked: { if (walletBridge) { walletBridge.stopPoi(); page.poiActionCooldown = true; poiCooldownTimer.restart() } } }
+                    AppButton { text: qsTr("Apply Settings"); variant: "secondary"; size: "M"; onClicked: if (walletBridge) walletBridge.applyPoiSettings(enableSwitch.checked, bwSpin.value, bwUnit.currentText, domainInput.text, poolUrlInput.text, workerNameInput.text, poolTokenInput.text) }
                     Item { Layout.fillWidth: true }
                 }
             }
@@ -113,6 +143,21 @@ Item {
 
                 Rectangle { Layout.fillWidth: true; height: Theme.borderWidth; color: Theme.dividerColor }
 
+                Text { text: qsTr("Verified PoI (Core measurement)"); color: Theme.textMuted; font.pixelSize: Theme.fontCaption; font.weight: Theme.weightDemi }
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTr('Live values are pool-verified by the node. Before the first verified sample they show "Awaiting verified measurement"; after Stop they show "Not Available".')
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontCaption
+                    wrapMode: Text.WordWrap
+                }
+                Repeater {
+                    model: page.rowsFor("Verified PoI")
+                    delegate: StatusRow { Layout.fillWidth: true; label: modelData.label; value: modelData.value; badge: modelData.badge || ""; badgeTone: modelData.badgeTone || "muted"; dimmed: false }
+                }
+
+                Rectangle { Layout.fillWidth: true; height: Theme.borderWidth; color: Theme.dividerColor }
+
                 Text { text: qsTr("Performance"); color: Theme.textMuted; font.pixelSize: Theme.fontCaption; font.weight: Theme.weightDemi }
                 Repeater {
                     model: page.rowsFor("Performance")
@@ -121,7 +166,22 @@ Item {
 
                 Rectangle { Layout.fillWidth: true; height: Theme.borderWidth; color: Theme.dividerColor }
 
+                Text { text: qsTr("Pool"); color: Theme.textMuted; font.pixelSize: Theme.fontCaption; font.weight: Theme.weightDemi }
+                Repeater {
+                    model: page.rowsFor("Pool")
+                    delegate: StatusRow { Layout.fillWidth: true; label: modelData.label; value: modelData.value; badge: modelData.badge || ""; badgeTone: modelData.badgeTone || "muted"; dimmed: false }
+                }
+
+                Rectangle { Layout.fillWidth: true; height: Theme.borderWidth; color: Theme.dividerColor }
+
                 Text { text: qsTr("Configuration"); color: Theme.textMuted; font.pixelSize: Theme.fontCaption; font.weight: Theme.weightDemi }
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTr("Declared bandwidth is a configuration limit only, never PoI Power or a live speed. Cumulative totals are local wallet accounting only, not a live speed.")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontCaption
+                    wrapMode: Text.WordWrap
+                }
                 Repeater {
                     model: page.rowsFor("Configuration")
                     delegate: StatusRow { Layout.fillWidth: true; label: modelData.label; value: modelData.value; badge: modelData.badge || ""; badgeTone: modelData.badgeTone || "muted"; dimmed: false }
