@@ -7,6 +7,7 @@
 
 #include "phantomx/blockchain/genesis.hpp"
 #include "phantomx/common/error.hpp"
+#include "phantomx/consensus/checkpoint.hpp"
 #include "phantomx/network/protocol.hpp"
 
 namespace phantomx::network {
@@ -26,5 +27,12 @@ namespace phantomx::network {
 // Normalizes "https://host/path" / "[ipv6]:port" style operator input into a
 // bare host suitable for getaddrinfo(). Ports are handled separately.
 [[nodiscard]] std::string normalize_seed_host(std::string_view value);
+
+// Built-in AssumeUTXO-style checkpoint descriptor. It is compiled into the
+// daemon, so a source update automatically reaches every rebuilt node. Peers
+// cannot supply or override it. Networks without a trusted descriptor return
+// an empty descriptor with the correct network name, which disables checking
+// for that network.
+[[nodiscard]] consensus::CheckpointDescriptor default_checkpoints(Network network);
 
 }  // namespace phantomx::network

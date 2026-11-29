@@ -9,6 +9,7 @@
 #include "phantomx/blockchain/chain.hpp"
 #include "phantomx/blockchain/genesis.hpp"
 #include "phantomx/consensus/checkpoint.hpp"
+#include "phantomx/network/chainparams.hpp"
 
 namespace {
 
@@ -18,19 +19,14 @@ phantomx::Network parse_network(const std::string& text) {
   return phantomx::Network::kRegtest;
 }
 
-int verify_descriptor(const std::filesystem::path& db_path,
-                       const std::filesystem::path& descriptor_path) {
-  auto descriptor = phantomx::consensus::load_checkpoint_descriptor(descriptor_path);
-  if (!descriptor.ok()) {
-    std::cerr << descriptor.error().to_string() << "\n";
-    return 1;
-  }
+int verify_status(const std::filesystem::path& db_path,
+                  const phantomx::consensus::CheckpointDescriptor& descriptor) {
   auto db = phantomx::blockchain::ChainDatabase::open(db_path);
   if (!db.ok()) {
     std::cerr << db.error().to_string() << "\n";
     return 1;
   }
-  auto configured = db.value().configure_checkpoints(descriptor.value(), true);
+  auto configured = db.value().configure_checkpoints(descriptor, true);
   if (!configured.ok()) {
     std::cerr << configured.error().to_string() << "\n";
     return 1;
@@ -48,6 +44,27 @@ int verify_descriptor(const std::filesystem::path& db_path,
   return status.value().resync_required || status.value().state != "validated" ? 1 : 0;
 }
 
+int verify_descriptor(const std::filesystem::path& db_path,
+                       const std::filesystem::path& descriptor_path) {
+  auto descriptor = phantomx::consensus::load_checkpoint_descriptor(descriptor_path);
+  if (!descriptor.ok()) {
+    std::cerr << descriptor.error().to_string() << "\n";
+    return 1;
+  }
+  return verify_status(db_path, descriptor.value());
+}
+
+int verify_builtin(const std::filesystem::path& db_path,
+                   const std::string& network_name) {
+  const auto network = parse_network(network_name);
+  const auto descriptor = phantomx::network::default_checkpoints(network);
+  if (descriptor.checkpoints.empty()) {
+    std::cerr << "no built-in checkpoint descriptor for network: " << network_name << "\n";
+    return 1;
+  }
+  return verify_status(db_path, descriptor);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -58,8 +75,16 @@ int main(int argc, char** argv) {
     }
     return verify_descriptor(argv[2], argv[3]);
   }
+  if (argc >= 2 && std::string(argv[1]) == "--verify-builtin") {
+    if (argc != 3 && argc != 4) {
+      std::cerr << "usage: phantomx-checkpoint --verify-builtin <chain.db> [network]\n";
+      return 2;
+    }
+    return verify_builtin(argv[2], argc == 4 ? argv[3] : "regtest");
+  }
   if (argc < 4) {
     std::cerr << "usage: phantomx-checkpoint <chain.db> <network> <height> [height...]\n"
+                 "       phantomx-checkpoint --verify-builtin <chain.db> [network]\n"
                  "       phantomx-checkpoint --verify <chain.db> <descriptor.json>\n";
     return 2;
   }

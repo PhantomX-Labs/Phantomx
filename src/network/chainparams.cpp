@@ -1,5 +1,7 @@
 #include "phantomx/network/chainparams.hpp"
 
+#include "phantomx/blockchain/genesis.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -151,6 +153,36 @@ Result<std::vector<NetAddress>> parse_seed_peers(std::string_view csv, Network n
     seeds.push_back(NetAddress{host, port, 0, 0});
   }
   return seeds;
+}
+
+consensus::CheckpointDescriptor default_checkpoints(Network network) {
+  consensus::CheckpointDescriptor descriptor;
+  descriptor.network = std::string(network_name(network));
+  if (network != Network::kRegtest) return descriptor;
+
+  // Generated from the isolated genesis replay that stopped at the first
+  // observed height >= 2000 (height 2001). These values are consensus-facing
+  // chain parameters: updating them here updates every rebuilt daemon.
+  descriptor.checkpoints = {
+      {110,
+       "8692ec3d7b19dd9a5c6b97fa55285d9bd74377a520b225c9841b69db8a1316a5",
+       111,
+       "4bb4d223c868260e23c7d883383c5071ef2d53ee2e57fc7ce30d2cd24a6660e5"},
+      {200,
+       "785c3b6af12d9579b0fd283a76bbf157183a2533db94e97830f8bb40359d1f2b",
+       201,
+       "2b4d74e31e361bab5e0020fffc9f5b1dcee723902a3984f681493716cdc4dff4"},
+      {2000,
+       "552293a78b7e90f35458a739b6d14df446317ea34ca58760a0af20f70bf8d33a",
+       2001,
+       "3034928805eb1dbd3c3bac3ab875e395e3da7b10e679acccb8c29a71e36234f8"},
+  };
+  descriptor.chain_tx_data = {
+      {110, 1795972052, 111, 64.36855670103093},
+      {200, 1795972233, 201, 113.25716074503052},
+      {2000, 1795975896, 2001, 716.6335057699961},
+  };
+  return descriptor;
 }
 
 }  // namespace phantomx::network

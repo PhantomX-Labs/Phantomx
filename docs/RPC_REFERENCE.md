@@ -94,7 +94,7 @@ Production should persist audit logs append-only and protect them from tampering
 - `getblockhash`
 - `gettransaction`
 - `sendrawtransaction`
-- `getcheckpointstatus` — opt-in checkpoint descriptor, state, reason, and last verification
+- `getcheckpointstatus` — built-in chainparams checkpoint descriptor, state, reason, and last verification
 - `verifycheckpoints` — replay active chain from genesis and verify all reached checkpoints
 
 `getblockchaininfo` also reports `assumeutxo_enabled`, `assumeutxo_state`,

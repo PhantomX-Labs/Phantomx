@@ -94,7 +94,7 @@ class ChainDatabase {
 
   // AssumeUTXO-style checkpoint sample.
   //
-  // Checkpoints are opt-in and come only from trusted local configuration. The
+  // Checkpoints are built into chainparams and applied from trusted local code. The
   // commitment is recomputed by replay from genesis; a mismatch marks the
   // datadir as requiring a full resync. While the flag is set, only blocks that
   // continue the rebuilt genesis tip are accepted, so the chain can resync

@@ -6,6 +6,7 @@
 #include "phantomx/blockchain/chain.hpp"
 #include "phantomx/blockchain/genesis.hpp"
 #include "phantomx/consensus/checkpoint.hpp"
+#include "phantomx/network/chainparams.hpp"
 #include "phantomx/primitives/merkle.hpp"
 #include "phantomx/utxo/commitment.hpp"
 
@@ -241,7 +242,31 @@ PHX_TEST(checkpoint_full_resync_clears_flag_after_revalidation) {
   std::error_code ec; std::filesystem::remove(path, ec);
 }
 
-PHX_TEST(checkpoint_disabled_on_regtest_by_default) {
+PHX_TEST(checkpoint_chainparams_regtest_descriptor_is_built_in) {
+  const auto regtest = phantomx::network::default_checkpoints(phantomx::Network::kRegtest);
+  PHX_EXPECT(regtest.network == "regtest");
+  PHX_EXPECT(regtest.checkpoints.size() == 3);
+  PHX_EXPECT(regtest.checkpoints[0].height == 110);
+  PHX_EXPECT(regtest.checkpoints[1].height == 200);
+  PHX_EXPECT(regtest.checkpoints[2].height == 2000);
+  PHX_EXPECT(regtest.checkpoints[2].blockhash ==
+             "3034928805eb1dbd3c3bac3ab875e395e3da7b10e679acccb8c29a71e36234f8");
+  PHX_EXPECT(regtest.checkpoints[2].hash_serialized ==
+             "552293a78b7e90f35458a739b6d14df446317ea34ca58760a0af20f70bf8d33a");
+  PHX_EXPECT(regtest.checkpoints[2].m_chain_tx_count == 2001);
+  PHX_EXPECT(regtest.chain_tx_data.size() == 3);
+  PHX_EXPECT(regtest.chain_tx_data[2].tx_count == 2001);
+  PHX_EXPECT(regtest.chain_tx_data[2].timestamp == 1795975896ULL);
+
+  const auto mainnet = phantomx::network::default_checkpoints(phantomx::Network::kMainnet);
+  PHX_EXPECT(mainnet.network == "mainnet");
+  PHX_EXPECT(mainnet.checkpoints.empty());
+  const auto testnet = phantomx::network::default_checkpoints(phantomx::Network::kTestnet);
+  PHX_EXPECT(testnet.network == "testnet");
+  PHX_EXPECT(testnet.checkpoints.empty());
+}
+
+PHX_TEST(checkpoint_explicitly_disabled_descriptor_stays_disabled) {
   auto path = checkpoint_tmp_db("disabled");
   auto db = phantomx::blockchain::ChainDatabase::open(path);
   PHX_EXPECT(db.ok());

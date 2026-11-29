@@ -1671,5 +1671,204 @@
     ],
     "testnet_seeds": [],
     "regtest_seeds": []
+  },
+  "updated_at_utc": "2026-11-29T18:11:40Z",
+  "block2000_regtest": {
+    "captured_at_utc": "2026-11-29T18:11:40Z",
+    "status": "completed",
+    "target_height": 2000,
+    "height": 2001,
+    "network": "regtest",
+    "genesis_hash": "d74c0fbcfd2adeb9111456da4dbc3591f11b3359d6868e4140406e482a3d7634",
+    "target_blockhash": "3034928805eb1dbd3c3bac3ab875e395e3da7b10e679acccb8c29a71e36234f8",
+    "bestblockhash": "5c1eab0506f4bc722b598f1d5d7d32dc9d180226c466df9c7aaf275c72ee1ef6",
+    "finalized_height": "2001",
+    "finalized_hash": "5c1eab0506f4bc722b598f1d5d7d32dc9d180226c466df9c7aaf275c72ee1ef6",
+    "finality_status": "finalized",
+    "aggregator_cert_hash": "07605f4cad57712c89434fd01563fe34264d422901bb89402f639b7e29a80ef3",
+    "session_certificate_hash": "07605f4cad57712c89434fd01563fe34264d422901bb89402f639b7e29a80ef3",
+    "required_verifier_quorum": "1",
+    "blocks_found": "2001",
+    "verifier_id": "fast-verifier-1",
+    "verifier_pubkey": "7d50a6bb7f0d0f9d879e26a1f83dd1745d084827873ff689da3da1a06aa2576c",
+    "worker_id": "81c07c9cb90d0e04/rphx1q4455rxv8kf44wrtav73l0yjh593krgpermgl068le9jg0dlmh7nsc62kzg.w1",
+    "pool_reward_address": "rphx1qepehnglv4jjyvtc4ypqqe836khdywz9n5dl3u0540yukvcmsusaq7m4g5s",
+    "worker_payout_address": "rphx1q4455rxv8kf44wrtav73l0yjh593krgpermgl068le9jg0dlmh7nsc62kzg",
+    "evidence_hash": "c6b22631d7120213947487159c72eb44427042bc4033b177d4763289a16ba730",
+    "reward_source": "verifier_attested_certificate",
+    "core_restarts": 2,
+    "blocktime": {
+      "target_block_interval_seconds": 2,
+      "min_block_interval_ms": 2000,
+      "max_block_interval_ms": 2000
+    },
+    "production_guards": {
+      "solo_mining": false,
+      "rpc_block_generation": false,
+      "local_autoproduce": false,
+      "bft_self_proposal": false,
+      "verifier_attestation_required": true,
+      "aggregator_certificate_required": true,
+      "wrong_config_reward_address_rejected": true
+    },
+    "reward_policy": {
+      "source": "verifier-signed aggregator certificate",
+      "config_reward_pool_poi_address": "ignored",
+      "phx_spent_for_verification_certification_or_finalization": false
+    },
+    "runner": {
+      "script": "/tmp/opencode/phantomx-fast-regtest/run_core_only_regtest.py",
+      "chain_db": "/tmp/opencode/phantomx-fast-regtest/core/chain.db",
+      "capture": "/tmp/opencode/phantomx-fast-regtest/block2000-capture.json",
+      "isolated_rpc_port": 18901,
+      "isolated_p2p_port": 18902,
+      "owner_mining_pool_pid_untouched": 821361,
+      "restart_policy": "The isolated Core process restarted every 1800 seconds with the same chain database before the one-hour certificate lifetime expired; each restart rebuilt a fresh verifier-attested certificate from the same registered verifier and aggregator keys. No consensus rule or certificate lifetime was changed."
+    }
+  },
+  "checkpoint_sample": {
+    "config_file": null,
+    "opt_in": false,
+    "enabled_by_default": true,
+    "metadata_keys": [
+      "assumeutxo.enabled",
+      "assumeutxo.descriptor_json",
+      "assumeutxo.status_json",
+      "resync_required",
+      "resync_reason"
+    ],
+    "descriptor": {
+      "network": "regtest",
+      "checkpoints": [
+        {
+          "height": 110,
+          "hash_serialized": "8692ec3d7b19dd9a5c6b97fa55285d9bd74377a520b225c9841b69db8a1316a5",
+          "m_chain_tx_count": 111,
+          "blockhash": "4bb4d223c868260e23c7d883383c5071ef2d53ee2e57fc7ce30d2cd24a6660e5"
+        },
+        {
+          "height": 200,
+          "hash_serialized": "785c3b6af12d9579b0fd283a76bbf157183a2533db94e97830f8bb40359d1f2b",
+          "m_chain_tx_count": 201,
+          "blockhash": "2b4d74e31e361bab5e0020fffc9f5b1dcee723902a3984f681493716cdc4dff4"
+        },
+        {
+          "height": 2000,
+          "hash_serialized": "552293a78b7e90f35458a739b6d14df446317ea34ca58760a0af20f70bf8d33a",
+          "m_chain_tx_count": 2001,
+          "blockhash": "3034928805eb1dbd3c3bac3ab875e395e3da7b10e679acccb8c29a71e36234f8"
+        }
+      ],
+      "chainTxData": [
+        {
+          "height": 110,
+          "timestamp": 1795972052,
+          "tx_count": 111,
+          "tx_rate": 64.36855670103093
+        },
+        {
+          "height": 200,
+          "timestamp": 1795972233,
+          "tx_count": 201,
+          "tx_rate": 113.25716074503052
+        },
+        {
+          "height": 2000,
+          "timestamp": 1795975896,
+          "tx_count": 2001,
+          "tx_rate": 716.6335057699961
+        }
+      ]
+    },
+    "verification": {
+      "tool": "phantomx-checkpoint --verify-builtin <chain.db> [network]",
+      "state": "validated",
+      "resync_required": false
+    },
+    "utxo_commitment": {
+      "domain": "PHX/assumeutxo/utxo-set/v1",
+      "method": "canonical sorted UTXO serialization replayed from genesis, SHA-256d",
+      "not_current_tip_hash": true
+    },
+    "resync_procedure": [
+      "A rebuilt daemon reads the compiled regtest descriptor from chainparams at startup; no checkpoint config file is used.",
+      "On startup the node replays from genesis and validates every built-in checkpoint.",
+      "On any block hash, cumulative transaction count, timestamp/tx count row, or UTXO commitment mismatch, the node clears applied chain state, restores genesis, persists resync_required=true, refuses local production and transaction admission, and accepts only contiguous genesis-sourced blocks.",
+      "Replay the full chain from genesis until every checkpoint validates; the node then clears resync_required.",
+      "Check getcheckpointstatus, verifycheckpoints, and getblockchaininfo; Wallet/Qt shows the resync warning and forces a full wallet scan until the flag clears."
+    ],
+    "p2p_descriptor_exchange": false,
+    "source": "chainparams",
+    "source_file": "src/network/chainparams.cpp",
+    "function": "default_checkpoints(Network::kRegtest)",
+    "config_keys_removed": [
+      "assumeutxo.enabled",
+      "assumeutxo.file"
+    ],
+    "chainparams_daemon_probe": {
+      "source_database": "/tmp/opencode/phantomx-fast-regtest/core/chain.db",
+      "probe_database_copy": "/tmp/opencode/phx-chainparams-probe/core/chain.db",
+      "rpc_url": "http://127.0.0.1:18921",
+      "log_event": "checkpoint_chainparams_loaded",
+      "network": "regtest",
+      "count": 3,
+      "height": 2000,
+      "assumeutxo_enabled": true,
+      "assumeutxo_state": "validated",
+      "assumeutxo_height": 2000,
+      "resync_required": false
+    },
+    "mainnet_descriptor_empty": true,
+    "testnet_descriptor_empty": true
+  },
+  "pool_rpc_readability": {
+    "status": "verified",
+    "github_pool_repository": "/home/ubuntu/Documents/GitHub/poi-pool",
+    "runtime_pool_repository": "/home/ubuntu/Documents/GitHub/MiningPool",
+    "owner_pool_pid_untouched": 821361,
+    "production_daemon_started": false,
+    "probe_daemon": {
+      "source_database": "/tmp/opencode/phantomx-fast-regtest/core/chain.db",
+      "probe_database_copy": "/tmp/opencode/phx-rpc-probe/core/chain.db",
+      "rpc_url": "http://127.0.0.1:18911",
+      "height": 2001
+    },
+    "rpc_params": "named_object_only",
+    "positional_params_ignored_by_core": true,
+    "methods_read": [
+      "getblockchaininfo",
+      "getblockcount",
+      "getbestblockhash",
+      "getmininginfo",
+      "getnetworkinfo",
+      "getfinalityinfo",
+      "getpoiinfo",
+      "getcheckpointstatus",
+      "verifycheckpoints",
+      "verifier_list",
+      "aggregator_list",
+      "getcertificate",
+      "getblock",
+      "getblockreward",
+      "getpoiblockbinding"
+    ],
+    "pool_state": {
+      "rpc_ok": true,
+      "rpc_success_count": 8,
+      "rpc_failure_count": 0,
+      "network_synced": true,
+      "network_height": 2001,
+      "finality_status": "finalized",
+      "finalized_height": 2001,
+      "checkpoint_resync_required": false
+    },
+    "admin_rpc_test": {
+      "ok": true,
+      "chain": "regtest",
+      "blocks": 2001,
+      "bestblockhash": "5c1eab0506f4bc722b598f1d5d7d32dc9d180226c466df9c7aaf275c72ee1ef6"
+    },
+    "rpc_health_false_positive_removed": true,
+    "mining_rpc_calls_on_phantomx": false
   }
 }

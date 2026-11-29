@@ -21,7 +21,7 @@ This document describes the foundation blockchain storage for PhantomX: block st
 
 SQLite database (WAL mode, `synchronous=FULL`, `foreign_keys=ON`):
 
-- `metadata(key PRIMARY KEY, value)` — chain tip, network, finalized height, schema/version markers, opt-in checkpoint descriptor/status, and persistent `resync_required` flag.
+- `metadata(key PRIMARY KEY, value)` — chain tip, network, finalized height, schema/version markers, chainparams-built checkpoint descriptor/status, and persistent `resync_required` flag.
 - `blocks(hash PRIMARY KEY, height, prev_hash, timestamp, header_blob, block_blob, active)` — block store + index fields.
 - `utxos(txid, vout, amount, coinbase, height, script_pubkey, PRIMARY KEY(txid,vout))` — current chainstate UTXO set.
 - `tx_index(txid PRIMARY KEY, block_hash, tx_index)` — transaction location index.

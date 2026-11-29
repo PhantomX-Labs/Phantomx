@@ -240,27 +240,20 @@ int main(int argc, char* argv[]) {
   if (!chain_result.ok()) { logger.error("chain_open_failed", {{"error", chain_result.error().to_string()}}); return 1; }
   auto chain = std::move(chain_result.value());
 
-  // Opt-in AssumeUTXO-style checkpoint sample. The descriptor is local trusted
-  // configuration only; peers never supply it. A mismatch forces full resync.
-  const bool checkpoint_enabled = cfg_or("assumeutxo.enabled", "false") == "true";
-  const std::string checkpoint_file = cfg_or("assumeutxo.file", "");
-  if (checkpoint_enabled) {
-    if (checkpoint_file.empty()) {
-      logger.error("checkpoint_config_error", {{"error", "assumeutxo.file is required when assumeutxo.enabled=true"}});
-      return 1;
-    }
-    std::filesystem::path checkpoint_path(checkpoint_file);
-    if (checkpoint_path.is_relative()) checkpoint_path = config_path.parent_path() / checkpoint_path;
-    auto descriptor = phantomx::consensus::load_checkpoint_descriptor(checkpoint_path);
-    if (!descriptor.ok()) {
-      logger.error("checkpoint_config_error", {{"error", descriptor.error().to_string()}});
-      return 1;
-    }
-    auto configured = chain.configure_checkpoints(descriptor.value(), true);
+  // AssumeUTXO-style checkpoints are built into chainparams, like seeds and
+  // genesis. A rebuilt daemon always carries the descriptor compiled into its
+  // source; no local config file is required and peers cannot supply it.
+  const auto checkpoint_descriptor = phantomx::network::default_checkpoints(network);
+  if (!checkpoint_descriptor.checkpoints.empty()) {
+    auto configured = chain.configure_checkpoints(checkpoint_descriptor, true);
     if (!configured.ok()) {
-      logger.error("checkpoint_config_error", {{"error", configured.error().to_string()}});
+      logger.error("checkpoint_chainparams_error", {{"error", configured.error().to_string()}});
       return 1;
     }
+    logger.info("checkpoint_chainparams_loaded", {
+      {"network", checkpoint_descriptor.network},
+      {"count", std::to_string(checkpoint_descriptor.checkpoints.size())},
+      {"height", std::to_string(checkpoint_descriptor.checkpoints.back().height)}});
   }
   phantomx::Mempool mempool;
   phantomx::pool::PoolLedger pool;

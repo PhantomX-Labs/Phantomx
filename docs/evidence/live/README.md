@@ -75,10 +75,10 @@ D14 EVIDENCE self-attestation rejected: verifier may not attest its own pool
 D14 EVIDENCE duplicate node/address binding rejected
 ```
 
-The eight checkpoint tests cover valid descriptor replay, tampered block hash,
+The nine checkpoint tests cover valid descriptor replay, tampered block hash,
 wrong UTXO commitment, wrong cumulative transaction count, pending validation,
-full resync after a corrected descriptor, opt-in disabled default, and network
-mismatch rejection.
+full resync after a corrected descriptor, the built-in chainparams descriptor,
+an explicitly disabled descriptor, and network mismatch rejection.
 
 Mainnet chain-parameter seeds are now compiled into `phantomxd`:
 `explorer.phantomx.biz.id:8742`, `pool.phantomx.biz.id:8742`, and
@@ -138,3 +138,86 @@ Live payment and menu verification at the final capture:
 | Proof/contributor menus | `/api/v1/poi/proofs`, `/api/v1/poi/contributors` | HTTP 200 with explicit `not_available`; no unverified claims are displayed |
 
 `GET /api/v1/status` reports `blocks/transactions/addresses/utxos/mempool/supply/rewards/realtime` as `available`, with PoI/verifier/aggregator/consensus at `partial` because the Core RPCs intentionally fail closed where unverified data would otherwise be guessed. All dashboard HTML pages (`/`, `/blocks`, `/payments`) returned HTTP 200. The payout path spends only matured, verifier-finalized coinbase UTXOs from the isolated wallet; it is settlement, not verification payment.
+
+
+## Final isolated regtest to height 2000
+
+The isolated core-only runner completed at `2026-11-29T18:11:40Z` with regtest genesis
+`d74c0fbcfd2adeb9111456da4dbc3591f11b3359d6868e4140406e482a3d7634`. It stops at the
+first observed height at or above the `2000` target; with a fixed 2-second block
+interval that observation was height `2001`, tip
+`5c1eab0506f4bc722b598f1d5d7d32dc9d180226c466df9c7aaf275c72ee1ef6`. The canonical
+block at checkpoint height `2000` was
+`3034928805eb1dbd3c3bac3ab875e395e3da7b10e679acccb8c29a71e36234f8`. One registered
+verifier and quorum `1` produced and attested every block through height `2001`.
+The session certificate was `07605f4cad57712c89434fd01563fe34264d422901bb89402f639b7e29a80ef3`; the coinbase destination came from
+that verifier-signed certificate, and the deliberately wrong
+`reward.pool_poi_address` value was never used. The process restarted
+`2` time(s) with the same chain database before the one-hour
+aggregate certificate lifetime expired; each restart rebuilt a fresh
+verifier-attested certificate from the same registered keys. No consensus rule
+or certificate lifetime was changed.
+
+| Checkpoint | Block hash | UTXO commitment | Cumulative transactions |
+| ---: | --- | --- | ---: |
+| 110 | `4bb4d223c868260e23c7d883383c5071ef2d53ee2e57fc7ce30d2cd24a6660e5` | `8692ec3d7b19dd9a5c6b97fa55285d9bd74377a520b225c9841b69db8a1316a5` | 111 |
+| 200 | `2b4d74e31e361bab5e0020fffc9f5b1dcee723902a3984f681493716cdc4dff4` | `785c3b6af12d9579b0fd283a76bbf157183a2533db94e97830f8bb40359d1f2b` | 201 |
+| 2000 | `3034928805eb1dbd3c3bac3ab875e395e3da7b10e679acccb8c29a71e36234f8` | `552293a78b7e90f35458a739b6d14df446317ea34ca58760a0af20f70bf8d33a` | 2001 |
+
+The descriptor is compiled into [`src/network/chainparams.cpp`](../../../src/network/chainparams.cpp) as
+`default_checkpoints(Network::kRegtest)`. A rebuilt daemon loads it at startup from chainparams; no
+checkpoint file or `assumeutxo.*` config key is required. The old
+`config/checkpoint-regtest.json` file was removed after migration.
+
+`phantomx-checkpoint --verify-builtin /tmp/opencode/phantomx-fast-regtest/core/chain.db regtest`
+replayed the built-in descriptor from genesis with `state=validated` and
+`resync_required=false`. A temporary daemon started from a **copy** of that database logged
+`checkpoint_chainparams_loaded network=regtest count=3 height=2000`, and its RPC reported
+`assumeutxo_enabled=true`, `assumeutxo_state=validated`, `assumeutxo_height=2000`, and
+`resync_required=false`.
+
+A mismatch of block hash, cumulative transaction count, `chainTxData` rows, or
+the deterministic UTXO commitment sets persistent `resync_required`, restores
+genesis, blocks local production and transaction admission, and accepts only
+contiguous genesis-sourced blocks. The flag clears only after a full replay
+revalidates every checkpoint. Wallet/Qt forces a full wallet scan and shows the
+resync warning until then. Checkpoints are never exchanged over P2P. Mainnet
+and testnet have empty built-in descriptors and remain unchecked.
+
+Compiled mainnet chain-parameter seeds for automatic node connection are
+`explorer.phantomx.biz.id:8742`, `pool.phantomx.biz.id:8742`, and
+`node.phantomx.biz.id:8742`. They are trusted local defaults; peers cannot
+supply or override them. Discovery dials at most four learned addresses per
+maintenance tick with a 30-second retry cooldown.
+
+## Poi-pool Core RPC readability check
+
+The GitHub-linked pool repository is `/home/ubuntu/Documents/GitHub/poi-pool`.
+Its source was aligned with `MiningPool`, then hardened so PhantomX Core data is
+read with named JSON-RPC parameters instead of positional arrays that Core
+silently ignores. A temporary read-only daemon was started from a **copy** of
+the final regtest database on `127.0.0.1:18911`; the original chain database and
+the owner-owned pool process PID `821361` were not modified or restarted.
+
+Using the current `poi-pool` modules, the monitor successfully read
+`getblockchaininfo`, `getblockcount`, `getbestblockhash`, `getmininginfo`,
+`getnetworkinfo`, `getfinalityinfo`, `getpoiinfo`, `getcheckpointstatus`,
+`verifycheckpoints`, `verifier_list`, `aggregator_list`, `getcertificate`,
+`getblock`, `getblockreward`, and `getpoiblockbinding`. The resulting pool state
+reported:
+
+```json
+{"rpc":{"ok":true,"success_count":8,"failure_count":0,"endpoint":"http://127.0.0.1:18911"}}
+```
+
+and network state reported `height=2001`, `synced=true`, `network=regtest`,
+`finality_status=finalized`, `finalized_height=2001`, and
+`checkpoint_resync_required=false`. The Admin Panel RPC test returned
+`ok=true`, `chain=regtest`, `blocks=2001`, and the real best block hash. Failed
+probes now produce `rpc.ok=false` with the endpoint error in `lastError`, so the
+dashboard no longer reports a healthy daemon when the configured endpoint is
+refusing connections.
+
+The production endpoint is still selected by `PHX_RPC_URL` / the Admin Panel
+coin RPC. No production daemon was started and no live pool process was
+restarted.

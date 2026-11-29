@@ -511,17 +511,50 @@ These amendments are scoped as follows:
 
 A checkpoint descriptor mirrors the Bitcoin Core `m_assumeutxo_data` shape:
 
+The descriptor generated from the isolated regtest replay to height `2000` is compiled into [`src/network/chainparams.cpp`](../../src/network/chainparams.cpp) as `default_checkpoints(Network::kRegtest)`. The daemon loads it at startup exactly like seeds and genesis; no local config file is required:
+
 ```json
 {
   "network": "regtest",
-  "height": 2000,
-  "hash_serialized": "<SHA-256d UTXO-set commitment at height>",
-  "m_chain_tx_count": "<cumulative transaction count through height>",
-  "blockhash": "<canonical block hash at height>",
+  "checkpoints": [
+    {
+      "height": 110,
+      "hash_serialized": "8692ec3d7b19dd9a5c6b97fa55285d9bd74377a520b225c9841b69db8a1316a5",
+      "m_chain_tx_count": 111,
+      "blockhash": "4bb4d223c868260e23c7d883383c5071ef2d53ee2e57fc7ce30d2cd24a6660e5"
+    },
+    {
+      "height": 200,
+      "hash_serialized": "785c3b6af12d9579b0fd283a76bbf157183a2533db94e97830f8bb40359d1f2b",
+      "m_chain_tx_count": 201,
+      "blockhash": "2b4d74e31e361bab5e0020fffc9f5b1dcee723902a3984f681493716cdc4dff4"
+    },
+    {
+      "height": 2000,
+      "hash_serialized": "552293a78b7e90f35458a739b6d14df446317ea34ca58760a0af20f70bf8d33a",
+      "m_chain_tx_count": 2001,
+      "blockhash": "3034928805eb1dbd3c3bac3ab875e395e3da7b10e679acccb8c29a71e36234f8"
+    }
+  ],
   "chainTxData": [
-    {"height": 110, "timestamp": "<block timestamp>", "tx_count": "<cumulative tx count>", "tx_rate": "<tx/hour>"},
-    {"height": 200, "timestamp": "<block timestamp>", "tx_count": "<cumulative tx count>", "tx_rate": "<tx/hour>"},
-    {"height": 2000, "timestamp": "<block timestamp>", "tx_count": "<cumulative tx count>", "tx_rate": "<tx/hour>"}
+    {
+      "height": 110,
+      "timestamp": 1795972052,
+      "tx_count": 111,
+      "tx_rate": 64.36855670103093
+    },
+    {
+      "height": 200,
+      "timestamp": 1795972233,
+      "tx_count": 201,
+      "tx_rate": 113.25716074503052
+    },
+    {
+      "height": 2000,
+      "timestamp": 1795975896,
+      "tx_count": 2001,
+      "tx_rate": 716.6335057699961
+    }
   ]
 }
 ```
@@ -540,20 +573,26 @@ Rules:
   forces a full resync from genesis. The flag survives restarts until replay
   from genesis passes every checkpoint; Wallet/Qt forces a full wallet scan and
   does not present the local chain as validated.
-- Checkpoints are opt-in per datadir via an explicit checkpoint file/RPC. They
-  are never implicitly applied to an arbitrary regtest chain, because a fresh
-  regtest can legitimately produce a different history.
+- Checkpoints are built into the binary and enabled automatically for the
+  network whose chainparams contains them. Regtest uses this compiled
+  descriptor; a rebuilt daemon carries it. Mainnet and testnet return empty
+  descriptors and remain unchecked. A fresh regtest chain that does not replay
+  the canonical history is forced into full resync rather than being silently
+  treated as valid.
 
 Implementation notes:
 
 - Descriptor JSON contains `network`, `checkpoints[]`, and `chainTxData[]`.
-  Enable locally with `assumeutxo.enabled=true` and
-  `assumeutxo.file=/path/to/checkpoint.json` in `phantomx.conf`. Relative paths
-  resolve next to the config file, never from a peer.
+  The daemon calls `default_checkpoints(network)` and applies it directly;
+  `assumeutxo.enabled` and `assumeutxo.file` config keys are no longer used.
+  Descriptor updates are made in `src/network/chainparams.cpp` and reach every
+  rebuilt daemon.
 - `phantomx-checkpoint <chain.db> <network> <height...>` regenerates a
   descriptor from a verified chain by replaying from genesis;
-  `phantomx-checkpoint --verify <chain.db> <descriptor.json>` rechecks a saved
-  descriptor through the same replay path.
+  `phantomx-checkpoint --verify-builtin <chain.db> [network]` rechecks the
+  built-in chainparams descriptor through the same replay path.
+  `phantomx-checkpoint --verify <chain.db> <descriptor.json>` remains available
+  for ad hoc descriptors only.
 - `getcheckpointstatus` and `verifycheckpoints` expose verification state;
   `getblockchaininfo` exposes the persistent `resync_required` flag.
 - When a mismatch is detected, the node clears applied blocks/UTXO state,
