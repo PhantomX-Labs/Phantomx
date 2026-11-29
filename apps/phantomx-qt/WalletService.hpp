@@ -20,10 +20,12 @@ struct MiningSettings {
   bool enabled = false;
   quint64 bandwidthValue = 100;
   QString bandwidthUnit = QStringLiteral("MB"); // MB, GB, TB
+  // `domain` is the user-facing pool domain and the only field that must be
+  // changed to switch pools. `poolApiUrl` is derived from it at runtime and is
+  // never a separate configuration choice.
   QString domain;
   QString poolApiUrl = QStringLiteral("http://127.0.0.1:3000");
   QString workerName = QStringLiteral("qt-wallet");
-  QString poolAuthToken;
   [[nodiscard]] quint64 bandwidthBytes() const;
   [[nodiscard]] QString displayLimit() const;
   [[nodiscard]] double declaredMbps() const;
@@ -71,6 +73,9 @@ class WalletService final : public QObject {
   [[nodiscard]] bool poiRunning() const { return poi_running_; }
   [[nodiscard]] bool usingLocalData() const { return using_local_data_; }
   [[nodiscard]] QString dataSourceNote() const { return data_source_note_; }
+  [[nodiscard]] bool resyncRequired() const { return resync_required_; }
+  [[nodiscard]] QString checkpointState() const { return checkpoint_state_; }
+  [[nodiscard]] QString resyncReason() const { return resync_reason_; }
 
   void setNetwork(const QString& network);
   void setNodeRpc(const QString& rpc);
@@ -123,14 +128,19 @@ class WalletService final : public QObject {
   void saveMiningConfig() const;
   void loadLocalChainFallback();
 
+  [[nodiscard]] QString poolDomain() const;
+  [[nodiscard]] QString poolApiUrlForDomain(const QString& poolDomain) const;
+  [[nodiscard]] QString poolIdForDomain(const QString& poolDomain) const;
   [[nodiscard]] QString poolWorkerId() const;
-  void ensurePoolAuthToken();
-  [[nodiscard]] QVariantMap poolRequest(const QString& method, const QString& path, const QJsonObject& body);
+  void clearPoolSessionState();
+  [[nodiscard]] QVariantMap poolRequest(const QString& method, const QString& path, const QJsonObject& body,
+                                        const QString& baseUrl = QString());
   [[nodiscard]] QVariantMap registerPoolWorker();
   [[nodiscard]] QVariantMap submitPoolShare();
   [[nodiscard]] QVariantMap authorizePoolSession(const QVariantMap& submitResult, int epoch,
                                                  const QString& evidenceHash, double units);
-  [[nodiscard]] QVariantMap markPoolWorkerOffline(const QString& workerId = QString(), const QString& token = QString());
+  [[nodiscard]] QVariantMap markPoolWorkerOffline(const QString& workerId = QString(),
+                                                  const QString& baseUrl = QString());
   void refreshPoolStatus();
   void runPoolMeasurement();
   [[nodiscard]] QVariantMap measurePoolThroughput();
@@ -203,6 +213,9 @@ class WalletService final : public QObject {
   bool auto_sweep_treasury_ = false;
   bool using_local_data_ = false;
   QString data_source_note_;
+  bool resync_required_ = false;
+  QString checkpoint_state_ = QStringLiteral("disabled");
+  QString resync_reason_;
   QString treasury_address_;
   qint64 last_sweep_ms_ = 0;
   std::deque<std::pair<qint64, uint32_t>> sync_samples_;

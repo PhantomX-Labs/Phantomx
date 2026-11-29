@@ -18,6 +18,9 @@ class WalletBridge final : public QObject {
   Q_PROPERTY(int chainHeight READ chainHeight NOTIFY stateChanged)
   Q_PROPERTY(int headerHeight READ headerHeight NOTIFY stateChanged)
   Q_PROPERTY(int connectionCount READ connectionCount NOTIFY stateChanged)
+  Q_PROPERTY(bool resyncRequired READ resyncRequired NOTIFY stateChanged)
+  Q_PROPERTY(QString checkpointState READ checkpointState NOTIFY stateChanged)
+  Q_PROPERTY(QString resyncReason READ resyncReason NOTIFY stateChanged)
 
   Q_PROPERTY(bool walletSyncAvailable READ walletSyncAvailable NOTIFY stateChanged)
   Q_PROPERTY(bool walletSyncing READ walletSyncing NOTIFY stateChanged)
@@ -104,6 +107,10 @@ class WalletBridge final : public QObject {
   qint64 nodeLastBlockMs() const;
   qint64 nodeLastSyncMs() const;
 
+  bool resyncRequired() const;
+  QString checkpointState() const;
+  QString resyncReason() const;
+
   bool hideBalance() const;
   Q_INVOKABLE void setHideBalance(bool hide);
   QString balanceDisplay() const;
@@ -146,7 +153,7 @@ class WalletBridge final : public QObject {
   Q_INVOKABLE void startPoi();
   Q_INVOKABLE void stopPoi();
   Q_INVOKABLE void applyPoiSettings(bool enabled, int bandwidthValue, const QString& bandwidthUnit, const QString& domain,
-                                    const QString& poolApiUrl, const QString& workerName, const QString& poolAuthToken);
+                                    const QString& workerName);
   Q_INVOKABLE void copyAddress();
   Q_INVOKABLE void copyText(const QString& text);
   Q_INVOKABLE QString sendToAddress(const QString& destination, const QString& amountPhx, int feePresetIndex);

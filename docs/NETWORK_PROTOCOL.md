@@ -22,9 +22,35 @@
 |---|---|---:|---:|---:|---|---|
 | mainnet | Production network | `0x50485801` | 8742 | 8740 | `phantomx` | `7b647ef05c1f23959d5560fa4eb7380d8fa2141bc9aee4ba6b2785a76122a59e` |
 | testnet | Public testing | `0x54505801` | 18742 | 18740 | `tphx` | `98a75772b9ab585f158a1b98adace23c19bb980838c026560cc1e8f8ae165569` |
-| regtest | Local deterministic testing | `0x52505801` | 28742 | 28740 | `rphx` | `849ec5b41b3b7597c5e7e429c17826524498fb91b63c65f705a07f13477e8180` |
+| regtest | Local deterministic testing | `0x52505801` | 28742 | 28740 | `rphx` | `d74c0fbcfd2adeb9111456da4dbc3591f11b3359d6868e4140406e482a3d7634` |
 
 Network magic is sent in the P2P handshake and must match exactly. Nodes must reject cross-network connections.
+
+### 2.1 Chain-parameter seed nodes
+
+Mainnet nodes connect automatically to the compiled-in chain-parameter seeds;
+no manual `addnode` is required. Seeds are trusted local defaults and are never
+accepted from a peer over P2P.
+
+| Seed host | P2P port | Notes |
+|---|---:|---|
+| `explorer.phantomx.biz.id` | 8742 | Operator-provided public endpoint |
+| `pool.phantomx.biz.id` | 8742 | Operator-provided public endpoint |
+| `node.phantomx.biz.id` | 8742 | Operator-provided public endpoint |
+
+`https://` prefixes and URL paths supplied by operators are stripped; these
+hosts are dialed as raw TCP P2P endpoints, not HTTP URLs. Testnet and regtest
+have no built-in seeds to preserve isolated fixtures. A local `seednode`,
+`addnode`, or `chainparams.seed` entry in `phantomx.conf` overrides the
+compiled defaults; `--seednode` and `--connect` override config, with
+`--connect` having the highest priority. Entries may be bare hosts, URLs, or
+`host:port`; omitted ports use the network's canonical P2P port.
+
+After the seed handshake, nodes also dial a bounded number of peers learned from
+`ADDR` messages (four attempts per maintenance tick, with a 30-second retry
+cooldown) so nodes that share the same seeds form a connected mesh without
+manual `addnode`. DNS seeds and learned peers are local-only inputs; peers
+cannot override chain parameters.
 
 ## 3. Protocol Versioning
 

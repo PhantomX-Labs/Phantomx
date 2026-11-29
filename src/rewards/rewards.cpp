@@ -123,30 +123,41 @@ void distribute_category(std::vector<RewardEntry>& out, const std::vector<EpochP
 }  // namespace
 
 std::uint64_t block_subsidy_atoms(std::uint64_t height) {
-  const std::uint64_t halvings = height / kHalvingIntervalBlocks;
+  return block_subsidy_atoms(height, Network::kMainnet);
+}
+
+std::uint64_t block_subsidy_atoms(std::uint64_t height, Network network) {
+  const std::uint64_t interval = halving_interval_blocks(network);
+  const std::uint64_t halvings = height / interval;
   if (halvings >= 64) return 0;
   return kInitialBlockRewardAtoms >> halvings;
 }
 
 std::uint64_t total_minted_atoms_through_height(std::uint64_t height_inclusive) {
+  return total_minted_atoms_through_height(height_inclusive, Network::kMainnet);
+}
+
+std::uint64_t total_minted_atoms_through_height(std::uint64_t height_inclusive, Network network) {
   // Sum subsidy for heights [0, height_inclusive]
+  const std::uint64_t interval = halving_interval_blocks(network);
+  const std::uint64_t supply_cap = theoretical_max_supply_atoms(network);
   std::uint64_t total = 0;
   std::uint64_t h = 0;
   while (h <= height_inclusive) {
-    const std::uint64_t halvings = h / kHalvingIntervalBlocks;
+    const std::uint64_t halvings = h / interval;
     if (halvings >= 64) break;
     const std::uint64_t subsidy = kInitialBlockRewardAtoms >> halvings;
     if (subsidy == 0) break;
-    const std::uint64_t next_boundary = (halvings + 1) * kHalvingIntervalBlocks;
+    const std::uint64_t next_boundary = (halvings + 1) * interval;
     const std::uint64_t end = std::min(height_inclusive + 1, next_boundary);
     const std::uint64_t count = end - h;
-    const std::uint64_t max_add = kTheoreticalMaxSupplyAtoms - total;
+    const std::uint64_t max_add = supply_cap - total;
     const std::uint64_t add = (count > 0 && subsidy > max_add / count) ? max_add : subsidy * count;
     total += add;
-    if (total >= kTheoreticalMaxSupplyAtoms) return kTheoreticalMaxSupplyAtoms;
+    if (total >= supply_cap) return supply_cap;
     h = end;
   }
-  return std::min(total, kTheoreticalMaxSupplyAtoms);
+  return std::min(total, supply_cap);
 }
 
 std::vector<RewardEntry> calculate_epoch_rewards(const EpochSnapshot& snapshot) {

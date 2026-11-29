@@ -13,6 +13,23 @@
 | Maximum theoretical supply | 105,000,000 PHX (`10,500,000,000,000,000` atoms) |
 | Premine | 0 |
 
+### Per-network parameter overrides
+
+The table above is mainnet. Testnet differs only in target block time; regtest
+is an accelerated fixture with its own emission curve:
+
+| Network | Target block time | Halving interval | Maximum theoretical supply | Verifier eligibility threshold | Eligibility activation |
+|---|---:|---:|---:|---:|---:|
+| Mainnet | 60 seconds | 2,100,000 blocks | 105,000,000 PHX | 20,000 PHX | height 8000 |
+| Testnet | 10 seconds | 2,100,000 blocks | 105,000,000 PHX | 20,000 PHX | height 8000 |
+| Regtest | 2 seconds | 40 blocks | 2,000 PHX | 20 PHX | height 8 |
+
+Regtest genesis was regenerated with the owner-requested current epoch timestamp
+`1795965844` (`2026-11-29T15:24:04Z`). Its coinbase/merkle root is unchanged,
+but its block hash is now
+`d74c0fbcfd2adeb9111456da4dbc3591f11b3359d6868e4140406e482a3d7634`.
+Mainnet and testnet genesis identities are unchanged.
+
 ## Emission Schedule
 
 - Block subsidy at height `h`: `initial_reward >> halvings`, where `halvings = floor(h / 2,100,000)`.

@@ -25,6 +25,8 @@
 #include "phantomx/consensus/consensus.hpp"
 #include "phantomx/consensus/bft.hpp"
 #include "phantomx/consensus/bft_config.hpp"
+#include "phantomx/consensus/checkpoint.hpp"
+#include "phantomx/network/chainparams.hpp"
 #include "phantomx/network/node.hpp"
 #include "phantomx/pool/pool.hpp"
 #include "phantomx/rpc/http_server.hpp"
@@ -60,7 +62,8 @@ int main(int argc, char* argv[]) {
   parser.add_option("--p2p-host", "P2P bind host");
   parser.add_option("--p2p-port", "P2P bind port");
   parser.add_option("--node-index", "Deterministic validator node index (1..4)", "1");
-  parser.add_option("--connect", "Peer host:port");
+  parser.add_option("--connect", "Peer host:port (overrides chainparams seeds)");
+  parser.add_option("--seednode", "Comma-separated seed peers (overrides chainparams seeds)");
   parser.add_option("--rpc-token", "RPC authentication token");
   parser.add_option("--rpc-allowip", "Allowed RPC client IP (repeatable/comma-separated)");
   parser.add_option("--bft-signing-key-file", "Path to local BFT validator signing key hex file (operator key mode)");
@@ -236,6 +239,29 @@ int main(int argc, char* argv[]) {
   auto chain_result = phantomx::blockchain::ChainDatabase::open(datadir / "chain.db");
   if (!chain_result.ok()) { logger.error("chain_open_failed", {{"error", chain_result.error().to_string()}}); return 1; }
   auto chain = std::move(chain_result.value());
+
+  // Opt-in AssumeUTXO-style checkpoint sample. The descriptor is local trusted
+  // configuration only; peers never supply it. A mismatch forces full resync.
+  const bool checkpoint_enabled = cfg_or("assumeutxo.enabled", "false") == "true";
+  const std::string checkpoint_file = cfg_or("assumeutxo.file", "");
+  if (checkpoint_enabled) {
+    if (checkpoint_file.empty()) {
+      logger.error("checkpoint_config_error", {{"error", "assumeutxo.file is required when assumeutxo.enabled=true"}});
+      return 1;
+    }
+    std::filesystem::path checkpoint_path(checkpoint_file);
+    if (checkpoint_path.is_relative()) checkpoint_path = config_path.parent_path() / checkpoint_path;
+    auto descriptor = phantomx::consensus::load_checkpoint_descriptor(checkpoint_path);
+    if (!descriptor.ok()) {
+      logger.error("checkpoint_config_error", {{"error", descriptor.error().to_string()}});
+      return 1;
+    }
+    auto configured = chain.configure_checkpoints(descriptor.value(), true);
+    if (!configured.ok()) {
+      logger.error("checkpoint_config_error", {{"error", configured.error().to_string()}});
+      return 1;
+    }
+  }
   phantomx::Mempool mempool;
   phantomx::pool::PoolLedger pool;
   phantomx::aggregator::AggregationEngine aggregator;
@@ -373,19 +399,37 @@ int main(int argc, char* argv[]) {
   phantomx::network::NetworkConfig p2p_network;
   p2p_network.listen_host = p2p_host;
   p2p_network.listen_port = static_cast<std::uint16_t>(std::stoul(p2p_port_s));
-  const auto connect_it = args.options.find("--connect");
-  if (connect_it != args.options.end() && !connect_it->second.empty()) {
-    // Comma-separated seeds: regtest needs a full mesh so a crashed leaf does
-    // not partition the remaining quorum.
-    std::stringstream seeds(connect_it->second);
-    std::string target;
-    while (std::getline(seeds, target, ',')) {
-      if (target.empty()) continue;
-      const auto sep = target.rfind(':');
-      if (sep == std::string::npos) { std::cerr << "invalid --connect host:port\n"; return 2; }
-      p2p_network.seed_peers.push_back({target.substr(0, sep), static_cast<std::uint16_t>(std::stoul(target.substr(sep + 1)))});
+  p2p_network.discover_peers = cfg_or("p2p.discover", "true") == "true";
+  // Built-in chain-parameter seeds make every mainnet node discover peers
+  // without manual addnode. Local config and explicit CLI flags can override
+  // them for private deployments; P2P peers can never inject seeds.
+  auto seeds = phantomx::network::default_seed_peers(network);
+  std::string seed_source = seeds.empty() ? "none" : "chainparams";
+  auto apply_seed_input = [&](std::string_view input, const char* source) -> bool {
+    auto seed_result = phantomx::network::parse_seed_peers(input, network);
+    if (!seed_result.ok()) {
+      logger.error("p2p_seed_config_error", {{"source", source}, {"error", seed_result.error().to_string()}});
+      std::cerr << "invalid seed list from " << source << ": " << seed_result.error().to_string() << "\n";
+      return false;
     }
+    seeds = std::move(seed_result.value());
+    seed_source = source;
+    return true;
+  };
+  if (auto cli_seeds = opt("--seednode"); cli_seeds.has_value()) {
+    if (!apply_seed_input(*cli_seeds, "--seednode")) return 2;
+  } else {
+    const std::string cfg_seeds = cfg_or("seednode", cfg_or("addnode", cfg_or("chainparams.seed", "")));
+    if (!cfg_seeds.empty() && !apply_seed_input(cfg_seeds, "config")) return 2;
   }
+  // --connect remains the highest-priority explicit override and still
+  // supports a full regtest mesh when multiple host:port targets are given.
+  if (auto cli_connect = opt("--connect"); cli_connect.has_value()) {
+    if (!apply_seed_input(*cli_connect, "--connect")) return 2;
+  }
+  p2p_network.seed_peers = std::move(seeds);
+  logger.info("p2p_seed_peers", {{"source", seed_source},
+                                 {"count", std::to_string(p2p_network.seed_peers.size())}});
   // Wire canonical network identity into P2P. Previously these stayed at
   // NetworkConfig defaults (regtest magic 0x52505801, zero genesis) for every
   // network, which made the handshake identity gate vacuous and allowed

@@ -6,6 +6,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "phantomx/blockchain/genesis.hpp"
 #include "phantomx/common/error.hpp"
 #include "phantomx/common/types.hpp"
 #include "phantomx/primitives/hash.hpp"
@@ -84,8 +85,12 @@ struct RewardClaim {
 // Floor of `total_atoms` * `bps` / 100000, without 64-bit overflow.
 [[nodiscard]] std::uint64_t bps_share(std::uint64_t total_atoms, std::uint64_t bps);
 
+// Mainnet-compatible defaults. Regtest uses the accelerated 40-block halving
+// schedule and its 2,000 PHX cap; testnet keeps the mainnet emission curve.
 [[nodiscard]] std::uint64_t block_subsidy_atoms(std::uint64_t height);
+[[nodiscard]] std::uint64_t block_subsidy_atoms(std::uint64_t height, Network network);
 [[nodiscard]] std::uint64_t total_minted_atoms_through_height(std::uint64_t height);
+[[nodiscard]] std::uint64_t total_minted_atoms_through_height(std::uint64_t height, Network network);
 
 [[nodiscard]] std::vector<RewardEntry> calculate_epoch_rewards(const EpochSnapshot& snapshot);
 [[nodiscard]] RewardCommitment build_reward_commitment(const EpochSnapshot& snapshot);

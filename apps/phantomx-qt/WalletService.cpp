@@ -24,6 +24,7 @@
 #include <QSysInfo>
 #include <QTextStream>
 #include <QTimer>
+#include <QUrl>
 #include <QUrlQuery>
 
 #include "phantomx/blockchain/genesis.hpp"
@@ -69,6 +70,33 @@ quint64 unitMultiplier(const QString& unit) {
   if (u == "TB") return 1024ULL * 1024ULL * 1024ULL * 1024ULL;
   if (u == "GB") return 1024ULL * 1024ULL * 1024ULL;
   return 1024ULL * 1024ULL; // MB default
+}
+
+// Approved thin-worker wire version. New clients never send auth_token and
+// must send this version on every pool request.
+constexpr int kWorkerProtocolVersion = 2;
+
+bool validWorkerNameChar(QChar ch) {
+  return (ch >= QLatin1Char('a') && ch <= QLatin1Char('z')) ||
+         (ch >= QLatin1Char('A') && ch <= QLatin1Char('Z')) ||
+         (ch >= QLatin1Char('0') && ch <= QLatin1Char('9')) ||
+         ch == QLatin1Char('.') || ch == QLatin1Char('_') || ch == QLatin1Char('-');
+}
+
+QString normalizeWorkerName(const QString& value) {
+  QString out;
+  for (const QChar ch : value.trimmed()) {
+    if (out.size() >= 64) break;
+    out.append(validWorkerNameChar(ch) ? ch : QLatin1Char('-'));
+  }
+  if (out.isEmpty()) return QStringLiteral("qt-wallet");
+  return out;
+}
+
+bool isLoopbackHost(const QString& host) {
+  const QString h = host.trimmed().toLower();
+  return h == QStringLiteral("localhost") || h == QStringLiteral("127.0.0.1") ||
+         h == QStringLiteral("::1") || h == QStringLiteral("[::1]") || h.endsWith(QStringLiteral(".local"));
 }
 
 QString defaultNodeRpcForNetwork(phantomx::Network n) {
@@ -196,7 +224,6 @@ WalletService::WalletService(QObject* parent) : QObject(parent) {
   (void)phantomx::crypto::init();
   pool_network_ = new QNetworkAccessManager(this);
   initFromDefaults();
-  ensurePoolAuthToken();
   rebuildWallet();
   (void)ensureWallet();
   pool_worker_id_ = poolWorkerId();
@@ -207,7 +234,7 @@ WalletService::WalletService(QObject* parent) : QObject(parent) {
   if (QGuiApplication::instance()) {
     QObject::connect(QGuiApplication::instance(), &QGuiApplication::aboutToQuit, this, [this]() {
       stopPoolShareTimer();
-      if (!pool_worker_id_.isEmpty() && !mining_.poolAuthToken.isEmpty()) (void)markPoolWorkerOffline();
+      if (!pool_worker_id_.isEmpty()) (void)markPoolWorkerOffline();
     });
   }
   audit("startup", QStringLiteral("network=%1 datadir=%2 rpc=%3 pool=%4 worker=%5")
@@ -229,12 +256,19 @@ void WalletService::loadConfig(bool preserve_network) {
   mining_.enabled = s.value("mining/enabled", false).toBool();
   mining_.bandwidthValue = s.value("mining/bandwidthValue", 100).toULongLong();
   mining_.bandwidthUnit = s.value("mining/bandwidthUnit", "MB").toString().toUpper();
+  // Domain is the only persisted pool choice. Migrate a legacy poolApiUrl to
+  // the domain field once; the token is never loaded or used.
+  const QString legacyPoolUrl = s.value("mining/poolApiUrl", "").toString().trimmed();
   mining_.domain = s.value("mining/domain", "").toString().trimmed();
-  mining_.poolApiUrl = s.value("mining/poolApiUrl", "http://127.0.0.1:3000").toString().trimmed();
-  mining_.workerName = s.value("mining/workerName", "qt-wallet").toString().trimmed();
-  mining_.poolAuthToken = s.value("mining/poolAuthToken", "").toString().trimmed();
-  if (mining_.poolApiUrl.isEmpty()) mining_.poolApiUrl = QStringLiteral("http://127.0.0.1:3000");
-  if (mining_.workerName.isEmpty()) mining_.workerName = QStringLiteral("qt-wallet");
+  if (mining_.domain.isEmpty() && !legacyPoolUrl.isEmpty()) {
+    const QUrl legacy(legacyPoolUrl);
+    mining_.domain = legacy.isValid() && !legacy.host().isEmpty()
+                         ? legacy.host() + (legacy.port() > 0 ? QStringLiteral(":") + QString::number(legacy.port()) : QString())
+                         : legacyPoolUrl;
+  }
+  if (mining_.domain.isEmpty()) mining_.domain = QStringLiteral("127.0.0.1:3000");
+  mining_.poolApiUrl = poolApiUrlForDomain(mining_.domain);
+  mining_.workerName = normalizeWorkerName(s.value("mining/workerName", "qt-wallet").toString());
   if (mining_.bandwidthUnit != "MB" && mining_.bandwidthUnit != "GB" && mining_.bandwidthUnit != "TB") mining_.bandwidthUnit = "MB";
   if (mining_.bandwidthValue == 0) mining_.bandwidthValue = 1;
   poi_running_ = mining_.enabled;
@@ -604,6 +638,9 @@ void WalletService::updateWalletScanEstimate() {
 
   std::uint32_t indexedHeight = 0;
   for (const auto& tx : history.value()) indexedHeight = std::max(indexedHeight, tx.height);
+  // A checkpoint mismatch invalidates wallet history: force a full scan from
+  // genesis instead of trusting the previously indexed height.
+  if (resync_required_) indexedHeight = 0;
   wallet_scan_height_ = indexedHeight;
   wallet_scan_available_ = true;
   last_wallet_scan_ms_ = now;
@@ -655,6 +692,20 @@ void WalletService::loadLocalChainFallback() {
         localHeight = static_cast<std::uint32_t>(hStmt.value().column_int64(0));
       }
     }
+  }
+
+  auto resyncStmt = db.prepare("SELECT value FROM metadata WHERE key='resync_required'");
+  if (resyncStmt.ok()) {
+    auto row = resyncStmt.value().step();
+    if (row.ok() && row.value() && resyncStmt.value().column_text(0) == std::string("true")) {
+      resync_required_ = true;
+      checkpoint_state_ = QStringLiteral("resync_required");
+    }
+  }
+  auto reasonStmt = db.prepare("SELECT value FROM metadata WHERE key='resync_reason'");
+  if (reasonStmt.ok()) {
+    auto row = reasonStmt.value().step();
+    if (row.ok() && row.value()) resync_reason_ = QString::fromStdString(reasonStmt.value().column_text(0));
   }
 
   // Build script_pubkeys for wallet accounts.
@@ -732,6 +783,9 @@ QVariantMap WalletService::refreshNodeStatus() {
   QVariantMap out;
   out["online"] = false;
   rpc_error_.clear();
+  resync_required_ = false;
+  checkpoint_state_ = QStringLiteral("disabled");
+  resync_reason_.clear();
   auto h = wallet_.chain_height();
   auto c = wallet_.connection_count();
   node_online_ = h.ok();
@@ -774,6 +828,9 @@ QVariantMap WalletService::refreshNodeStatus() {
         const auto seconds = std::stoull(it->second);
         if (seconds > 0) last_node_block_ms_ = static_cast<qint64>(seconds) * 1000;
       }
+      if (auto it = r.find("resync_required"); it != r.end()) resync_required_ = it->second == "true";
+      if (auto it = r.find("assumeutxo_state"); it != r.end()) checkpoint_state_ = QString::fromStdString(it->second);
+      if (auto it = r.find("assumeutxo_reason"); it != r.end()) resync_reason_ = QString::fromStdString(it->second);
     } catch (...) {
       // Keep the last known values when a node returns malformed sync data.
     }
@@ -809,6 +866,9 @@ QVariantMap WalletService::refreshNodeStatus() {
   out["wallet_eta_seconds"] = wallet_scan_eta_seconds_;
   out["last_wallet_scan_ms"] = last_wallet_scan_ms_;
   out["wallet_scan_available"] = wallet_scan_available_;
+  out["resync_required"] = resync_required_;
+  out["checkpoint_state"] = checkpoint_state_;
+  out["resync_reason"] = resync_reason_;
   out["error"] = rpc_error_;
   if (node_online_) maybeAutoSweep();
   emit rpcStatusChanged();
@@ -859,19 +919,16 @@ QVariantList WalletService::transactionHistory() {
 void WalletService::setMiningSettings(const MiningSettings& settings) {
   const bool wasEnabled = mining_.enabled;
   const QString previousWorkerId = pool_worker_id_;
-  const QString previousToken = mining_.poolAuthToken;
   const QString previousPoolUrl = mining_.poolApiUrl;
   const quint64 previousBandwidthBytes = mining_.bandwidthBytes();
-  const QString previousDomain = mining_.domain;
+  const QString previousDomain = poolDomain();
 
   mining_ = settings;
   if (mining_.bandwidthUnit != "MB" && mining_.bandwidthUnit != "GB" && mining_.bandwidthUnit != "TB") mining_.bandwidthUnit = "MB";
   if (mining_.bandwidthValue == 0) mining_.bandwidthValue = 1;
-  mining_.poolApiUrl = mining_.poolApiUrl.trimmed();
-  if (mining_.poolApiUrl.isEmpty()) mining_.poolApiUrl = QStringLiteral("http://127.0.0.1:3000");
-  mining_.workerName = mining_.workerName.trimmed();
-  if (mining_.workerName.isEmpty()) mining_.workerName = QStringLiteral("qt-wallet");
-  ensurePoolAuthToken();
+  mining_.domain = poolDomain();
+  mining_.poolApiUrl = poolApiUrlForDomain(mining_.domain);
+  mining_.workerName = normalizeWorkerName(mining_.workerName);
 
   pool_worker_id_ = poolWorkerId();
   poi_running_ = mining_.enabled;
@@ -879,18 +936,22 @@ void WalletService::setMiningSettings(const MiningSettings& settings) {
   // registration metadata. Detect the change before the registration branch so
   // a running worker re-announces its real capacity to the pool as well.
   const bool nodeScoringChanged = mining_.enabled &&
-      (mining_.bandwidthBytes() != previousBandwidthBytes || mining_.domain.trimmed() != previousDomain.trimmed());
+      (mining_.bandwidthBytes() != previousBandwidthBytes || mining_.domain != previousDomain);
   saveMiningConfig();
 
+  const bool poolSwitched = mining_.poolApiUrl != previousPoolUrl || pool_worker_id_ != previousWorkerId;
   if (!mining_.enabled && wasEnabled) {
-    (void)markPoolWorkerOffline(previousWorkerId.isEmpty() ? pool_worker_id_ : previousWorkerId,
-                                previousToken.isEmpty() ? mining_.poolAuthToken : previousToken);
+    (void)markPoolWorkerOffline(previousWorkerId.isEmpty() ? pool_worker_id_ : previousWorkerId, previousPoolUrl);
+    clearPoolSessionState();
   }
   if (mining_.enabled) {
-    if (pool_worker_id_ != previousWorkerId && mining_.poolApiUrl == previousPoolUrl && !previousWorkerId.isEmpty()) {
-      (void)markPoolWorkerOffline(previousWorkerId, previousToken);
+    if (poolSwitched && !previousWorkerId.isEmpty()) {
+      // Offline the OLD pool, then drop cached state. D10 makes the worker ID
+      // pool-scoped, so a domain change can never reuse a previous session.
+      (void)markPoolWorkerOffline(previousWorkerId, previousPoolUrl);
+      clearPoolSessionState();
     }
-    if (pool_worker_id_ != previousWorkerId || mining_.poolApiUrl != previousPoolUrl || nodeScoringChanged) (void)registerPoolWorker();
+    if (poolSwitched || nodeScoringChanged) (void)registerPoolWorker();
     startPoolShareTimer();
     // A declared limit is not measured throughput. Run an informational
     // LibreSpeed-compatible probe so the wallet can show both values honestly.
@@ -913,21 +974,96 @@ void WalletService::setMiningSettings(const MiningSettings& settings) {
                                          .arg(mining_.displayLimit(), errText(updated.error())));
   }
 
-  audit("poi_settings", QStringLiteral("enabled=%1 limit=%2 pool=%3 worker=%4")
-                            .arg(mining_.enabled ? "true" : "false", mining_.displayLimit(), mining_.poolApiUrl, pool_worker_id_));
+  audit("poi_settings", QStringLiteral("enabled=%1 limit=%2 domain=%3 worker=%4")
+                            .arg(mining_.enabled ? "true" : "false", mining_.displayLimit(), mining_.domain, pool_worker_id_));
   emit miningChanged();
 }
 
-QString WalletService::poolWorkerId() const {
-  const QString reward = address().trimmed().isEmpty() ? QStringLiteral("local") : address().trimmed();
-  const QString name = mining_.workerName.trimmed().isEmpty() ? QStringLiteral("qt-wallet") : mining_.workerName.trimmed();
-  return reward + QStringLiteral(".") + name;
+QString WalletService::poolDomain() const {
+  QString domain = mining_.domain.trimmed();
+  if (!domain.isEmpty()) return domain;
+  // Legacy migration only: old configurations stored a URL instead of a
+  // domain. Derive the authority so the domain remains the single input.
+  const QUrl legacy(mining_.poolApiUrl.trimmed());
+  if (legacy.isValid() && !legacy.host().isEmpty()) {
+    domain = legacy.host();
+    if (legacy.port() > 0) domain += QStringLiteral(":") + QString::number(legacy.port());
+    return domain;
+  }
+  return QStringLiteral("127.0.0.1:3000");
 }
 
-void WalletService::ensurePoolAuthToken() {
-  if (!mining_.poolAuthToken.trimmed().isEmpty()) return;
-  mining_.poolAuthToken = QUuid::createUuid().toString(QUuid::WithoutBraces);
-  saveMiningConfig();
+QString WalletService::poolApiUrlForDomain(const QString& poolDomain) const {
+  QString authority = poolDomain.trimmed();
+  if (authority.isEmpty()) authority = QStringLiteral("127.0.0.1:3000");
+  if (authority.contains(QStringLiteral("://"))) {
+    const QUrl parsed(authority);
+    if (parsed.isValid() && !parsed.host().isEmpty()) {
+      authority = parsed.host();
+      if (parsed.port() > 0) authority += QStringLiteral(":") + QString::number(parsed.port());
+    }
+  }
+  int port = 443;
+  const auto colon = authority.lastIndexOf(QLatin1Char(':'));
+  if (colon > 0 && authority.mid(colon + 1).toInt() > 0) {
+    port = authority.mid(colon + 1).toInt();
+    authority = authority.left(colon);
+  }
+  const bool loopback = isLoopbackHost(authority);
+  const QString scheme = loopback ? QStringLiteral("http") : QStringLiteral("https");
+  if (loopback && port == 443) port = 3000;
+  return scheme + QStringLiteral("://") + authority + QStringLiteral(":") + QString::number(port);
+}
+
+QString WalletService::poolIdForDomain(const QString& poolDomain) const {
+  // Canonical pool ID: first 8 bytes of SHA256d("PHX/pool/id/v1|host:port").
+  // The domain is the only identity input; scheme, path, and worker data never
+  // change it, and no secret or registry is involved.
+  QString authority = poolDomain.trimmed();
+  QUrl parsed(authority.contains(QStringLiteral("://")) ? authority : QStringLiteral("http://") + authority);
+  if (parsed.isValid() && !parsed.host().isEmpty()) {
+    authority = parsed.host().toLower();
+    const int port = parsed.port() > 0 ? parsed.port() : 80;
+    authority += QStringLiteral(":") + QString::number(port);
+  }
+  const QByteArray material = (QStringLiteral("PHX/pool/id/v1|") + authority).toUtf8();
+  const QByteArray once = QCryptographicHash::hash(material, QCryptographicHash::Sha256);
+  const QByteArray twice = QCryptographicHash::hash(once, QCryptographicHash::Sha256);
+  return QString::fromLatin1(twice.left(8).toHex());
+}
+
+QString WalletService::poolWorkerId() const {
+  // D10: scope every worker by pool so the same name/address in two pools is
+  // two separate ledger identities instead of a collision.
+  const QString poolId = poolIdForDomain(poolDomain());
+  const QString reward = address().trimmed().isEmpty() ? QStringLiteral("local") : address().trimmed();
+  return poolId + QStringLiteral("/") + reward + QStringLiteral(".") + mining_.workerName;
+}
+
+void WalletService::clearPoolSessionState() {
+  // D11: never let a stale pool session, rate, or local counter survive a
+  // domain/worker change. Invalidate in-flight HTTP work as well.
+  ++mining_generation_;
+  pool_status_ = QStringLiteral("Not connected");
+  pool_last_error_.clear();
+  pool_shares_ = 0;
+  pool_units_ = 0;
+  pool_last_seen_ms_ = 0;
+  pool_last_refresh_ms_ = 0;
+  pool_session_authorized_ = false;
+  pool_session_status_ = QStringLiteral("Not authorized");
+  pool_session_error_.clear();
+  pool_session_token_.clear();
+  pool_certificate_hash_.clear();
+  pool_evidence_hash_.clear();
+  pool_reward_address_.clear();
+  pool_session_epoch_ = 0;
+  pool_poi_rate_ = 0.0;
+  pool_share_rate_ = 0.0;
+  pool_network_poi_rate_ = 0.0;
+  pool_network_poi_target_ = 0.0;
+  local_cumulative_units_ = 0;
+  local_cumulative_shares_ = 0;
 }
 
 int WalletService::scoreMilli(const QString& value) {
@@ -941,12 +1077,13 @@ int WalletService::scoreMilli(const QString& value) {
   return static_cast<int>(std::clamp<long long>(milli, 0, 100000));
 }
 
-QVariantMap WalletService::poolRequest(const QString& method, const QString& path, const QJsonObject& body) {
+QVariantMap WalletService::poolRequest(const QString& method, const QString& path, const QJsonObject& body,
+                                       const QString& baseUrl) {
   QVariantMap out;
   out["ok"] = false;
   if (!pool_network_) pool_network_ = new QNetworkAccessManager(this);
 
-  QString base = mining_.poolApiUrl.trimmed();
+  QString base = baseUrl.trimmed().isEmpty() ? mining_.poolApiUrl.trimmed() : baseUrl.trimmed();
   while (base.endsWith('/')) base.chop(1);
   QUrl url(base + path);
   if (!url.isValid() || url.host().isEmpty() || (url.scheme() != QStringLiteral("http") && url.scheme() != QStringLiteral("https"))) {
@@ -999,21 +1136,22 @@ QVariantMap WalletService::poolRequest(const QString& method, const QString& pat
 }
 
 QVariantMap WalletService::registerPoolWorker() {
-  ensurePoolAuthToken();
   pool_worker_id_ = poolWorkerId();
   const QString reward = address().trimmed().isEmpty() ? QStringLiteral("local") : address().trimmed();
 
   QJsonObject meta;
-  meta[QStringLiteral("domain")] = mining_.domain.trimmed();
+  meta[QStringLiteral("pool_domain")] = mining_.domain;
   meta[QStringLiteral("bandwidth_limit")] = mining_.displayLimit();
   meta[QStringLiteral("declared_mbps")] = mining_.declaredMbps();
   meta[QStringLiteral("network")] = network();
 
   QJsonObject body;
+  body[QStringLiteral("protocol_version")] = kWorkerProtocolVersion;
+  body[QStringLiteral("pool_id")] = poolIdForDomain(mining_.domain);
+  body[QStringLiteral("pool_domain")] = mining_.domain;
   body[QStringLiteral("worker_id")] = pool_worker_id_;
   body[QStringLiteral("operator_id")] = reward;
   body[QStringLiteral("role")] = QStringLiteral("poi_worker");
-  body[QStringLiteral("auth_token")] = mining_.poolAuthToken;
   body[QStringLiteral("worker_name")] = mining_.workerName;
   body[QStringLiteral("address")] = reward;
   body[QStringLiteral("capacity_bytes")] = static_cast<qint64>(mining_.bandwidthBytes());
@@ -1081,7 +1219,6 @@ QVariantMap WalletService::submitPoolShare() {
     out["error"] = tr("PoI pool worker is not registered");
     return out;
   }
-  ensurePoolAuthToken();
 
   const auto info = nodeCall("getpoiinfo", {});
   if (staleGeneration(generation)) {
@@ -1124,12 +1261,13 @@ QVariantMap WalletService::submitPoolShare() {
   const QString digest = QString::fromLatin1(QCryptographicHash::hash(material.toUtf8(), QCryptographicHash::Sha256).toHex());
 
   QJsonObject body;
+  body[QStringLiteral("protocol_version")] = kWorkerProtocolVersion;
+  body[QStringLiteral("pool_id")] = poolIdForDomain(mining_.domain);
   body[QStringLiteral("worker_id")] = pool_worker_id_;
   body[QStringLiteral("role")] = QStringLiteral("poi_worker");
   body[QStringLiteral("epoch")] = epoch;
   body[QStringLiteral("units")] = score;
   body[QStringLiteral("evidence_hash_hex")] = digest;
-  body[QStringLiteral("auth_token")] = mining_.poolAuthToken;
   body[QStringLiteral("bandwidth_milli")] = scoreMilli(field("score_bandwidth"));
   body[QStringLiteral("uptime_milli")] = scoreMilli(field("score_uptime"));
   body[QStringLiteral("latency_milli")] = scoreMilli(field("score_latency"));
@@ -1203,10 +1341,11 @@ QVariantMap WalletService::authorizePoolSession(const QVariantMap& submitResult,
   const auto body = submitResult.value(QStringLiteral("body")).toMap();
   const QString token = body.value(QStringLiteral("session_token")).toString().trimmed();
   const QString certificate = body.value(QStringLiteral("certificate_hash")).toString().trimmed();
-  if (token.isEmpty() || certificate.isEmpty()) {
+  const QString poolReward = body.value(QStringLiteral("pool_reward_address")).toString().trimmed();
+  if (token.isEmpty() || certificate.isEmpty() || poolReward.isEmpty()) {
     pool_session_authorized_ = false;
     pool_session_status_ = QStringLiteral("Verification unavailable");
-    pool_session_error_ = tr("Pool did not return a session token and verifier certificate");
+    pool_session_error_ = tr("Pool did not return a session token, verifier certificate, and attested pool reward address");
     out[QStringLiteral("status")] = pool_session_status_;
     out[QStringLiteral("error")] = pool_session_error_;
     return out;
@@ -1231,6 +1370,7 @@ QVariantMap WalletService::authorizePoolSession(const QVariantMap& submitResult,
   params["evidence_hash_hex"] = evidenceHash.toStdString();
   params["session_token"] = token.toStdString();
   params["certificate_hash"] = certificate.toStdString();
+  params["pool_reward_address"] = poolReward.toStdString();
   params["poi_rate"] = numeric(body.value(QStringLiteral("poi_rate")));
   params["share_rate"] = numeric(body.value(QStringLiteral("share_rate")));
   params["network_poi_rate"] = numeric(body.value(QStringLiteral("network_poi_rate")));
@@ -1283,15 +1423,14 @@ QVariantMap WalletService::authorizePoolSession(const QVariantMap& submitResult,
   return out;
 }
 
-QVariantMap WalletService::markPoolWorkerOffline(const QString& workerId, const QString& token) {
+QVariantMap WalletService::markPoolWorkerOffline(const QString& workerId, const QString& baseUrl) {
   const QString wid = workerId.trimmed().isEmpty() ? pool_worker_id_ : workerId.trimmed();
-  const QString auth = token.trimmed().isEmpty() ? mining_.poolAuthToken : token.trimmed();
-  if (wid.isEmpty() || auth.isEmpty()) return {};
+  if (wid.isEmpty()) return {};
 
   QJsonObject body;
+  body[QStringLiteral("protocol_version")] = kWorkerProtocolVersion;
   body[QStringLiteral("worker_id")] = wid;
-  body[QStringLiteral("auth_token")] = auth;
-  const QVariantMap out = poolRequest(QStringLiteral("POST"), QStringLiteral("/api/poi/offline"), body);
+  const QVariantMap out = poolRequest(QStringLiteral("POST"), QStringLiteral("/api/poi/offline"), body, baseUrl);
   if (out.value(QStringLiteral("ok")).toBool()) {
     pool_status_ = QStringLiteral("Offline");
     pool_last_error_.clear();
@@ -1352,8 +1491,8 @@ QVariantMap WalletService::measurePoolThroughput() {
   };
 
   QJsonObject sessionBody;
+  sessionBody[QStringLiteral("protocol_version")] = kWorkerProtocolVersion;
   sessionBody[QStringLiteral("worker_id")] = pool_worker_id_;
-  sessionBody[QStringLiteral("auth_token")] = mining_.poolAuthToken;
   const QVariantMap sessionOut = poolRequest(QStringLiteral("POST"), QStringLiteral("/api/speedtest/session"), sessionBody);
   if (!sessionOut.value(QStringLiteral("ok")).toBool()) {
     out[QStringLiteral("error")] = variantText(sessionOut.value(QStringLiteral("error")), tr("Unable to create measurement session"));
@@ -1453,9 +1592,9 @@ QVariantMap WalletService::measurePoolThroughput() {
   }
 
   QJsonObject finish;
+  finish[QStringLiteral("protocol_version")] = kWorkerProtocolVersion;
   finish[QStringLiteral("session_id")] = sessionId;
   finish[QStringLiteral("worker_id")] = pool_worker_id_;
-  finish[QStringLiteral("auth_token")] = mining_.poolAuthToken;
   finish[QStringLiteral("download_proof")] =
       QString::fromLatin1(QCryptographicHash::hash(downloadProofChain, QCryptographicHash::Sha256).toHex());
   const QVariantMap finishOut = poolRequest(QStringLiteral("POST"), QStringLiteral("/api/speedtest/finish"), finish);
@@ -1632,9 +1771,10 @@ void WalletService::saveMiningConfig() const {
   s.setValue("mining/bandwidthValue", static_cast<qulonglong>(mining_.bandwidthValue));
   s.setValue("mining/bandwidthUnit", mining_.bandwidthUnit.toUpper());
   s.setValue("mining/domain", mining_.domain.trimmed());
-  s.setValue("mining/poolApiUrl", mining_.poolApiUrl.trimmed());
   s.setValue("mining/workerName", mining_.workerName.trimmed());
-  s.setValue("mining/poolAuthToken", mining_.poolAuthToken.trimmed());
+  // Legacy keys are removed so a switched pool can never inherit old state.
+  s.remove("mining/poolApiUrl");
+  s.remove("mining/poolAuthToken");
   s.setValue("wallet/treasury_address", treasury_address_);
   s.setValue("wallet/auto_sweep_treasury", auto_sweep_treasury_);
   s.sync();

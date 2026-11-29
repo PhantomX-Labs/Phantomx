@@ -82,22 +82,13 @@ Item {
                         }
                     }
 
-                    Text { Layout.preferredWidth: Theme.formLabelWidth; text: qsTr("Domain / Verifier"); color: Theme.text; font.pixelSize: Theme.fontBody; elide: Text.ElideRight }
+                    Text { Layout.preferredWidth: Theme.formLabelWidth; text: qsTr("Pool Domain"); color: Theme.text; font.pixelSize: Theme.fontBody; elide: Text.ElideRight }
                     AppInput {
                         id: domainInput
                         Layout.fillWidth: true
                         Layout.preferredHeight: Theme.controlHeight
-                        placeholderText: qsTr("verifier.example.org:9000")
+                        placeholderText: qsTr("pool.example.org:3000")
                         text: walletBridge ? walletBridge.poiDomain : ""
-                    }
-
-                    Text { Layout.preferredWidth: Theme.formLabelWidth; text: qsTr("Pool API"); color: Theme.text; font.pixelSize: Theme.fontBody; elide: Text.ElideRight }
-                    AppInput {
-                        id: poolUrlInput
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: Theme.controlHeight
-                        placeholderText: qsTr("http://127.0.0.1:3000")
-                        text: walletBridge ? walletBridge.poiPoolApiUrl : ""
                     }
 
                     Text { Layout.preferredWidth: Theme.formLabelWidth; text: qsTr("Worker Name"); color: Theme.text; font.pixelSize: Theme.fontBody; elide: Text.ElideRight }
@@ -108,16 +99,6 @@ Item {
                         placeholderText: qsTr("qt-wallet")
                         text: walletBridge ? walletBridge.poiWorkerName : ""
                     }
-
-                    Text { Layout.preferredWidth: Theme.formLabelWidth; text: qsTr("Pool Auth Token"); color: Theme.text; font.pixelSize: Theme.fontBody; elide: Text.ElideRight }
-                    AppInput {
-                        id: poolTokenInput
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: Theme.controlHeight
-                        placeholderText: qsTr("Leave blank to keep the saved token")
-                        echoMode: TextInput.Password
-                        text: ""
-                    }
                 }
 
                 RowLayout {
@@ -125,7 +106,7 @@ Item {
                     spacing: Theme.spacing12
                     AppButton { text: qsTr("Start PoI"); variant: "primary"; size: "M"; enabled: walletBridge ? (!walletBridge.poiRunning && !page.poiActionCooldown) : false; onClicked: { if (walletBridge) { walletBridge.startPoi(); page.poiActionCooldown = true; poiCooldownTimer.restart() } } }
                     AppButton { text: qsTr("Stop PoI"); variant: "danger"; size: "M"; enabled: walletBridge ? (walletBridge.poiRunning && !page.poiActionCooldown) : false; onClicked: { if (walletBridge) { walletBridge.stopPoi(); page.poiActionCooldown = true; poiCooldownTimer.restart() } } }
-                    AppButton { text: qsTr("Apply Settings"); variant: "secondary"; size: "M"; onClicked: if (walletBridge) walletBridge.applyPoiSettings(enableSwitch.checked, bwSpin.value, bwUnit.currentText, domainInput.text, poolUrlInput.text, workerNameInput.text, poolTokenInput.text) }
+                    AppButton { text: qsTr("Apply Settings"); variant: "secondary"; size: "M"; onClicked: if (walletBridge) walletBridge.applyPoiSettings(enableSwitch.checked, bwSpin.value, bwUnit.currentText, domainInput.text, workerNameInput.text) }
                     Item { Layout.fillWidth: true }
                 }
             }

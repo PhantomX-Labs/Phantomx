@@ -35,6 +35,16 @@ struct VerifierAttestation {
   AttestationResult result = AttestationResult::kReject;
   std::uint64_t timestamp = 0;
   std::uint64_t expires_at = 0;
+  // I4: verifier signatures cover the exact canonical snapshot, not a generic
+  // "this evidence is good" statement.
+  std::uint64_t epoch_id = 0;
+  std::string pool_id;
+  std::string pool_poi_reward_address;
+  std::uint64_t units = 0;
+  std::uint64_t window_from = 0;
+  std::uint64_t window_to = 0;
+  std::string worker_contribution_root;
+  Hash256Bytes snapshot_id{};
   std::array<std::uint8_t, 64> signature{};
 };
 
@@ -49,17 +59,37 @@ struct AggregationRequest {
   std::array<std::uint8_t, 32> subject_id{};
   SubjectType subject_type = SubjectType::kPoiEvidence;
   Hash256Bytes evidence_hash{};
+  // Verifier-attested pool coinbase address. Core must never fall back to a
+  // manually configured reward.pool_poi_address once pool mode is active.
+  std::string pool_poi_reward_address;
+  // Remaining I4 canonical snapshot fields. Changing any one of them changes
+  // snapshot_id and requires fresh verifier attestations.
+  std::string pool_id;
+  std::uint64_t units = 0;
+  std::uint64_t window_from = 0;
+  std::uint64_t window_to = 0;
+  std::string worker_contribution_root;
   QuorumPolicy quorum;
 };
 
 struct VerificationCertificate {
-  std::uint32_t version = 1;
+  std::uint32_t version = 2;
   std::string network_id;
   std::uint64_t epoch_id = 0;
   std::array<std::uint8_t, 32> assignment_id{};
   std::array<std::uint8_t, 32> subject_id{};
   SubjectType subject_type = SubjectType::kPoiEvidence;
   Hash256Bytes evidence_hash{};
+  // Signed by the aggregator, so the coinbase address is verifier-attested and
+  // cannot be replaced by a local node config value after certificate issuance.
+  std::string pool_poi_reward_address;
+  std::string pool_id;
+  std::uint64_t units = 0;
+  std::uint64_t window_from = 0;
+  std::uint64_t window_to = 0;
+  std::string worker_contribution_root;
+  Hash256Bytes snapshot_id{};
+  Hash256Bytes certificate_id{};
   std::vector<std::array<std::uint8_t, 32>> verifier_set; // ordered unique
   std::vector<Hash256Bytes> attestation_hashes;            // ordered, aligned with verifier_set
   std::vector<VerifierAttestation> attestations;           // optional full attestations
@@ -91,6 +121,19 @@ struct AssignmentRecord {
   std::uint64_t expires_at = 0;
   bool active = true;
 };
+
+// I4 canonical snapshot encoding: UTF-8 JSON, lexicographically sorted keys,
+// no insignificant whitespace.
+[[nodiscard]] std::string canonical_snapshot_json(std::uint64_t epoch,
+                                                  const std::string& pool_id,
+                                                  const std::string& reward_address,
+                                                  std::uint64_t units,
+                                                  std::uint64_t window_from,
+                                                  std::uint64_t window_to,
+                                                  const std::string& worker_contribution_root);
+[[nodiscard]] Hash256Bytes snapshot_id_for(const AggregationRequest& req);
+[[nodiscard]] Hash256Bytes snapshot_id_for(const VerifierAttestation& a);
+[[nodiscard]] Hash256Bytes snapshot_id_for(const VerificationCertificate& c);
 
 [[nodiscard]] std::vector<std::uint8_t> serialize_attestation(const VerifierAttestation& a);
 [[nodiscard]] Hash256Bytes attestation_hash(const VerifierAttestation& a);

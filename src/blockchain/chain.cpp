@@ -14,12 +14,15 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <set>
 #include <string>
 
 #include "phantomx/blockchain/genesis.hpp"
 #include "phantomx/common/serialization.hpp"
 #include "phantomx/primitives/hash.hpp"
 #include "phantomx/primitives/merkle.hpp"
+#include "phantomx/utxo/commitment.hpp"
 #include "phantomx/utxo/validation.hpp"
 
 namespace phantomx::blockchain {
@@ -98,6 +101,17 @@ Result<ChainDatabase> ChainDatabase::open(const std::filesystem::path& path) {
   c.db_ = std::move(db.value());
   auto init = c.init_schema();
   if (!init.ok()) return init.error();
+  // A persisted checkpoint mismatch always wins. Rebuild the datadir to
+  // genesis on open so the node cannot continue from an untrusted state.
+  if (c.resync_required_unlocked()) {
+    const auto reason_meta = c.get_metadata("resync_reason");
+    const std::string reason = reason_meta.ok() && reason_meta.value().has_value()
+                                   ? *reason_meta.value()
+                                   : "checkpoint mismatch";
+    auto reset = c.trigger_resync(reason);
+    if (!reset.ok()) return reset.error();
+    return c;
+  }
   auto rec = c.recover_after_crash();
   if (!rec.ok()) return rec.error();
   auto gen = c.apply_genesis_if_needed();
@@ -647,7 +661,7 @@ Result<BlockUndoData> ChainDatabase::build_undo(const Block& block) const {
   return undo;
 }
 
-Result<void> ChainDatabase::apply_block(const Block& block) {
+Result<void> ChainDatabase::apply_block_internal(const Block& block) {
   std::scoped_lock lk(*mu_);
   const auto hash = block_hash(block.header);
   auto existing = get_block_index(hash);
@@ -741,6 +755,9 @@ Result<void> ChainDatabase::apply_block(const Block& block) {
 
 Result<void> ChainDatabase::disconnect_block(const Hash256Bytes& hash, bool allow_finalized) {
   std::scoped_lock lk(*mu_);
+  if (resync_required_unlocked()) {
+    return MakeError(ErrorCode::kForbidden, "resync_required: checkpoint mismatch; full resync from genesis pending");
+  }
   auto tip_r = tip();
   if (!tip_r.ok()) return tip_r.error();
   if (!tip_r.value().has_value()) return MakeError(ErrorCode::kInvalidArgument, "no tip to disconnect");
@@ -822,6 +839,35 @@ Result<void> ChainDatabase::disconnect_block(const Hash256Bytes& hash, bool allo
   return Result<void>{};
 }
 
+Result<void> ChainDatabase::apply_block(const Block& block) {
+  std::scoped_lock lk(*mu_);
+  if (!resync_allows_block_unlocked(block)) {
+    return MakeError(ErrorCode::kForbidden,
+                     "resync_required: only blocks continuing the rebuilt genesis tip are accepted");
+  }
+  auto applied = apply_block_internal(block);
+  if (!applied.ok()) return applied;
+
+  // Verify immediately when a block reaches an opted-in checkpoint height.
+  // A mismatch resets the DB to genesis inside verify_checkpoints().
+  // A successful replay at the final checkpoint clears the resync flag.
+  auto status = checkpoint_status();
+  if (!status.ok() || !status.value().enabled) return Result<void>{};
+  auto tip_r = tip();
+  if (!tip_r.ok() || !tip_r.value().has_value()) return Result<void>{};
+  bool relevant = false;
+  for (const auto& entry : status.value().descriptor.checkpoints) {
+    if (entry.height == tip_r.value()->height) { relevant = true; break; }
+  }
+  if (!relevant) return Result<void>{};
+  auto verification = verify_checkpoints();
+  if (!verification.ok()) return verification.error();
+  if (!verification.value().ok) {
+    return MakeError(ErrorCode::kForbidden, verification.value().reason);
+  }
+  return Result<void>{};
+}
+
 Result<UtxoSet> ChainDatabase::load_utxo_set() const {
   std::scoped_lock lk(*mu_);
   UtxoSet set;
@@ -860,6 +906,387 @@ Result<std::optional<UtxoEntry>> ChainDatabase::get_utxo(const OutPoint& outpoin
   e.height = st.value().column_u32(2);
   e.script_pubkey = st.value().column_blob(3);
   return std::optional<UtxoEntry>{e};
+}
+
+Result<std::vector<std::vector<std::uint8_t>>> ChainDatabase::spent_output_scripts() const {
+  std::scoped_lock lk(*mu_);
+  std::vector<std::vector<std::uint8_t>> out;
+  auto st = const_cast<db::SqliteDb&>(db_).prepare("SELECT undo_blob FROM undo;");
+  if (!st.ok()) return st.error();
+  while (true) {
+    auto row = st.value().step();
+    if (!row.ok()) return row.error();
+    if (!row.value()) break;
+    const auto undo_r = decode_undo(st.value().column_blob(0));
+    if (!undo_r.ok()) continue;
+    for (const auto& entry : undo_r.value().spent) out.push_back(entry.utxo.script_pubkey);
+  }
+  return out;
+}
+
+Result<void> ChainDatabase::credit_regtest_utxo(const Hash256Bytes& txid, std::uint32_t vout,
+                                                std::uint64_t amount_atoms,
+                                                const std::vector<std::uint8_t>& script_pubkey,
+                                                std::uint32_t height) {
+  std::scoped_lock lk(*mu_);
+  auto st = db_.prepare("INSERT OR REPLACE INTO utxos(txid,vout,amount,coinbase,height,script_pubkey) VALUES(?,?,?,?,?,?);");
+  if (!st.ok()) return st.error();
+  auto b1 = st.value().bind_text(1, hex_hash(txid)); if (!b1.ok()) return b1.error();
+  auto b2 = st.value().bind_u32(2, vout); if (!b2.ok()) return b2.error();
+  auto b3 = st.value().bind_u64(3, amount_atoms); if (!b3.ok()) return b3.error();
+  auto b4 = st.value().bind_int(4, 0); if (!b4.ok()) return b4.error();
+  auto b5 = st.value().bind_u32(5, height); if (!b5.ok()) return b5.error();
+  auto b6 = st.value().bind_blob(6, script_pubkey); if (!b6.ok()) return b6.error();
+  auto ex = st.value().execute(); if (!ex.ok()) return ex;
+  return Result<void>{};
+}
+
+bool ChainDatabase::resync_required_unlocked() const {
+  auto flag = get_metadata("resync_required");
+  return flag.ok() && flag.value().has_value() && *flag.value() == "true";
+}
+
+Result<bool> ChainDatabase::resync_required() const {
+  std::scoped_lock lk(*mu_);
+  return resync_required_unlocked();
+}
+
+bool ChainDatabase::resync_allows_block_unlocked(const Block& block) const {
+  if (!resync_required_unlocked()) return true;
+  auto tip_r = tip();
+  if (!tip_r.ok()) return false;
+  if (!tip_r.value().has_value()) return block.header.height == 0;
+  return static_cast<std::uint64_t>(block.header.height) ==
+             static_cast<std::uint64_t>(tip_r.value()->height) + 1 &&
+         block.header.prev_hash == tip_r.value()->hash;
+}
+
+Result<bool> ChainDatabase::resync_allows_block(const Block& block) const {
+  std::scoped_lock lk(*mu_);
+  return resync_allows_block_unlocked(block);
+}
+
+Result<void> ChainDatabase::trigger_resync(std::string_view reason) {
+  std::scoped_lock lk(*mu_);
+  db::TransactionGuard tx(db_);
+  auto begin = tx.begin();
+  if (!begin.ok()) return begin;
+
+  auto wipe = db_.exec(
+      "DELETE FROM blocks;"
+      "DELETE FROM utxos;"
+      "DELETE FROM tx_index;"
+      "DELETE FROM undo;"
+      "DELETE FROM snapshots;"
+      "DELETE FROM metadata WHERE key IN ('tip_hash','tip_height','finalized_height','finalized_hash',"
+      "'poi_state_json','assumeutxo.status_json') OR key LIKE 'poi_block_binding_%';");
+  if (!wipe.ok()) { tx.rollback(); return wipe; }
+  auto sr = set_metadata("resync_required", "true");
+  if (!sr.ok()) { tx.rollback(); return sr; }
+  auto reason_set = set_metadata("resync_reason", reason);
+  if (!reason_set.ok()) { tx.rollback(); return reason_set; }
+  auto state_set = set_metadata("assumeutxo.state", "resync_required");
+  if (!state_set.ok()) { tx.rollback(); return state_set; }
+  auto commit = tx.commit();
+  if (!commit.ok()) return commit;
+
+  // Rebuild the trusted local genesis and leave the resync flag set. Peer sync
+  // must restart from height 0; no wallet or RPC path may resume the old tip.
+  return apply_genesis_if_needed();
+}
+
+Result<void> ChainDatabase::configure_checkpoints(const consensus::CheckpointDescriptor& descriptor,
+                                                  bool enabled) {
+  std::scoped_lock lk(*mu_);
+  auto network_meta = get_metadata("network");
+  if (!network_meta.ok()) return network_meta.error();
+  const std::string network = network_meta.value().has_value() ? *network_meta.value() : "regtest";
+  if (descriptor.network != network) {
+    return MakeError(ErrorCode::kConfigError,
+                     "checkpoint network mismatch: descriptor=" + descriptor.network + " datadir=" + network);
+  }
+  auto encoded = consensus::checkpoint_descriptor_to_json(descriptor);
+  if (!encoded.ok()) return encoded.error();
+  auto set_desc = set_metadata("assumeutxo.descriptor_json", encoded.value());
+  if (!set_desc.ok()) return set_desc;
+  auto set_enabled = set_metadata("assumeutxo.enabled", enabled ? "true" : "false");
+  if (!set_enabled.ok()) return set_enabled;
+
+  consensus::CheckpointVerification verification;
+  verification.ok = !enabled;
+  verification.state = enabled ? "pending" : "disabled";
+  if (enabled) verification.reason = "checkpoint configured; awaiting target height";
+  auto status_json = consensus::checkpoint_verification_to_json(verification);
+  if (!status_json.ok()) return status_json.error();
+  auto set_status = set_metadata("assumeutxo.status_json", status_json.value());
+  if (!set_status.ok()) return set_status;
+
+  // Re-running configuration with corrected trusted data is the operator
+  // recovery path while a resync flag is pending; verify_checkpoints() keeps
+  // the flag until the full replay succeeds.
+  if (!enabled) return Result<void>{};
+  auto verified = verify_checkpoints();
+  if (!verified.ok()) return verified.error();
+  if (!verified.value().ok) {
+    return MakeError(ErrorCode::kForbidden, verified.value().reason);
+  }
+  return Result<void>{};
+}
+
+Result<consensus::CheckpointStatus> ChainDatabase::checkpoint_status() const {
+  std::scoped_lock lk(*mu_);
+  consensus::CheckpointStatus status;
+  status.resync_required = resync_required_unlocked();
+
+  auto enabled = get_metadata("assumeutxo.enabled");
+  if (!enabled.ok()) return enabled.error();
+  status.enabled = enabled.value().has_value() && *enabled.value() == "true";
+
+  auto descriptor_json = get_metadata("assumeutxo.descriptor_json");
+  if (!descriptor_json.ok()) return descriptor_json.error();
+  if (descriptor_json.value().has_value()) {
+    auto parsed = consensus::parse_checkpoint_descriptor(*descriptor_json.value());
+    if (parsed.ok()) status.descriptor = std::move(parsed.value());
+  }
+
+  auto status_json = get_metadata("assumeutxo.status_json");
+  if (!status_json.ok()) return status_json.error();
+  if (status_json.value().has_value()) {
+    auto parsed = consensus::parse_checkpoint_verification(*status_json.value());
+    if (parsed.ok()) {
+      status.last_verification = std::move(parsed.value());
+      status.state = status.last_verification.state;
+      status.reason = status.last_verification.reason;
+    }
+  } else {
+    status.state = status.enabled ? "pending" : "disabled";
+  }
+  if (status.resync_required) {
+    auto reason = get_metadata("resync_reason");
+    status.state = "resync_required";
+    if (reason.ok() && reason.value().has_value()) status.reason = *reason.value();
+  }
+  return status;
+}
+
+Result<consensus::CheckpointReplayResult> ChainDatabase::replay_checkpoint_samples(
+    const std::vector<std::uint32_t>& heights) const {
+  std::scoped_lock lk(*mu_);
+  consensus::CheckpointReplayResult result;
+  if (heights.empty()) return result;
+
+  std::set<std::uint32_t> wanted(heights.begin(), heights.end());
+  const std::uint32_t max_height = *wanted.rbegin();
+  auto tip_r = tip();
+  if (!tip_r.ok()) return tip_r.error();
+  if (!tip_r.value().has_value() || tip_r.value()->height < max_height) {
+    return MakeError(ErrorCode::kNotFound,
+                     "checkpoint height not available: requested=" + std::to_string(max_height) +
+                         " tip=" + std::to_string(tip_r.value().has_value() ? tip_r.value()->height : 0));
+  }
+
+  UtxoSet replay_set;
+  Hash256Bytes previous{};
+  std::uint64_t tx_count = 0;
+  for (std::uint32_t height = 0; height <= max_height; ++height) {
+    auto hash_at_height = get_hash_by_height(height);
+    if (!hash_at_height.ok()) return hash_at_height.error();
+    if (!hash_at_height.value().has_value()) {
+      return MakeError(ErrorCode::kNotFound, "missing active block at height " + std::to_string(height));
+    }
+    const auto wanted_hash = *hash_at_height.value();
+    auto block_r = read_block(wanted_hash);
+    if (!block_r.ok()) return block_r.error();
+    const auto& block = block_r.value();
+    if (block_hash(block.header) != wanted_hash) {
+      return MakeError(ErrorCode::kIoError, "replay block hash mismatch at height " + std::to_string(height));
+    }
+    if (block.header.height != height) {
+      return MakeError(ErrorCode::kIoError, "replay block height mismatch at " + std::to_string(height));
+    }
+    if (block.header.prev_hash != previous) {
+      return MakeError(ErrorCode::kIoError, "replay chain continuity mismatch at " + std::to_string(height));
+    }
+
+    std::vector<Hash256Bytes> txids;
+    txids.reserve(block.transactions.size());
+    for (const auto& tx : block.transactions) {
+      auto basic = validate_transaction_basic(tx);
+      if (!basic.ok) return basic.error;
+      txids.push_back(txid(tx));
+    }
+    if (merkle_root(std::move(txids)) != block.header.merkle_root) {
+      return MakeError(ErrorCode::kIoError, "replay merkle mismatch at height " + std::to_string(height));
+    }
+
+    for (std::size_t i = 1; i < block.transactions.size(); ++i) {
+      auto validated = validate_transaction(block.transactions[i], replay_set, true, height);
+      if (!validated.ok) return validated.error;
+    }
+    for (std::size_t i = 1; i < block.transactions.size(); ++i) {
+      for (const auto& in : block.transactions[i].inputs) replay_set.spend(in.prevout);
+    }
+    for (const auto& tx : block.transactions) {
+      const auto tid = txid(tx);
+      for (std::uint32_t vout = 0; vout < tx.outputs.size(); ++vout) {
+        UtxoEntry entry;
+        entry.amount_atoms = tx.outputs[vout].amount_atoms;
+        entry.script_pubkey = tx.outputs[vout].script_pubkey;
+        entry.coinbase = tx.kind == kTxKindCoinbase;
+        entry.height = height;
+        OutPoint outpoint;
+        outpoint.txid = tid;
+        outpoint.vout = vout;
+        replay_set.add(outpoint, std::move(entry));
+      }
+    }
+    tx_count += block.transactions.size();
+
+    if (wanted.count(height) != 0) {
+      consensus::CheckpointSample sample;
+      sample.height = height;
+      sample.timestamp = block.header.timestamp;
+      sample.tx_count = tx_count;
+      sample.hash_serialized = utxo::utxo_set_commitment_hex(replay_set);
+      sample.blockhash = hex_hash(wanted_hash);
+      result.samples.push_back(std::move(sample));
+    }
+    previous = wanted_hash;
+  }
+  result.utxos = std::move(replay_set);
+  result.tx_count = tx_count;
+  return result;
+}
+
+Result<consensus::CheckpointVerification> ChainDatabase::verify_checkpoints() {
+  std::scoped_lock lk(*mu_);
+  consensus::CheckpointVerification result;
+  auto persist = [&](const consensus::CheckpointVerification& value) -> Result<void> {
+    auto encoded = consensus::checkpoint_verification_to_json(value);
+    if (!encoded.ok()) return encoded.error();
+    return set_metadata("assumeutxo.status_json", encoded.value());
+  };
+
+  // A pending resync is not a reason to skip verification. The node replays
+  // from genesis and clears the flag only after every reached checkpoint
+  // matches the trusted local descriptor.
+  const bool clearing_resync = resync_required_unlocked();
+  auto resync_reason = [&]() -> std::string {
+    auto reason = get_metadata("resync_reason");
+    return reason.ok() && reason.value().has_value() ? *reason.value() : "checkpoint mismatch";
+  };
+
+  auto status = checkpoint_status();
+  if (!status.ok()) return status.error();
+  if (!status.value().enabled) {
+    result.ok = true;
+    result.state = clearing_resync ? "resync_required" : "disabled";
+    if (clearing_resync) result.reason = resync_reason();
+    auto written = persist(result);
+    if (!written.ok()) return written.error();
+    return result;
+  }
+
+  const auto& descriptor = status.value().descriptor;
+  auto network_meta = get_metadata("network");
+  if (!network_meta.ok()) return network_meta.error();
+  const std::string network = network_meta.value().has_value() ? *network_meta.value() : "regtest";
+  if (descriptor.network != network) {
+    return MakeError(ErrorCode::kConfigError, "checkpoint network mismatch");
+  }
+
+  auto tip_r = tip();
+  if (!tip_r.ok()) return tip_r.error();
+  const std::uint32_t tip_height = tip_r.value().has_value() ? tip_r.value()->height : 0;
+  std::vector<consensus::CheckpointEntry> targets;
+  for (const auto& entry : descriptor.checkpoints) {
+    if (entry.height <= tip_height) targets.push_back(entry);
+  }
+  if (targets.empty()) {
+    result.ok = true;
+    result.state = clearing_resync ? "resync_required" : "pending";
+    result.reason = clearing_resync ? resync_reason() : "checkpoint height not reached";
+    auto written = persist(result);
+    if (!written.ok()) return written.error();
+    return result;
+  }
+
+  std::map<std::uint32_t, consensus::ChainTxDataRow> tx_data;
+  for (const auto& row : descriptor.chain_tx_data) tx_data[row.height] = row;
+  std::vector<std::uint32_t> heights;
+  for (const auto& entry : targets) {
+    if (tx_data.count(entry.height) == 0) {
+      return MakeError(ErrorCode::kConfigError,
+                       "checkpoint missing chainTxData row at height " + std::to_string(entry.height));
+    }
+    heights.push_back(entry.height);
+  }
+
+  auto replay = replay_checkpoint_samples(heights);
+  if (!replay.ok()) return replay.error();
+  result.observed = replay.value().samples;
+  std::map<std::uint32_t, const consensus::CheckpointSample*> observed;
+  for (const auto& sample : result.observed) observed[sample.height] = &sample;
+
+  std::string mismatch;
+  for (const auto& entry : targets) {
+    const auto it = observed.find(entry.height);
+    if (it == observed.end()) {
+      mismatch = "missing replay sample at height " + std::to_string(entry.height);
+      break;
+    }
+    const auto& sample = *it->second;
+    const auto& row = tx_data.at(entry.height);
+    if (sample.blockhash != entry.blockhash) {
+      mismatch = "checkpoint blockhash mismatch at height " + std::to_string(entry.height);
+    } else if (sample.tx_count != entry.m_chain_tx_count) {
+      mismatch = "checkpoint m_chain_tx_count mismatch at height " + std::to_string(entry.height);
+    } else if (sample.hash_serialized != entry.hash_serialized) {
+      mismatch = "checkpoint hash_serialized mismatch at height " + std::to_string(entry.height);
+    } else if (row.timestamp != sample.timestamp || row.tx_count != sample.tx_count) {
+      mismatch = "checkpoint chainTxData mismatch at height " + std::to_string(entry.height);
+    }
+    if (!mismatch.empty()) break;
+  }
+
+  if (!mismatch.empty()) {
+    result.ok = false;
+    result.state = "resync_required";
+    result.reason = mismatch + "; full resync from genesis required";
+    auto written = persist(result);
+    if (!written.ok()) return written.error();
+    auto reset = trigger_resync(result.reason);
+    if (!reset.ok()) return reset.error();
+    // trigger_resync clears status_json; write the diagnostic after the reset.
+    written = persist(result);
+    if (!written.ok()) return written.error();
+    return result;
+  }
+
+  result.ok = true;
+  const bool all_checkpoints_reached = !descriptor.checkpoints.empty() &&
+      tip_height >= descriptor.checkpoints.back().height;
+  if (clearing_resync && !all_checkpoints_reached) {
+    // Intermediate checkpoints passed, but the full replay is not complete.
+    result.state = "resync_required";
+    result.reason = resync_reason();
+    auto written = persist(result);
+    if (!written.ok()) return written.error();
+    return result;
+  }
+  if (clearing_resync) {
+    auto cleared = db_.exec(
+        "DELETE FROM metadata WHERE key IN ('resync_required','resync_reason','assumeutxo.state');");
+    if (!cleared.ok()) return cleared.error();
+    result.state = "validated";
+    result.reason = "full resync from genesis completed; checkpoints revalidated";
+  } else {
+    result.state = "validated";
+    result.reason.clear();
+  }
+  auto written = persist(result);
+  if (!written.ok()) return written.error();
+  return result;
 }
 
 Result<void> ChainDatabase::recover_after_crash() {
@@ -986,7 +1413,8 @@ Result<void> ChainDatabase::apply_genesis_if_needed() {
   auto g = genesis_block(net);
   auto w = write_block(g);
   if (!w.ok()) return w;
-  return apply_block(g);
+  // Genesis is trusted local configuration, never subject to checkpoint gating.
+  return apply_block_internal(g);
 }
 
 }  // namespace phantomx::blockchain

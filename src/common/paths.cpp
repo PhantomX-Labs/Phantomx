@@ -122,20 +122,20 @@ Result<Network> resolve_network(bool testnet_flag, bool regtest_flag,
 
 std::uint16_t default_rpc_port(Network network) noexcept {
   switch (network) {
-    case Network::kMainnet: return 8741;
-    case Network::kTestnet: return 18741;
-    case Network::kRegtest: return 18841;
+    case Network::kMainnet: return 8740;
+    case Network::kTestnet: return 18740;
+    case Network::kRegtest: return 28740;
   }
-  return 8741;
+  return 8740;
 }
 
 std::uint16_t default_p2p_port(Network network) noexcept {
   switch (network) {
-    case Network::kMainnet: return 18444;
-    case Network::kTestnet: return 28444;
-    case Network::kRegtest: return 38444;
+    case Network::kMainnet: return 8742;
+    case Network::kTestnet: return 18742;
+    case Network::kRegtest: return 28742;
   }
-  return 18444;
+  return 8742;
 }
 
 std::string generate_rpc_secret() {
@@ -177,7 +177,14 @@ std::string render_default_config_template(const ConfigTemplateOptions& options)
   oss << "# =========================\n";
   oss << "# P2P\n";
   oss << "# =========================\n";
-  oss << "#port=" << options.p2pport << "\n\n";
+  oss << "#port=" << options.p2pport << "\n";
+  oss << "# Mainnet uses compiled chain-parameter seeds automatically:\n";
+  oss << "# explorer.phantomx.biz.id:" << options.p2pport << "\n";
+  oss << "# pool.phantomx.biz.id:" << options.p2pport << "\n";
+  oss << "# node.phantomx.biz.id:" << options.p2pport << "\n";
+  oss << "# Override with a comma-separated list if needed:\n";
+  oss << "#seednode=node.example.com:" << options.p2pport << "\n";
+  oss << "#p2p.discover=true\n\n";
   oss << "# =========================\n";
   oss << "# Logging\n";
   oss << "# =========================\n";

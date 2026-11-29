@@ -249,8 +249,23 @@ void P2PNode::accept_loop() {
     peer->last_msg = peer->info.connected_at;
     peer->window_start = peer->info.connected_at;
     set_recv_timeout(cfd, config_.handshake_timeout_ms);
-    add_peer(peer);
-    peer->thread = std::thread([this, peer] { peer_loop(peer); });
+    // Publish the peer and assign its worker thread under one lock. Otherwise
+    // maintenance/shutdown can remove the peer between add_peer() and thread
+    // assignment, leaving a joinable thread outside every tracked collection.
+    bool started = false;
+    {
+      std::scoped_lock lock(mu_);
+      if (running_.load()) {
+        try {
+          peers_[peer->id] = peer;
+          peer->thread = std::thread([this, peer] { peer_loop(peer); });
+          started = true;
+        } catch (...) {
+          peers_.erase(peer->id);
+        }
+      }
+    }
+    if (!started) close_socket(cfd);
   }
 }
 
@@ -301,9 +316,9 @@ Result<void> P2PNode::connect(const std::string& host, std::uint16_t port) {
   peer->info.last_seen = peer->info.connected_at;
   peer->last_msg = peer->info.connected_at;
   peer->window_start = peer->info.connected_at;
-  add_peer(peer);
 
-  // Send hello
+  // Send hello before publishing the peer. Maintenance and shutdown must not
+  // observe a peer whose worker thread has not been assigned yet.
   HelloMessage hello;
   hello.network_magic = config_.network_magic;
   hello.protocol_version = config_.protocol_version;
@@ -314,9 +329,20 @@ Result<void> P2PNode::connect(const std::string& host, std::uint16_t port) {
   hello.listen_port = bound_port_;
   Message msg{config_.network_magic, MessageType::kHello, encode_hello(hello)};
   auto sent = send_message(peer, msg);
-  if (!sent.ok()) { remove_peer(peer->id, "hello send failed"); return sent; }
+  if (!sent.ok()) { close_socket(peer->fd); return sent; }
 
-  peer->thread = std::thread([this, peer] { peer_loop(peer); });
+  std::scoped_lock lock(mu_);
+  if (!running_.load()) {
+    close_socket(peer->fd);
+    return MakeError(ErrorCode::kIoError, "node stopped before peer start");
+  }
+  try {
+    peers_[peer->id] = peer;
+    peer->thread = std::thread([this, peer] { peer_loop(peer); });
+  } catch (...) {
+    close_socket(peer->fd);
+    return MakeError(ErrorCode::kIoError, "peer thread start failed");
+  }
   return Result<void>{};
 }
 
@@ -458,6 +484,18 @@ void P2PNode::handle_message(PeerPtr peer, const Message& msg) {
       const bool is_bft_block = msg.type == MessageType::kBftBlock;
       auto blk = deserialize_block(msg.payload);
       if (!blk.ok()) { score_peer(peer, kScoreInvalidMessage, true, false, false); return; }
+      // During a checkpoint resync only the contiguous tip extension is
+      // accepted; stale locator/history blocks are ignored until replay
+      // reaches the trusted checkpoint heights.
+      const auto allowed = chain_->resync_allows_block(blk.value());
+      if (!allowed.ok() || !allowed.value()) return;
+      auto apply_imported_block = [&]() {
+        auto applied = chain_->apply_block(blk.value());
+        if (!applied.ok()) {
+          const auto required = chain_->resync_required();
+          if (required.ok() && required.value() && mempool_) mempool_->clear();
+        }
+      };
       {
         std::scoped_lock lock(mu_);
         if (blk.value().header.height > peer->info.observed_height) {
@@ -473,10 +511,10 @@ void P2PNode::handle_message(PeerPtr peer, const Message& msg) {
         auto tip = chain_->tip();
         if (tip.ok() && tip.value().has_value()) {
           if (!is_bft_block && blk.value().header.prev_hash == tip.value()->hash && blk.value().header.height == tip.value()->height + 1) {
-            (void)chain_->apply_block(blk.value());
+            apply_imported_block();
           }
         } else if (!is_bft_block && blk.value().header.height == 0) {
-          (void)chain_->apply_block(blk.value());
+          apply_imported_block();
         }
         score_peer(peer, kScoreGoodMessage);
         std::vector<InventoryItem> inv{{InventoryType::kBlock, h}};
@@ -498,6 +536,8 @@ void P2PNode::handle_message(PeerPtr peer, const Message& msg) {
       if (!txr.ok()) { score_peer(peer, kScoreInvalidMessage, true, false, false); return; }
       const auto h = txid(txr.value());
       if (!seen_or_mark(h)) { score_peer(peer, kScoreGoodMessage); return; }
+      const auto resync = chain_ ? chain_->resync_required() : Result<bool>{false};
+      if (resync.ok() && resync.value()) return;
       if (mempool_ && chain_) {
         auto utxos = chain_->load_utxo_set();
         if (utxos.ok()) {
@@ -766,6 +806,17 @@ void P2PNode::handle_get_data(PeerPtr peer, const std::vector<InventoryItem>& it
 
 void P2PNode::handle_get_headers(PeerPtr peer) {
   if (!chain_) return;
+  const auto resync = chain_->resync_required();
+  if (resync.ok() && resync.value()) {
+    // Do not advertise a stale locator while replaying from genesis.
+    std::vector<InventoryItem> inv;
+    auto genesis = chain_->get_hash_by_height(0);
+    if (genesis.ok() && genesis.value().has_value()) {
+      inv.push_back({InventoryType::kBlock, genesis.value().value()});
+    }
+    (void)send_message(peer, Message{config_.network_magic, MessageType::kHeaders, encode_inv(inv)});
+    return;
+  }
   auto tip = chain_->tip();
   if (!tip.ok() || !tip.value().has_value()) return;
   // send active chain hashes from genesis upward (simple foundation sync)
@@ -819,12 +870,12 @@ void P2PNode::remove_peer(std::uint64_t id, std::string_view /*reason*/) {
   peer->alive = false;
   close_socket(peer->fd);
   peer->fd = kInvalidSocket;
-  if (peer->thread.joinable() && std::this_thread::get_id() != peer->thread.get_id()) {
+  if (peer->thread.joinable()) {
+    // A peer loop may remove itself. Moving the still-joinable thread object
+    // into the zombie list lets stop()/maintenance join it from another thread
+    // instead of detaching a thread that still captures this node.
     std::scoped_lock lock(mu_);
     zombie_threads_.push_back(std::move(peer->thread));
-  } else if (peer->thread.joinable()) {
-    // self-exiting thread: detach as last resort; should be rare
-    peer->thread.detach();
   }
 }
 
@@ -1133,6 +1184,45 @@ void P2PNode::maintenance_loop() {
         if (!connected) (void)(void)connect(seed.host, seed.port);
       }
     }
+
+    // Dial a bounded number of addresses learned from ADDR messages so nodes
+    // that share a seed can form a mesh without manual addnode commands.
+    if (running_.load() && config_.discover_peers) {
+      std::size_t attempted = 0;
+      for (const auto& candidate : known_addresses()) {
+        if (!running_.load() || attempted >= config_.max_discovery_dials_per_tick) break;
+        if (candidate.host.empty() || candidate.port == 0) continue;
+        if ((candidate.host == "127.0.0.1" || candidate.host == "::1" || candidate.host == "localhost") &&
+            candidate.port == bound_port_) {
+          continue;
+        }
+        const auto key = candidate.host + ":" + std::to_string(candidate.port);
+        bool connected = false;
+        bool cooled_down = false;
+        {
+          std::scoped_lock lock(mu_);
+          for (const auto& [_, p] : peers_) {
+            if (p->info.host == candidate.host &&
+                (p->info.port == candidate.port || p->info.listen_port == candidate.port)) {
+              connected = true;
+              break;
+            }
+          }
+          const auto it = discovery_last_attempt_.find(key);
+          if (it != discovery_last_attempt_.end() &&
+              now - it->second < std::chrono::seconds(30)) {
+            cooled_down = true;
+          }
+          if (!connected && !cooled_down) discovery_last_attempt_[key] = now;
+        }
+        if (connected || cooled_down) continue;
+        const auto result = connect(candidate.host, candidate.port);
+        std::clog << "{\"event\":\"p2p_discovery_dial\",\"target\":\"" << key
+                  << "\",\"result\":\"" << (result.ok() ? "ok" : "failed") << "\"}" << std::endl;
+        ++attempted;
+      }
+    }
+
     // Ping ready peers for latency measurement (Phase B)
     if (running_.load()) {
       std::vector<PeerPtr> ready;

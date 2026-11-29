@@ -82,6 +82,10 @@ qint64 WalletBridge::nodeEtaSeconds() const { return service_ ? service_->nodeEt
 qint64 WalletBridge::nodeLastBlockMs() const { return service_ ? service_->lastNodeBlockMs() : 0; }
 qint64 WalletBridge::nodeLastSyncMs() const { return service_ ? service_->lastSuccessfulSyncMs() : 0; }
 
+bool WalletBridge::resyncRequired() const { return service_ && service_->resyncRequired(); }
+QString WalletBridge::checkpointState() const { return service_ ? service_->checkpointState() : QStringLiteral("disabled"); }
+QString WalletBridge::resyncReason() const { return service_ ? service_->resyncReason() : QString(); }
+
 bool WalletBridge::hideBalance() const { return hideBalance_; }
 
 void WalletBridge::setHideBalance(bool hide) {
@@ -345,16 +349,15 @@ void WalletBridge::stopPoi() {
 }
 
 void WalletBridge::applyPoiSettings(bool enabled, int bandwidthValue, const QString& bandwidthUnit, const QString& domain,
-                                    const QString& poolApiUrl, const QString& workerName, const QString& poolAuthToken) {
+                                    const QString& workerName) {
   if (!service_) return;
   MiningSettings s = service_->miningSettings();
   s.enabled = enabled;
   s.bandwidthValue = static_cast<quint64>(qMax(1, bandwidthValue));
   s.bandwidthUnit = bandwidthUnit.toUpper();
+  // Only the pool domain is user-configurable; the API URL is derived.
   s.domain = domain.trimmed();
-  s.poolApiUrl = poolApiUrl.trimmed();
   s.workerName = workerName.trimmed();
-  if (!poolAuthToken.trimmed().isEmpty()) s.poolAuthToken = poolAuthToken.trimmed();
   service_->setMiningSettings(s);
   refreshPoiState();
   emit stateChanged();

@@ -31,4 +31,9 @@ namespace phantomx::rpc {
                                                        std::function<std::array<std::uint8_t, 32>(std::uint64_t, std::uint64_t)> proposer_selector = nullptr,
                                                        phantomx::Network network = phantomx::Network::kRegtest);
 
+// Stops and joins the pool-authorized producer thread. Node daemons normally
+// exit with the process; isolated regtest harnesses call this before destroying
+// the ChainDatabase/P2PNode objects captured by the producer.
+void stop_poi_producer();
+
 }  // namespace phantomx::rpc

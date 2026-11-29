@@ -1,7 +1,11 @@
 #include "phantomx/blockchain/genesis.hpp"
 
+#include <algorithm>
+#include <array>
 #include <string>
 
+#include "phantomx/primitives/bech32m.hpp"
+#include "phantomx/primitives/hash.hpp"
 #include "phantomx/primitives/merkle.hpp"
 
 namespace phantomx {
@@ -54,11 +58,33 @@ std::string_view address_hrp(Network network) {
   return "phantomx";
 }
 
+namespace {
+constexpr char kBootstrapVerifierPubkeyHex[] =
+    "9413806b38bf15224e674613a0f800ca9ae66ce1bf1f263ddb6132c37e857263";
+}  // namespace
+
+std::array<std::uint8_t, 32> bootstrap_verifier_node_pubkey() {
+  std::array<std::uint8_t, 32> out{};
+  std::vector<std::uint8_t> bytes;
+  if (from_hex(kBootstrapVerifierPubkeyHex, bytes) && bytes.size() == out.size()) {
+    std::copy(bytes.begin(), bytes.end(), out.begin());
+  }
+  return out;
+}
+
+std::string bootstrap_verifier_address(Network network) {
+  const auto encoded = encode_phantomx_address(
+      address_hrp(network), 0, bootstrap_verifier_node_pubkey());
+  return encoded.ok() ? encoded.value() : std::string{};
+}
+
 Block genesis_block(Network network) {
   Block b;
   b.header.version = kBlockVersionV1;
   b.header.prev_hash = Hash256Bytes{};
-  b.header.timestamp = (network == Network::kMainnet) ? 1767225600ULL : (network == Network::kTestnet ? 1767225601ULL : 1767225602ULL);
+  b.header.timestamp = (network == Network::kMainnet) ? 1767225600ULL
+                     : (network == Network::kTestnet) ? 1767225601ULL
+                                                      : kRegtestGenesisTimestamp;
   b.header.height = 0;
   b.header.nonce = 0;
   b.header.bits = 0x1d00ffffu;

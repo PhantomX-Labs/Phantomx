@@ -94,6 +94,15 @@ Production should persist audit logs append-only and protect them from tampering
 - `getblockhash`
 - `gettransaction`
 - `sendrawtransaction`
+- `getcheckpointstatus` — opt-in checkpoint descriptor, state, reason, and last verification
+- `verifycheckpoints` — replay active chain from genesis and verify all reached checkpoints
+
+`getblockchaininfo` also reports `assumeutxo_enabled`, `assumeutxo_state`,
+`assumeutxo_reason`, `assumeutxo_height`, and `resync_required`. All RPC result
+values are strings. When `resync_required=true`, `generatetoaddress`,
+`generateblock`, `produce_attested_block`, and `submitblock` return `forbidden`.
+Peer block import remains allowed only when it continues the rebuilt genesis
+tip; the flag clears after the full replay passes every checkpoint.
 
 ### Wallet RPC
 - `getnewaddress`

@@ -5,14 +5,18 @@ add_executable(phantomx_unit_tests
   unit/test_serialization.cpp
   unit/test_cli.cpp
   unit/test_protocol_vectors.cpp
+  unit/test_chainparams.cpp
   unit/test_crypto.cpp
   unit/test_utxo.cpp
   unit/test_database.cpp
   unit/test_poi.cpp
   unit/test_consensus.cpp
+  unit/test_checkpoint.cpp
   unit/test_rewards.cpp
   unit/test_property.cpp
   unit/test_pool.cpp
+  unit/test_pool_allocation.cpp
+  unit/test_d14_regtest.cpp
   unit/test_rpc.cpp
 )
 target_link_libraries(phantomx_unit_tests PRIVATE PhantomX::common)
@@ -20,7 +24,9 @@ target_include_directories(phantomx_unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DI
 target_compile_definitions(phantomx_unit_tests PRIVATE
   PHANTOMX_TEST_POI_DEV_CONF="${CMAKE_CURRENT_SOURCE_DIR}/config/poi-dev.conf"
   PHANTOMX_TEST_POI_PROD_CONF="${CMAKE_CURRENT_SOURCE_DIR}/config/poi-prod.conf"
-  PHANTOMX_TEST_POI_SESSION_CONF="${CMAKE_CURRENT_SOURCE_DIR}/config/poi-session.conf")
+  PHANTOMX_TEST_POI_SESSION_CONF="${CMAKE_CURRENT_SOURCE_DIR}/config/poi-session.conf"
+  PHANTOMX_TEST_POI_D14_CONF="${CMAKE_CURRENT_SOURCE_DIR}/config/poi-d14.conf"
+  PHANTOMX_TEST_POI_D14_REWARD_CONF="${CMAKE_CURRENT_SOURCE_DIR}/config/poi-d14-reward.conf")
 target_compile_features(phantomx_unit_tests PRIVATE cxx_std_20)
 phantomx_apply_warnings(phantomx_unit_tests)
 add_test(NAME phantomx.unit COMMAND phantomx_unit_tests)

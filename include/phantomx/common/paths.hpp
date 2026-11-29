@@ -23,8 +23,8 @@ struct ConfigTemplateOptions {
   std::string rpcuser = "phantomxrpc";
   std::string rpcpassword;
   std::string rpctoken;
-  std::uint16_t rpcport = 8741;
-  std::uint16_t p2pport = 18444;
+  std::uint16_t rpcport = 8740;
+  std::uint16_t p2pport = 8742;
 };
 
 [[nodiscard]] std::filesystem::path default_data_root();

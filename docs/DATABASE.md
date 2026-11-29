@@ -21,7 +21,7 @@ This document describes the foundation blockchain storage for PhantomX: block st
 
 SQLite database (WAL mode, `synchronous=FULL`, `foreign_keys=ON`):
 
-- `metadata(key PRIMARY KEY, value)` — chain tip, network, finalized height, schema/version markers.
+- `metadata(key PRIMARY KEY, value)` — chain tip, network, finalized height, schema/version markers, opt-in checkpoint descriptor/status, and persistent `resync_required` flag.
 - `blocks(hash PRIMARY KEY, height, prev_hash, timestamp, header_blob, block_blob, active)` — block store + index fields.
 - `utxos(txid, vout, amount, coinbase, height, script_pubkey, PRIMARY KEY(txid,vout))` — current chainstate UTXO set.
 - `tx_index(txid PRIMARY KEY, block_hash, tx_index)` — transaction location index.
@@ -42,6 +42,9 @@ SQLite database (WAL mode, `synchronous=FULL`, `foreign_keys=ON`):
 | Backup | `ChainDatabase::backup` | SQLite online backup API |
 | Restore | `ChainDatabase::restore` | Verifies backup, replaces DB file, reopens and recovers |
 | Snapshot verification | `ChainDatabase::create_snapshot`, `verify_snapshot` | Snapshot is backup with metadata; verify checks integrity |
+| Checkpoint configuration | `ChainDatabase::configure_checkpoints` | Opt-in, local descriptor only; never learned from peers |
+| Checkpoint verification | `ChainDatabase::verify_checkpoints`, `replay_checkpoint_samples` | Replays active chain from genesis; verifies block hash, cumulative tx count, and canonical UTXO commitment |
+| Resync state | `ChainDatabase::resync_required`, `resync_allows_block` | Persistent mismatch flag; only contiguous genesis-sourced blocks are accepted until replay revalidates checkpoints |
 
 ## Finality & Disconnect
 
@@ -50,9 +53,10 @@ Disconnect is allowed only for the current tip. If `metadata.finalized_height` i
 ## Recovery & Consistency
 
 - SQLite WAL + `synchronous=FULL` provides atomic commit durability.
-- `open()` initializes schema, runs recovery, and applies genesis if needed.
+- `open()` initializes schema, runs recovery, and applies genesis if needed. If `resync_required=true`, it rebuilds to genesis before returning.
 - `recover_after_crash()` performs `PRAGMA integrity_check` and confirms tip points to an active indexed block.
 - `verify_database()` walks active chain from tip to genesis, checking hashes and continuity.
+- A checkpoint mismatch stores `resync_required=true`, clears the applied chain, restores genesis, and accepts only blocks that extend that genesis tip. Wallet/Qt forces a full wallet scan and shows the resync warning; local production and transaction admission stay blocked until every reached checkpoint revalidates. Peers cannot supply a competing checkpoint.
 
 ## Limitations (Foundation)
 
@@ -68,3 +72,9 @@ Disconnect is allowed only for the current tip. If `metadata.finalized_height` i
 - `include/phantomx/blockchain/chain.hpp`
 - `src/blockchain/chain.cpp`
 - `tests/unit/test_database.cpp`
+- `include/phantomx/consensus/checkpoint.hpp`
+- `src/consensus/checkpoint.cpp`
+- `include/phantomx/utxo/commitment.hpp`
+- `src/utxo/commitment.cpp`
+- `apps/phantomx-checkpoint/main.cpp`
+- `tests/unit/test_checkpoint.cpp`

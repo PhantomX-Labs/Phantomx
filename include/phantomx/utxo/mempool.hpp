@@ -27,6 +27,7 @@ class Mempool {
   [[nodiscard]] std::optional<MempoolEntry> get(const Hash256Bytes& txid_hash) const;
   [[nodiscard]] bool spends_outpoint(const OutPoint& outpoint) const;
   void remove(const Hash256Bytes& txid_hash);
+  void clear() noexcept;
   [[nodiscard]] std::size_t size() const noexcept { return txs_.size(); }
   [[nodiscard]] const std::unordered_map<std::string, MempoolEntry>& entries() const noexcept { return txs_; }
 

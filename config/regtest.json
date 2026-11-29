@@ -20,14 +20,14 @@
     "network_magic": "0x52505801",
     "default_p2p_port": 28742,
     "default_rpc_port": 28740,
-    "target_block_time_seconds": 1
+    "target_block_time_seconds": 2
   },
   "tokenomics": {
     "decimals": 8,
     "atom_name": "phx_atom",
     "initial_block_reward_atoms": 2500000000,
-    "halving_interval_blocks": 2100000,
-    "theoretical_max_supply_atoms": 10500000000000000,
+    "halving_interval_blocks": 40,
+    "theoretical_max_supply_atoms": 200000000000,
     "premine_atoms": 0,
     "subsidy_split": {
       "poi_contributors_percent": 90,
@@ -37,11 +37,11 @@
   "genesis": {
     "version": 1,
     "height": 0,
-    "timestamp": 1767225602,
+    "timestamp": 1795965844,
     "bits": "0x1d00ffff",
     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
     "merkle_root": "61a0774e1ad61becf01e38ed7b70600d446e9728c9da01a8ae06503d55e232bf",
-    "block_hash": "849ec5b41b3b7597c5e7e429c17826524498fb91b63c65f705a07f13477e8180",
+    "block_hash": "d74c0fbcfd2adeb9111456da4dbc3591f11b3359d6868e4140406e482a3d7634",
     "coinbase_txid": "61a0774e1ad61becf01e38ed7b70600d446e9728c9da01a8ae06503d55e232bf",
     "message": "PhantomX Genesis regtest"
   }

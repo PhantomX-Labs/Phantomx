@@ -148,6 +148,7 @@ add_library(phantomx_common
   src/database/sqlite_db.cpp
   src/network/protocol.cpp
   src/network/peer.cpp
+  src/network/chainparams.cpp
   src/network/node.cpp
   src/network/socket_io.cpp
   src/poi/measurement/measurement.cpp
@@ -158,12 +159,15 @@ add_library(phantomx_common
   src/poi/simulator.cpp
   src/poi/identity/identity.cpp
   src/poi/anti_sybil/anti_sybil.cpp
+  src/poi/verifier_eligibility.cpp
   src/verifier/registry.cpp
   src/verifier/assignment.cpp
   src/verifier/service.cpp
   src/consensus/consensus.cpp
   src/consensus/bft.cpp
   src/consensus/bft_config.cpp
+  src/consensus/slot_allocation.cpp
+  src/consensus/checkpoint.cpp
   src/consensus/pow.cpp
   src/aggregator/aggregator.cpp
   src/rewards/rewards.cpp
@@ -172,6 +176,7 @@ add_library(phantomx_common
   src/rpc/http_server.cpp
   src/rpc/node_handlers.cpp
   src/utxo/utxo.cpp
+  src/utxo/commitment.cpp
   src/utxo/validation.cpp
   src/utxo/mempool.cpp
   src/utxo/tx_builder.cpp
@@ -250,6 +255,7 @@ endfunction()
 
 phantomx_add_executable(phantomxd src/daemon/main.cpp)
 phantomx_add_executable(phantomx-cli apps/phantomx-cli/main.cpp)
+phantomx_add_executable(phantomx-checkpoint apps/phantomx-checkpoint/main.cpp)
 phantomx_add_executable(phantomx-wallet apps/phantomx-wallet/main.cpp)
 phantomx_add_executable(phantomx-poi src/poi/main.cpp)
 phantomx_add_executable(phantomx-pool apps/phantomx-pool/main.cpp)

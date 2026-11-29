@@ -42,7 +42,8 @@ PHX_TEST(genesis_testnet_regtest_vectors) {
   const auto t = phantomx::genesis_block(phantomx::Network::kTestnet);
   const auto r = phantomx::genesis_block(phantomx::Network::kRegtest);
   PHX_EXPECT(phantomx::to_hex(phantomx::block_hash(t.header)) == "98a75772b9ab585f158a1b98adace23c19bb980838c026560cc1e8f8ae165569");
-  PHX_EXPECT(phantomx::to_hex(phantomx::block_hash(r.header)) == "849ec5b41b3b7597c5e7e429c17826524498fb91b63c65f705a07f13477e8180");
+  PHX_EXPECT_EQ(static_cast<long long>(r.header.timestamp), 1795965844LL);
+  PHX_EXPECT(phantomx::to_hex(phantomx::block_hash(r.header)) == "d74c0fbcfd2adeb9111456da4dbc3591f11b3359d6868e4140406e482a3d7634");
 }
 
 PHX_TEST(merkle_root_vectors) {

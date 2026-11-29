@@ -100,6 +100,9 @@ Rectangle {
 
     function nodeState() {
         if (!walletBridge) return { text: "Unavailable", tone: "info", animating: false, valid: false }
+        if (walletBridge.resyncRequired) {
+            return { text: "Resync required", tone: "error", animating: false, valid: false }
+        }
         if (!walletBridge.online && !walletBridge.usingLocalData) {
             return { text: "Offline", tone: "error", animating: false, valid: false }
         }
@@ -222,6 +225,12 @@ Rectangle {
                         metric(qsTr("Last block"), agoText(walletBridge ? walletBridge.nodeLastBlockMs : 0), "info"),
                         metric(qsTr("Last successful sync"), agoText(walletBridge ? walletBridge.nodeLastSyncMs : 0), "info")
                     ]
+                    if (walletBridge && walletBridge.resyncRequired) {
+                        rows.push(message(qsTr("Checkpoint mismatch: full resync from genesis required"), "error"))
+                        if (walletBridge.resyncReason && walletBridge.resyncReason.length > 0) {
+                            rows.push(message(walletBridge.resyncReason, "error"))
+                        }
+                    }
                     if (!live && walletBridge && !walletBridge.online && !walletBridge.usingLocalData) {
                         rows.push(message(qsTr("Live data: Waiting for node connection"), "error"))
                     }

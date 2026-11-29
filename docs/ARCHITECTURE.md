@@ -262,7 +262,7 @@ proposer = weighted_select(eligible_validator_set, seed_r)
 
 - Rotation at epoch boundaries based on finalized state.
 - Join/leave/rotation requests become active only after finality and activation delay.
-- Recovery: nodes resync from finalized checkpoints/QCs; state replay must reproduce identical UTXO root and consensus metadata.
+- Recovery: nodes resync from finalized checkpoints/QCs; state replay must reproduce identical UTXO root and consensus metadata. `phantomx::utxo::utxo_set_commitment` is the canonical sorted UTXO-set commitment used by the opt-in checkpoint sample; a mismatch persists `resync_required` and rebuilds to genesis.
 
 ### 6.9 Safety and Liveness Assumptions
 

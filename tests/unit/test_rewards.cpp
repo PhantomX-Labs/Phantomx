@@ -2,6 +2,7 @@
 #include <vector>
 
 #include "../test_framework.hpp"
+#include "phantomx/blockchain/genesis.hpp"
 #include "phantomx/common/types.hpp"
 #include "phantomx/rewards/rewards.hpp"
 
@@ -40,6 +41,28 @@ PHX_TEST(rewards_max_supply_cap) {
   auto total = phantomx::rewards::total_minted_atoms_through_height(100000000ULL);
   PHX_EXPECT(total <= phantomx::kTheoreticalMaxSupplyAtoms);
   PHX_EXPECT(total == 10499999976900000ULL);
+}
+
+PHX_TEST(network_parameter_schedule_regtest_testnet_mainnet) {
+  using phantomx::Network;
+  PHX_EXPECT(phantomx::target_block_time_seconds(Network::kMainnet) == 60ULL);
+  PHX_EXPECT(phantomx::target_block_time_seconds(Network::kTestnet) == 10ULL);
+  PHX_EXPECT(phantomx::target_block_time_seconds(Network::kRegtest) == 2ULL);
+
+  PHX_EXPECT(phantomx::halving_interval_blocks(Network::kMainnet) == 2100000ULL);
+  PHX_EXPECT(phantomx::halving_interval_blocks(Network::kTestnet) == 2100000ULL);
+  PHX_EXPECT(phantomx::halving_interval_blocks(Network::kRegtest) == 40ULL);
+  PHX_EXPECT(phantomx::theoretical_max_supply_atoms(Network::kMainnet) == 10500000000000000ULL);
+  PHX_EXPECT(phantomx::theoretical_max_supply_atoms(Network::kTestnet) == 10500000000000000ULL);
+  PHX_EXPECT(phantomx::theoretical_max_supply_atoms(Network::kRegtest) == 200000000000ULL);
+
+  PHX_EXPECT(phantomx::rewards::block_subsidy_atoms(39, Network::kRegtest) == 2500000000ULL);
+  PHX_EXPECT(phantomx::rewards::block_subsidy_atoms(40, Network::kRegtest) == 1250000000ULL);
+  PHX_EXPECT(phantomx::rewards::block_subsidy_atoms(2100000, Network::kTestnet) == 1250000000ULL);
+  PHX_EXPECT(phantomx::rewards::total_minted_atoms_through_height(159, Network::kRegtest) == 187500000000ULL);
+  PHX_EXPECT(phantomx::rewards::total_minted_atoms_through_height(199, Network::kRegtest) == 193750000000ULL);
+  PHX_EXPECT(phantomx::rewards::total_minted_atoms_through_height(10000, Network::kRegtest) <=
+             phantomx::theoretical_max_supply_atoms(Network::kRegtest));
 }
 
 PHX_TEST(rewards_distribution_90_10_no_pool) {

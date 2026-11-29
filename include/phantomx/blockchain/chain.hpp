@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "phantomx/common/error.hpp"
+#include "phantomx/consensus/checkpoint.hpp"
 #include "phantomx/database/sqlite_db.hpp"
 #include "phantomx/primitives/block.hpp"
 #include "phantomx/utxo/utxo.hpp"
@@ -77,6 +78,35 @@ class ChainDatabase {
   [[nodiscard]] Result<std::optional<ChainTip>> tip() const;
   [[nodiscard]] Result<UtxoSet> load_utxo_set() const;
   [[nodiscard]] Result<std::optional<UtxoEntry>> get_utxo(const OutPoint& outpoint) const;
+
+  // Historical spend evidence for consensus checks. Returns the script of
+  // every output that has ever been spent by an applied block, including
+  // outputs spent long before the current tip.
+  [[nodiscard]] Result<std::vector<std::vector<std::uint8_t>>> spent_output_scripts() const;
+
+  // Isolated regtest fixture only. Credits a UTXO without a subsidy-bearing
+  // block so eligibility tests can create a deterministic 20,000 PHX output.
+  // This is never exposed on the public/production RPC surface.
+  [[nodiscard]] Result<void> credit_regtest_utxo(const Hash256Bytes& txid, std::uint32_t vout,
+                                                 std::uint64_t amount_atoms,
+                                                 const std::vector<std::uint8_t>& script_pubkey,
+                                                 std::uint32_t height);
+
+  // AssumeUTXO-style checkpoint sample.
+  //
+  // Checkpoints are opt-in and come only from trusted local configuration. The
+  // commitment is recomputed by replay from genesis; a mismatch marks the
+  // datadir as requiring a full resync. While the flag is set, only blocks that
+  // continue the rebuilt genesis tip are accepted, so the chain can resync
+  // from height 0. Local production and wallet/RPC spending stay blocked until
+  // every reached checkpoint revalidates and the flag is cleared.
+  [[nodiscard]] Result<void> configure_checkpoints(const consensus::CheckpointDescriptor& descriptor, bool enabled);
+  [[nodiscard]] Result<consensus::CheckpointStatus> checkpoint_status() const;
+  [[nodiscard]] Result<consensus::CheckpointVerification> verify_checkpoints();
+  [[nodiscard]] Result<bool> resync_required() const;
+  [[nodiscard]] Result<bool> resync_allows_block(const Block& block) const;
+  [[nodiscard]] Result<consensus::CheckpointReplayResult> replay_checkpoint_samples(
+      const std::vector<std::uint32_t>& heights) const;
 
   // Maintenance
   [[nodiscard]] Result<void> recover_after_crash();
@@ -173,6 +203,10 @@ class ChainDatabase {
  private:
   [[nodiscard]] Result<void> init_schema();
   [[nodiscard]] Result<void> apply_genesis_if_needed();
+  [[nodiscard]] Result<void> apply_block_internal(const Block& block);
+  [[nodiscard]] Result<void> trigger_resync(std::string_view reason);
+  [[nodiscard]] bool resync_required_unlocked() const;
+  [[nodiscard]] bool resync_allows_block_unlocked(const Block& block) const;
   [[nodiscard]] Result<BlockUndoData> build_undo(const Block& block) const;
 
   mutable std::unique_ptr<std::recursive_mutex> mu_{std::make_unique<std::recursive_mutex>()};

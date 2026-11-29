@@ -13,7 +13,12 @@
     "network_magic": "0x50485801",
     "default_p2p_port": 8742,
     "default_rpc_port": 8740,
-    "target_block_time_seconds": 60
+    "target_block_time_seconds": 60,
+    "seed_nodes": [
+      "explorer.phantomx.biz.id:8742",
+      "pool.phantomx.biz.id:8742",
+      "node.phantomx.biz.id:8742"
+    ]
   },
   "tokenomics": {
     "decimals": 8,

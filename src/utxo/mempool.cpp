@@ -51,4 +51,9 @@ void Mempool::remove(const Hash256Bytes& txid_hash) {
   txs_.erase(it);
 }
 
+void Mempool::clear() noexcept {
+  txs_.clear();
+  spent_outpoints_.clear();
+}
+
 }  // namespace phantomx

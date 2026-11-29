@@ -589,7 +589,7 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 ## 2026-11-23 — Set default max block size to 128 KB
 
 - **Time (UTC):** 2026-11-23
-- **User request:** "Max block 128kb saja."
+- **User request:** "Limit the maximum block size to 128 KB only."
 - **Actions:** Changed `kMaxBlockBytes` from `1'000'000` to `128 * 1024` in `include/phantomx/utxo/validation.hpp`.
 - **Files changed:** `include/phantomx/utxo/validation.hpp`, `docs/CHANGELOG_ACTIONS.md`
 - **Verification:** build check after change.
@@ -639,7 +639,7 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 ## 2026-11-23 — Qt PoI sync worker name/address with MiningPool
 
 - **Time (UTC):** 2026-11-23
-- **User request:** "Sepertinya di MiningPool ada workername and address tolong syncronkan."
+- **User request:** "The worker name and address in MiningPool seem out of sync; please synchronize them."
 - **Actions:** Added Worker Name and Wallet Address fields to Qt PoI page; Worker ID auto-syncs as `address.workername`. Register/start-mining/submit now send `worker_name` and `address` to MiningPool `/api/poi/register` and `/api/poi/submit`. Realtime status displays worker name and address from `/api/poi/workers`.
 - **Files changed:** `apps/phantomx-qt/MainWindow.cpp`, `apps/phantomx-qt/MainWindow.hpp`, `docs/CHANGELOG_ACTIONS.md`
 - **Verification:** `cmake --build build/dev --target phantomx-qt --parallel 4` PASS; Qt relaunched.
@@ -649,7 +649,7 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 ## 2026-11-23 — Qt PoI: Worker ID primary, remove Worker Name field
 
 - **Time (UTC):** 2026-11-23
-- **User request:** "Ada workername ada worker id, tapi that terbaca adalah worker id and worker name only template, pindahkan worker id ke atas and hapus worker name."
+- **User request:** "There is a worker name and a worker ID, but only the worker ID and worker name template are being read; move the worker ID to the top and remove the worker name."
 - **Actions:** Removed Worker Name field from Qt PoI page; moved Worker ID to top as primary identifier. Register/submit/status now use Worker ID + Wallet Address only.
 - **Files changed:** `apps/phantomx-qt/MainWindow.cpp`, `apps/phantomx-qt/MainWindow.hpp`, `docs/CHANGELOG_ACTIONS.md`
 - **Verification:** `cmake --build build/dev --target phantomx-qt --parallel 4` PASS; Qt relaunched.
@@ -659,7 +659,7 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 ## 2026-11-23 — Qt PoI offline on close/stop, score/unit sync
 
 - **Time (UTC):** 2026-11-23
-- **User request:** "Pastikan data share compute unit score semua syncron with miningpool and wallet; ketika qt di close or stop wallet maka on web miningpool also data workernya offline or not terbaca."
+- **User request:** "Make sure the share, compute-unit, and score data are fully synchronized with MiningPool and the wallet; when the Qt wallet is closed or stopped, the MiningPool web page should also show the worker as offline or unreadable."
 - **Actions:** Qt now sends `POST /api/poi/offline` when PoI mining is stopped or window is closed (`closeEvent`). Realtime refresh pulls worker detail (`/api/poi/worker`) for score/units sync and uses submit response score_milli. Register/submit include address; status shows worker/address/units.
 - **Files changed:** `apps/phantomx-qt/MainWindow.cpp`, `apps/phantomx-qt/MainWindow.hpp`, `docs/CHANGELOG_ACTIONS.md`
 - **Verification:** `cmake --build build/dev --target phantomx-qt --parallel 4` PASS; Qt relaunched.
@@ -669,7 +669,7 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 ## 2026-11-23 — Qt PoI score shows foundation status
 
 - **Time (UTC):** 2026-11-23
-- **User request:** "Verifikasi wallet because data mining not terkoneksi and hash info - for semuanya."
+- **User request:** "Verify the wallet because the mining data is not connected and the hash information is missing for everything."
 - **Actions:** When node `getpoistats` returns foundation/no score, Qt shows `status` (e.g. `foundation`) instead of leaving `-`.
 - **Files changed:** `apps/phantomx-qt/MainWindow.cpp`, `docs/CHANGELOG_ACTIONS.md`
 - **Verification:** build PASS, Qt relaunched.
@@ -679,8 +679,8 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 ## 2026-11-23 — Prompt 01 (Roadmap prompt.txt) Audit & storage-remnant cleanup
 
 - **Time (UTC):** 2026-11-23
-- **User request:** "jalankan 1/1 tugas di prompt.txt from prompt 1 until prompt 14 secara bertahap and berkelanjutan catat semua tindakan and masukan ke docs .md"
-- **Scope executed:** Started **Prompt 01 — Audit and Revisi Total Arsitektur** (prompt.txt). Did not claim Prompt 02-14 complete.
+- **User request:** "Run all tasks in prompt.txt from task 1 through task 14 step by step and continuously, and record every action and input in docs/*.md."
+- **Scope executed:** Started **Prompt 01 — Audit and Complete Architecture Revision** (prompt.txt). Did not claim Prompt 02-14 complete.
 
 ### Baseline verification (actual)
 - `ctest --test-dir build/dev --output-on-failure -j4` — **12/12 PASS** (30.27s, includes regtest_e2e, network, unit, smoke, verifier, poi.anti_sybil).

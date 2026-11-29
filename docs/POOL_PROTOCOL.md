@@ -28,8 +28,8 @@ This is a foundation/protocol specification with initial ledger/service implemen
 
 | Feature | Status | Notes |
 |---|---|---|
-| Worker registration | Implemented foundation | `PoolLedger::register_worker`, unique worker ID, operator ID, role, auth token hash |
-| Authentication | Implemented foundation | Hash-based token check; production must use strong auth, TLS, rate limiting |
+| Worker registration | Implemented foundation + token-free wire profile | `PoolLedger::register_worker`, unique pool-scoped worker ID, operator ID, role; workers supply no token |
+| Authentication | Worker path is token-free (approved D2/D10) | Pool-local rate limits and challenge/duplicate checks bound abuse; verifier attestation is the consensus trust anchor. Operator secrets are never worker credentials. |
 | Contribution submission | Implemented foundation | `submit_share` with role/worker validation |
 | Evidence validation | Partial | Requires evidence hash; full cryptographic validation integrates PoI/verifier evidence modules |
 | Verifier task management | Protocol/foundation | Task assignment should reuse verifier assignment/service with independence checks |
@@ -45,15 +45,15 @@ This is a foundation/protocol specification with initial ledger/service implemen
 
 ## Suggested API / WebSocket (Protocol)
 
-### API (authenticated)
+### Worker API (token-free, protocol version 2)
 
-- `POST /v1/workers/register` - register worker with role/operator identity.
-- `POST /v1/workers/auth` - authenticate worker/session.
-- `POST /v1/shares` - submit contribution share with evidence reference.
-- `GET /v1/dashboard/pool` - pool dashboard.
-- `GET /v1/dashboard/worker/:id` - worker dashboard.
-- `GET /v1/rewards/estimate?epoch=&worker_id=&role=` - reward estimate.
-- `POST /v1/payouts/claim` - claim/record payout (with chain/settlement validation).
+- `POST /api/poi/register` - `protocol_version=2`, `pool_domain`, `worker_name`, `address`, optional declared capacity/meta; no token.
+- `POST /api/poi/submit` - `protocol_version=2`, `worker_id`, `epoch`, `units`, `evidence_hash_hex`, score components; no token.
+- `POST /api/poi/offline` - idempotent stop keyed only by `worker_id`.
+- `GET /api/poi/worker?worker_id=` - worker status and rolling rates.
+- `GET /api/poi/info` - protocol version, pool identity, reward split, network status.
+
+Admin/dashboard APIs remain authenticated separately. `POST /v1/workers/auth` and worker auth tokens are not part of the token-free profile.
 
 ### WebSocket
 
@@ -64,7 +64,7 @@ This is a foundation/protocol specification with initial ledger/service implemen
 - `reward.estimated`
 - `payout.recorded`
 
-All API/WS endpoints must enforce authentication, authorization, rate limiting, audit logging, and input validation.
+All worker endpoints must enforce input validation, request-size caps, challenge freshness, duplicate/nullifier checks, rate limiting, and audit logging. Admin endpoints additionally enforce authentication and authorization. No worker token, keystore, or signing key is required.
 
 ## Reward Rules
 
@@ -79,10 +79,10 @@ All API/WS endpoints must enforce authentication, authorization, rate limiting, 
 |---|---|---|
 | No self-verification | Role/evidence separation policy | Enforce with verifier assignment conflict checks and signed evidence |
 | No duplicate shares | Same worker+epoch+role+evidence rejected | Persist in DB, include evidence nullifier/index |
-| No fake workers | Registration + auth hash required | Strong identity keys, challenge-response auth, Sybil controls |
+| No fake workers | Pool-scoped idempotent registration | Server-issued challenge, per-IP/per-address limits, verifier attestation; fake workers earn nothing |
 | No duplicate payout | Payout key `(worker,epoch,category)` | Persisted ledger, on-chain settlement/nullifier |
-| Rate limiting | Not implemented in core | API/WS gateway rate limits |
-| API authentication | Hash check foundation | mTLS/token/JWT/HMAC + rotation + revocation |
+| Rate limiting | Pool-local defaults | API/WS gateway rate limits; see implementation spec I3 |
+| API authentication | Worker path intentionally token-free | Admin APIs use authentication; TLS required outside loopback/regtest |
 | Withdrawal protection | Not implemented in core | Withdrawal limits, approvals, delays, on-chain settlement checks |
 | Accounting audit trail | In-memory records | Append-only DB/log, signed events, exportable audits |
 

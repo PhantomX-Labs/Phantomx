@@ -43,6 +43,8 @@ struct NetworkConfig {
   std::size_t max_message_size = kMaxMessageSize;
   std::uint32_t rate_limit_per_sec = 500;
   std::vector<NetAddress> seed_peers;
+  bool discover_peers = true;  // Dial addresses learned via ADDR messages.
+  std::size_t max_discovery_dials_per_tick = 4;
   std::string agent = "phantomx-p2p/0.1";
   BftProposalCallback on_bft_proposal;
   BftVoteCallback on_bft_vote;
@@ -136,6 +138,7 @@ class P2PNode {
   std::thread maintenance_thread_;
   std::unordered_map<std::uint64_t, PeerPtr> peers_;
   std::unordered_map<std::string, std::chrono::steady_clock::time_point> banned_;
+  std::unordered_map<std::string, std::chrono::steady_clock::time_point> discovery_last_attempt_;
   std::unordered_set<std::string> known_addr_keys_;
   std::vector<NetAddress> known_addrs_;
   std::unordered_set<std::string> seen_hashes_;
