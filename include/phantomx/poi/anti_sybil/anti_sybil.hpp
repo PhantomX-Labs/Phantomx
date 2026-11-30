@@ -39,6 +39,17 @@ struct AntiSybilConfig {
   std::uint64_t max_contribution_per_node = 25000;
   std::uint64_t evidence_max_age_seconds = 3600;
   std::uint64_t identity_max_age_seconds = 86400 * 30;
+  bool enforce_endpoint_cap = true;
+  bool enforce_operator_cap = true;
+  bool enforce_contribution_caps = true;
+};
+
+struct SimpleParticipant {
+  std::string node_key;      // hex or stable id
+  std::string operator_key;  // owner/operator
+  std::string wallet_address;
+  std::string network_endpoint;
+  std::uint64_t registered_at = 0;
 };
 
 class AntiSybilRegistry {
@@ -53,16 +64,33 @@ class AntiSybilRegistry {
   [[nodiscard]] AntiSybilAssessment assess(const NodeIdentity& id, std::uint64_t now) const;
   [[nodiscard]] Result<void> record_contribution(const std::array<std::uint8_t, 32>& node_pubkey, std::uint64_t units);
 
-  [[nodiscard]] std::size_t size() const noexcept { return records_.size(); }
+  // Lightweight enforcement for RPC/pool paths where full NodeIdentity
+  // signatures are not available. Keys are stable string identifiers.
+  [[nodiscard]] Result<void> register_simple(const SimpleParticipant& p, std::uint64_t now);
+  [[nodiscard]] AntiSybilAssessment assess_simple(const SimpleParticipant& p, std::uint64_t now) const;
+  [[nodiscard]] Result<void> record_contribution_by_key(const std::string& node_key, std::uint64_t units);
+  [[nodiscard]] bool has_simple_key(const std::string& node_key) const;
+  [[nodiscard]] std::string snapshot_json() const;
+  [[nodiscard]] Result<void> restore_json(const std::string& json);
+
+  [[nodiscard]] std::size_t size() const noexcept { return records_.size() + simple_records_.size(); }
   [[nodiscard]] const AntiSybilConfig& config() const noexcept { return cfg_; }
 
   [[nodiscard]] static std::string endpoint_prefix(const std::string& endpoint);
 
  private:
+  struct SimpleRecord {
+    SimpleParticipant participant;
+    std::uint64_t last_seen = 0;
+    std::uint64_t contribution_units = 0;
+    bool suspended = false;
+  };
+
   static std::string pubkey_hex(const std::array<std::uint8_t, 32>& pk);
 
   AntiSybilConfig cfg_;
   std::unordered_map<std::string, RegistrationRecord> records_; // key = node pubkey hex
+  std::unordered_map<std::string, SimpleRecord> simple_records_;
 };
 
 [[nodiscard]] bool evidence_fresh(std::uint64_t evidence_timestamp, std::uint64_t now, std::uint64_t max_age_seconds);

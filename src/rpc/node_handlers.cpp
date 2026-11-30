@@ -33,6 +33,7 @@
 #include "phantomx/consensus/checkpoint.hpp"
 #include "phantomx/consensus/pow.hpp"
 #include "phantomx/consensus/slot_allocation.hpp"
+#include "phantomx/poi/anti_sybil/anti_sybil.hpp"
 #include "phantomx/poi/score.hpp"
 #include "phantomx/pool/pool.hpp"
 #include "phantomx/primitives/bech32m.hpp"
@@ -1201,7 +1202,7 @@ void stop_poi_producer() {
   g_poi_producer_started.store(false);
 }
 
-Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainDatabase& chain, phantomx::Mempool& mempool, pool::PoolLedger& pool, aggregator::AggregationEngine& aggregator, std::string aggregator_state_path, std::string aggregator_db_path, network::P2PNode* p2p, consensus::BftEngine* bft, const crypto::KeyPair* local_bft_key, std::function<void(const consensus::BlockProposal&)> on_local_proposal, std::function<std::array<std::uint8_t, 32>(std::uint64_t, std::uint64_t)> proposer_selector, phantomx::Network network) {
+Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainDatabase& chain, phantomx::Mempool& mempool, pool::PoolLedger& pool, aggregator::AggregationEngine& aggregator, std::string aggregator_state_path, std::string aggregator_db_path, network::P2PNode* p2p, consensus::BftEngine* bft, const crypto::KeyPair* local_bft_key, std::function<void(const consensus::BlockProposal&)> on_local_proposal, std::function<std::array<std::uint8_t, 32>(std::uint64_t, std::uint64_t)> proposer_selector, phantomx::Network network, phantomx::poi::AntiSybilRegistry* anti_sybil, std::mutex* anti_sybil_mu, std::string anti_sybil_path) {
   g_poi_master.network = network;
   load_poi_master_config();
   clear_poi_session();
@@ -1215,6 +1216,33 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                  "resync_required: checkpoint mismatch; full resync from genesis pending");
     }
     return std::nullopt;
+  };
+
+  auto save_anti_sybil = [anti_sybil, anti_sybil_mu, anti_sybil_path]() {
+    if (!anti_sybil || anti_sybil_path.empty()) return;
+    std::string snap;
+    {
+      if (anti_sybil_mu) {
+        std::scoped_lock lk(*anti_sybil_mu);
+        snap = anti_sybil->snapshot_json();
+      } else {
+        snap = anti_sybil->snapshot_json();
+      }
+    }
+    std::ofstream out(anti_sybil_path, std::ios::binary | std::ios::trunc);
+    if (out.good()) out << snap;
+  };
+
+  auto anti_sybil_reject = [](const RpcRequest& req, const phantomx::poi::AntiSybilAssessment& a, const std::string& ctx) -> std::optional<RpcResponse> {
+    if (a.allow_contribution) return std::nullopt;
+    std::string codes;
+    for (size_t i = 0; i < a.signals.size(); ++i) {
+      if (i) codes += ",";
+      codes += a.signals[i].code;
+    }
+    return err(req.id, RpcErrorCode::kForbidden,
+               "anti_sybil_rejected: " + ctx + " risk_score=" + std::to_string(a.risk_score) +
+               " signals=" + (codes.empty() ? "none" : codes));
   };
 
   // Node status
@@ -3497,7 +3525,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   });
 
 
-  server.register_method("pool_register_worker", [&pool, parse_id32](const RpcRequest& req) {
+  server.register_method("pool_register_worker", [&pool, parse_id32, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject](const RpcRequest& req) {
     const auto wit = req.params.find("worker_id");
     const auto oit = req.params.find("operator_id");
     const auto rit = req.params.find("role");
@@ -3511,12 +3539,36 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     else if (role == "operator") w.role = phantomx::pool::PoolRole::kOperator;
     else w.role = phantomx::pool::PoolRole::kPoiWorker;
     w.auth_token_hash = ait == req.params.end() ? std::string("none") : ait->second;
+
+    if (anti_sybil) {
+      const std::uint64_t now = static_cast<std::uint64_t>(std::time(nullptr));
+      phantomx::poi::SimpleParticipant sp;
+      sp.node_key = wit->second;
+      sp.operator_key = oit->second;
+      sp.wallet_address = req.params.count("wallet_address") ? req.params.at("wallet_address") : "";
+      sp.network_endpoint = g_rpc_remote_ip.empty() ? "" : (g_rpc_remote_ip + ":0");
+      sp.registered_at = now;
+      std::optional<RpcResponse> reject;
+      {
+        std::unique_lock<std::mutex> lk;
+        if (anti_sybil_mu) lk = std::unique_lock<std::mutex>(*anti_sybil_mu);
+        auto a = anti_sybil->assess_simple(sp, now);
+        reject = anti_sybil_reject(req, a, "pool_register_worker");
+        if (!reject) {
+          auto rr = anti_sybil->register_simple(sp, now);
+          if (!rr.ok()) reject = err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: " + rr.error().to_string());
+        }
+      }
+      if (reject) return *reject;
+      save_anti_sybil();
+    }
+
     auto r = pool.register_worker(w, static_cast<std::uint64_t>(std::time(nullptr)));
     if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
     return ok(req.id, {{"status", "registered"}, {"worker_id", wit->second}});
   });
 
-  server.register_method("pool_submit_share", [&pool, parse_id32](const RpcRequest& req) {
+  server.register_method("pool_submit_share", [&pool, parse_id32, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject](const RpcRequest& req) {
     const auto wit = req.params.find("worker_id");
     const auto eit = req.params.find("epoch");
     const auto uit = req.params.find("units");
@@ -3531,6 +3583,32 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     s.evidence_hash_hex = hit->second;
     const std::string role = rit == req.params.end() ? "poi" : rit->second;
     s.role = (role == "verifier") ? phantomx::pool::PoolRole::kVerifierWorker : phantomx::pool::PoolRole::kPoiWorker;
+
+    if (anti_sybil) {
+      const std::uint64_t now = static_cast<std::uint64_t>(std::time(nullptr));
+      phantomx::poi::SimpleParticipant sp;
+      sp.node_key = wit->second;
+      sp.network_endpoint = g_rpc_remote_ip.empty() ? "" : (g_rpc_remote_ip + ":0");
+      std::optional<RpcResponse> reject;
+      {
+        std::unique_lock<std::mutex> lk;
+        if (anti_sybil_mu) lk = std::unique_lock<std::mutex>(*anti_sybil_mu);
+        auto a = anti_sybil->assess_simple(sp, now);
+        reject = anti_sybil_reject(req, a, "pool_submit_share");
+        if (!reject) {
+          auto rc = anti_sybil->record_contribution_by_key(wit->second, s.units);
+          if (!rc.ok()) {
+            // unknown key: register minimally, then record
+            sp.operator_key = req.params.count("operator_id") ? req.params.at("operator_id") : wit->second;
+            (void)anti_sybil->register_simple(sp, now);
+            (void)anti_sybil->record_contribution_by_key(wit->second, s.units);
+          }
+        }
+      }
+      if (reject) return *reject;
+      save_anti_sybil();
+    }
+
     auto r = pool.submit_share(s);
     if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
     return ok(req.id, {{"status", "accepted"}, {"worker_id", wit->second}});
@@ -3649,7 +3727,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status","recorded"},{"worker_id",wit->second},{"epoch",std::to_string(p.epoch)},{"amount_atoms",std::to_string(p.amount_atoms)},{"finalized_epoch",std::to_string(finalized_epoch)}});
   });
 
-  server.register_method("submitpoievidence", [&pool, parse_id32](const RpcRequest& req) {
+  server.register_method("submitpoievidence", [&pool, parse_id32, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject](const RpcRequest& req) {
     // Convenience alias: accepts worker_id, epoch, evidence_hash, bandwidth, uptime, latency, relay (milli 0..100000)
     const auto wit = req.params.find("worker_id");
     const auto eit = req.params.find("epoch");
@@ -3669,6 +3747,29 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     s.units = score.total == 0 ? 1 : score.total; // use PoI score as work units
     s.evidence_hash_hex = hit->second;
     s.role = phantomx::pool::PoolRole::kPoiWorker;
+
+    if (anti_sybil) {
+      const std::uint64_t now = static_cast<std::uint64_t>(std::time(nullptr));
+      phantomx::poi::SimpleParticipant sp;
+      sp.node_key = wit->second;
+      sp.operator_key = req.params.count("operator_id") ? req.params.at("operator_id") : wit->second;
+      sp.wallet_address = req.params.count("wallet_address") ? req.params.at("wallet_address") : "";
+      sp.network_endpoint = g_rpc_remote_ip.empty() ? "" : (g_rpc_remote_ip + ":0");
+      std::optional<RpcResponse> reject;
+      {
+        std::unique_lock<std::mutex> lk;
+        if (anti_sybil_mu) lk = std::unique_lock<std::mutex>(*anti_sybil_mu);
+        auto a = anti_sybil->assess_simple(sp, now);
+        reject = anti_sybil_reject(req, a, "submitpoievidence");
+        if (!reject) {
+          (void)anti_sybil->register_simple(sp, now);
+          (void)anti_sybil->record_contribution_by_key(wit->second, s.units);
+        }
+      }
+      if (reject) return *reject;
+      save_anti_sybil();
+    }
+
     auto r = pool.submit_share(s);
     if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
     return ok(req.id, {{"status", "accepted"}, {"poi_score", std::to_string(score.total)},
@@ -4321,7 +4422,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status", "cleared"}, {"pool_session_authorized", "false"}});
   });
 
-  server.register_method("startpoi", [p2p, save_poi_participants](const RpcRequest& req) {
+  server.register_method("startpoi", [p2p, save_poi_participants, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject](const RpcRequest& req) {
     if (auto it = req.params.find("bandwidth_bytes"); it != req.params.end()) {
       try { g_poi_bandwidth_bytes.store(std::stoull(it->second)); } catch (...) {}
     }
@@ -4345,6 +4446,29 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       std::scoped_lock lk(g_poi_mu);
       if (g_poi_reward_address.empty()) g_poi_reward_address = owner;
     }
+    if (anti_sybil) {
+      const std::uint64_t now = static_cast<std::uint64_t>(std::time(nullptr));
+      phantomx::poi::SimpleParticipant sp;
+      sp.node_key = participant;
+      sp.operator_key = owner.empty() ? participant : owner;
+      sp.wallet_address = owner;
+      sp.network_endpoint = g_rpc_remote_ip.empty() ? "" : (g_rpc_remote_ip + ":0");
+      sp.registered_at = now;
+      std::optional<RpcResponse> reject;
+      {
+        std::unique_lock<std::mutex> lk;
+        if (anti_sybil_mu) lk = std::unique_lock<std::mutex>(*anti_sybil_mu);
+        auto a = anti_sybil->assess_simple(sp, now);
+        reject = anti_sybil_reject(req, a, "startpoi");
+        if (!reject) {
+          auto rr = anti_sybil->register_simple(sp, now);
+          if (!rr.ok()) reject = err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: " + rr.error().to_string());
+        }
+      }
+      if (reject) return *reject;
+      save_anti_sybil();
+    }
+
     {
       std::scoped_lock lk(g_poi_mu);
       std::string conflict;

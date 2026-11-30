@@ -5,7 +5,9 @@
 #include <csignal>
 #include <condition_variable>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -31,6 +33,7 @@
 #include "phantomx/poi/service.hpp"
 #include "phantomx/pool/pool.hpp"
 #include "phantomx/pool/service.hpp"
+#include "phantomx/poi/anti_sybil/anti_sybil.hpp"
 #include "phantomx/rpc/http_server.hpp"
 #include "phantomx/rpc/node_handlers.hpp"
 #include "phantomx/rpc/rpc.hpp"
@@ -310,6 +313,18 @@ int main(int argc, char* argv[]) {
   }
   phantomx::Mempool mempool;
   phantomx::pool::PoolLedger pool;
+  phantomx::poi::AntiSybilRegistry anti_sybil_registry;
+  std::mutex anti_sybil_mu;
+  const std::string anti_sybil_path = (datadir / "anti_sybil.json").string();
+  {
+    std::ifstream in(anti_sybil_path, std::ios::binary);
+    if (in.good()) {
+      std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      auto rr = anti_sybil_registry.restore_json(content);
+      if (!rr.ok()) logger.warn("anti_sybil_restore_failed", {{"error", rr.error().to_string()}});
+      else logger.info("anti_sybil_loaded", {{"path", anti_sybil_path}});
+    }
+  }
   phantomx::aggregator::AggregationEngine aggregator;
   std::unique_ptr<phantomx::consensus::BftEngine> bft;
   std::recursive_mutex engine_mu;
@@ -439,7 +454,7 @@ int main(int argc, char* argv[]) {
   phantomx::rpc::register_default_methods(rpc);
   rpc.add_user({"admin", rpc_token, {}});
   rpc.set_rate_limit(1000, 60);
-  auto registered = phantomx::rpc::register_node_rpc_handlers(rpc, chain, mempool, pool, aggregator, "", "", nullptr, bft.get(), &key.value(), nullptr, elected_proposer, network);
+  auto registered = phantomx::rpc::register_node_rpc_handlers(rpc, chain, mempool, pool, aggregator, "", "", nullptr, bft.get(), &key.value(), nullptr, elected_proposer, network, &anti_sybil_registry, &anti_sybil_mu, anti_sybil_path);
   if (!registered.ok()) { logger.error("rpc_registration_failed", {{"error", registered.error().to_string()}}); return 1; }
 
   phantomx::network::NetworkConfig p2p_network;
@@ -850,7 +865,7 @@ int main(int argc, char* argv[]) {
   phantomx::rpc::register_default_methods(rpc);
   rpc.add_user({"admin", rpc_token, {}});
   rpc.set_rate_limit(1000, 60);
-  registered = phantomx::rpc::register_node_rpc_handlers(rpc, chain, mempool, pool, aggregator, "", "", &p2p, bft.get(), &key.value(), handle_proposal, elected_proposer, network);
+  registered = phantomx::rpc::register_node_rpc_handlers(rpc, chain, mempool, pool, aggregator, "", "", &p2p, bft.get(), &key.value(), handle_proposal, elected_proposer, network, &anti_sybil_registry, &anti_sybil_mu, anti_sybil_path);
   if (!registered.ok()) return 1;
 
   rpc.register_method("getsubsystems", [pool_enabled, pool_listen, pool_api_listen, verifier_enabled, verifier_mode, &embedded_verifier_service, &embedded_pool_service](const phantomx::rpc::RpcRequest& req) {
@@ -1054,6 +1069,11 @@ int main(int argc, char* argv[]) {
 
   logger.info("ready", {{"mode", std::string(phantomx::network_name(network))}, {"rpc", rpc_host + ":" + rpc_port_s}, {"p2p", p2p_network.listen_host + ":" + std::to_string(p2p_network.listen_port)}, {"datadir", datadir.string()}});
   server.join();
+  {
+    std::scoped_lock lk(anti_sybil_mu);
+    std::ofstream out(anti_sybil_path, std::ios::binary | std::ios::trunc);
+    if (out.good()) out << anti_sybil_registry.snapshot_json();
+  }
   embedded_pool_service.stop();
   embedded_verifier_service.stop();
   pending_stop.store(true);

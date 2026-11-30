@@ -2,6 +2,7 @@
 
 #include <array>
 #include <functional>
+#include <mutex>
 
 #include "phantomx/aggregator/aggregator.hpp"
 #include "phantomx/blockchain/chain.hpp"
@@ -12,6 +13,8 @@
 #include "phantomx/pool/pool.hpp"
 #include "phantomx/rpc/rpc.hpp"
 #include "phantomx/utxo/mempool.hpp"
+
+namespace phantomx::poi { class AntiSybilRegistry; }
 
 namespace phantomx::rpc {
 
@@ -29,7 +32,10 @@ namespace phantomx::rpc {
                                                        const crypto::KeyPair* local_bft_key = nullptr,
                                                        std::function<void(const consensus::BlockProposal&)> on_local_proposal = nullptr,
                                                        std::function<std::array<std::uint8_t, 32>(std::uint64_t, std::uint64_t)> proposer_selector = nullptr,
-                                                       phantomx::Network network = phantomx::Network::kRegtest);
+                                                       phantomx::Network network = phantomx::Network::kRegtest,
+                                                       phantomx::poi::AntiSybilRegistry* anti_sybil = nullptr,
+                                                       std::mutex* anti_sybil_mu = nullptr,
+                                                       std::string anti_sybil_path = "");
 
 // Stops and joins the pool-authorized producer thread. Node daemons normally
 // exit with the process; isolated regtest harnesses call this before destroying

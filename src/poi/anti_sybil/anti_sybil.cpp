@@ -1,7 +1,10 @@
 #include "phantomx/poi/anti_sybil/anti_sybil.hpp"
 
 #include <algorithm>
+#include <sstream>
 #include <unordered_set>
+
+#include <jansson.h>
 
 #include "phantomx/primitives/hash.hpp"
 
@@ -159,6 +162,163 @@ std::vector<SuspicionSignal> detect_collusion_signals(const std::vector<NodeIden
     if (v > 1) signals.push_back({"collusion_wallet_reuse", "wallet reused across nodes", 40});
   }
   return signals;
+}
+
+Result<void> AntiSybilRegistry::register_simple(const SimpleParticipant& p, std::uint64_t now) {
+  if (p.node_key.empty()) return MakeError(ErrorCode::kInvalidArgument, "node_key required");
+  if (p.operator_key.empty()) return MakeError(ErrorCode::kInvalidArgument, "operator_key required");
+  if (simple_records_.find(p.node_key) != simple_records_.end()) {
+    auto& rec = simple_records_[p.node_key];
+    rec.participant = p;
+    rec.last_seen = now;
+    return Result<void>{};
+  }
+
+  if (cfg_.enforce_operator_cap) {
+    std::size_t op_count = 0;
+    for (const auto& [_, r] : simple_records_) {
+      if (r.participant.operator_key == p.operator_key) ++op_count;
+    }
+    if (op_count >= cfg_.max_nodes_per_operator) {
+      return MakeError(ErrorCode::kInvalidArgument, "operator node cap exceeded");
+    }
+  }
+
+  if (cfg_.enforce_endpoint_cap && !p.network_endpoint.empty()) {
+    const auto prefix = endpoint_prefix(p.network_endpoint);
+    std::size_t ep_count = 0;
+    for (const auto& [_, r] : simple_records_) {
+      if (!r.participant.network_endpoint.empty() && endpoint_prefix(r.participant.network_endpoint) == prefix) ++ep_count;
+    }
+    if (ep_count >= cfg_.max_nodes_per_endpoint_prefix) {
+      return MakeError(ErrorCode::kInvalidArgument, "endpoint prefix cap exceeded");
+    }
+  }
+
+  SimpleRecord rec;
+  rec.participant = p;
+  rec.participant.registered_at = p.registered_at ? p.registered_at : now;
+  rec.last_seen = now;
+  simple_records_[p.node_key] = std::move(rec);
+  return Result<void>{};
+}
+
+AntiSybilAssessment AntiSybilRegistry::assess_simple(const SimpleParticipant& p, std::uint64_t now) const {
+  AntiSybilAssessment a;
+  a.node_pubkey.fill(0);
+
+  std::size_t same_operator = 0;
+  std::size_t same_endpoint_prefix = 0;
+  std::size_t same_wallet = 0;
+  const auto prefix = endpoint_prefix(p.network_endpoint);
+  for (const auto& [k, r] : simple_records_) {
+    if (k == p.node_key) continue;
+    if (!p.operator_key.empty() && r.participant.operator_key == p.operator_key) ++same_operator;
+    if (!prefix.empty() && !r.participant.network_endpoint.empty() && endpoint_prefix(r.participant.network_endpoint) == prefix) ++same_endpoint_prefix;
+    if (!p.wallet_address.empty() && !r.participant.wallet_address.empty() && r.participant.wallet_address == p.wallet_address) ++same_wallet;
+  }
+  if (cfg_.enforce_operator_cap && same_operator + 1 > cfg_.max_nodes_per_operator) {
+    a.signals.push_back({"operator_cap", "too many nodes for operator", 80});
+  }
+  if (cfg_.enforce_endpoint_cap && !prefix.empty() && same_endpoint_prefix + 1 > cfg_.max_nodes_per_endpoint_prefix) {
+    a.signals.push_back({"endpoint_diversity", "too many nodes from same endpoint prefix", 60});
+  }
+  if (same_wallet > 0) {
+    a.signals.push_back({"wallet_reuse", "wallet address reused across nodes (signal)", 35});
+  }
+
+  std::uint64_t op_units = 0;
+  for (const auto& [_, r] : simple_records_) {
+    if (!p.operator_key.empty() && r.participant.operator_key == p.operator_key) op_units += r.contribution_units;
+  }
+  auto it = simple_records_.find(p.node_key);
+  if (it != simple_records_.end()) {
+    if (cfg_.enforce_contribution_caps && it->second.contribution_units > cfg_.max_contribution_per_node) {
+      a.signals.push_back({"contribution_cap_node", "node contribution cap exceeded", 60});
+    }
+  }
+  if (cfg_.enforce_contribution_caps && op_units > cfg_.max_contribution_per_operator) {
+    a.signals.push_back({"contribution_cap_operator", "operator contribution cap exceeded", 65});
+  }
+
+  std::uint32_t risk = 0;
+  for (const auto& s : a.signals) risk = std::min<std::uint32_t>(100, risk + s.severity / 2);
+  a.risk_score = risk;
+  a.allow_contribution = risk < 70;
+  (void)now;
+  return a;
+}
+
+Result<void> AntiSybilRegistry::record_contribution_by_key(const std::string& node_key, std::uint64_t units) {
+  auto it = simple_records_.find(node_key);
+  if (it == simple_records_.end()) return MakeError(ErrorCode::kNotFound, "identity not found");
+  it->second.contribution_units += units;
+  return Result<void>{};
+}
+
+bool AntiSybilRegistry::has_simple_key(const std::string& node_key) const {
+  return simple_records_.find(node_key) != simple_records_.end();
+}
+
+std::string AntiSybilRegistry::snapshot_json() const {
+  json_t* root = json_object();
+  json_t* arr = json_array();
+  for (const auto& [k, r] : simple_records_) {
+    json_t* o = json_object();
+    json_object_set_new(o, "node_key", json_string(k.c_str()));
+    json_object_set_new(o, "operator_key", json_string(r.participant.operator_key.c_str()));
+    json_object_set_new(o, "wallet_address", json_string(r.participant.wallet_address.c_str()));
+    json_object_set_new(o, "network_endpoint", json_string(r.participant.network_endpoint.c_str()));
+    json_object_set_new(o, "registered_at", json_integer(static_cast<json_int_t>(r.participant.registered_at)));
+    json_object_set_new(o, "last_seen", json_integer(static_cast<json_int_t>(r.last_seen)));
+    json_object_set_new(o, "contribution_units", json_integer(static_cast<json_int_t>(r.contribution_units)));
+    json_object_set_new(o, "suspended", r.suspended ? json_true() : json_false());
+    json_array_append_new(arr, o);
+  }
+  json_object_set_new(root, "version", json_integer(1));
+  json_object_set_new(root, "simple_records", arr);
+  char* text = json_dumps(root, JSON_COMPACT);
+  std::string out = text ? text : "{}";
+  if (text) free(text);
+  json_decref(root);
+  return out;
+}
+
+Result<void> AntiSybilRegistry::restore_json(const std::string& json_text) {
+  if (json_text.empty()) return Result<void>{};
+  json_error_t err;
+  json_t* root = json_loads(json_text.c_str(), 0, &err);
+  if (!root || !json_is_object(root)) { if (root) json_decref(root); return MakeError(ErrorCode::kInvalidArgument, "invalid anti-sybil json"); }
+  json_t* arr = json_object_get(root, "simple_records");
+  if (!json_is_array(arr)) { json_decref(root); return Result<void>{}; }
+  std::unordered_map<std::string, SimpleRecord> restored;
+  const size_t n = json_array_size(arr);
+  for (size_t i = 0; i < n; ++i) {
+    json_t* o = json_array_get(arr, i);
+    if (!json_is_object(o)) continue;
+    auto gs = [&](const char* k) -> std::string {
+      json_t* v = json_object_get(o, k);
+      return (v && json_is_string(v)) ? json_string_value(v) : "";
+    };
+    auto gi = [&](const char* k) -> std::uint64_t {
+      json_t* v = json_object_get(o, k);
+      return (v && json_is_integer(v)) ? static_cast<std::uint64_t>(json_integer_value(v)) : 0;
+    };
+    SimpleRecord r;
+    r.participant.node_key = gs("node_key");
+    r.participant.operator_key = gs("operator_key");
+    r.participant.wallet_address = gs("wallet_address");
+    r.participant.network_endpoint = gs("network_endpoint");
+    r.participant.registered_at = gi("registered_at");
+    r.last_seen = gi("last_seen");
+    r.contribution_units = gi("contribution_units");
+    json_t* sus = json_object_get(o, "suspended");
+    r.suspended = sus && json_is_true(sus);
+    if (!r.participant.node_key.empty()) restored[r.participant.node_key] = std::move(r);
+  }
+  simple_records_.swap(restored);
+  json_decref(root);
+  return Result<void>{};
 }
 
 }  // namespace phantomx::poi
