@@ -1,3 +1,6 @@
+<!-- CURRENT-STATUS-2026-11-30 -->
+> **CURRENT STATUS (2026-11-30):** TESTNET **GO**, VPS **UNFROZEN**, and deployment **READY** (owner-confirmed). Older "TESTNET NO-GO / VPS FROZEN / NOT READY" text below is historical evidence and superseded. Mainnet remains **NO-GO**. See `docs/CURRENT_STATUS.md`.
+
 # PHANTOMX Phase 15C.7 Security Evidence Report
 
 **Status:** PARTIAL  
@@ -42,4 +45,4 @@
 - PX-CONS-0001 direct view-change evidence missing — INVESTIGATING.
 
 ## Decision
-**Phase 15C.7 status: PARTIAL. Mainnet/Production testnet: NO-GO.**
+**Phase 15C.7 status: PARTIAL. Mainnet: NO-GO. Testnet: GO / READY.**

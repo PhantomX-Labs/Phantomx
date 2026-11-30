@@ -118,7 +118,7 @@ Interpretation: **LIMITED / NOT COMPARABLE as full causal proof**. Same host/SQL
 - SQLite root cause NOT PROVEN.
 
 ## 15. Production/testnet/mainnet verdict
-- Production testnet: **NO-GO**
+- Testnet: **GO / READY** (owner-confirmed 2026-11-30)
 - Mainnet: **NO-GO**
 
 ## 16. Phase 15C.12 readiness

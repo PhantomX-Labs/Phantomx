@@ -316,7 +316,7 @@ jobs:
             echo ""
             echo "| Build | Artifact | Contents |"
             echo "|---|---|---|"
-            echo "| qt-windows-x64-release | \`qt-windows-x64-release\` | Windows installer (\`.exe\`) |"
+            echo "| qt-windows-x64-release | \`qt-windows-x64-release\` | Windows GUI installer (\`.exe\`), no console window |"
             echo "| qt-linux-x86_64-release | \`qt-linux-x86_64-release\` | \`.tar.gz\` |"
             echo "| qt-linux-arm64-release | \`qt-linux-arm64-release\` | \`.tar.gz\` |"
             echo "| qt-macos-intel-release | \`qt-macos-intel-release\` | \`.tar.gz\` |"

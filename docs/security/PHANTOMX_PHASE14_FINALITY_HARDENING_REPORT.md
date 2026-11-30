@@ -1,3 +1,6 @@
+<!-- CURRENT-STATUS-2026-11-30 -->
+> **CURRENT STATUS (2026-11-30):** TESTNET **GO**, VPS **UNFROZEN**, and deployment **READY** (owner-confirmed). Older "TESTNET NO-GO / VPS FROZEN / NOT READY" text below is historical evidence and superseded. Mainnet remains **NO-GO**. See `docs/CURRENT_STATUS.md`.
+
 # PhantomX Phase 14 — Finality & Authorization Hardening Report
 
 > Status: **PARTIAL / INVESTIGATING**  
@@ -69,7 +72,7 @@
 ## Readiness
 
 - **Mainnet: NO-GO**
-- **Production testnet: NO-GO**
+- **Testnet: GO / READY (owner-confirmed 2026-11-30)**
 - **Experimental/regtest: PARTIAL** (core tests pass; hardened paths require admin token/config updates)
 - **Formal verification: NOT STARTED/NO-GO**
 - **Independent audit: NOT STARTED/NO-GO**

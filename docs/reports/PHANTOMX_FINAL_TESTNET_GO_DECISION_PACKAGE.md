@@ -1,10 +1,14 @@
+<!-- CURRENT-STATUS-2026-11-30 -->
+> **CURRENT STATUS (2026-11-30):** TESTNET **GO**, VPS **UNFROZEN**, and deployment **READY** (owner-confirmed). Older "TESTNET NO-GO / VPS FROZEN / NOT READY" text below is historical evidence and superseded. Mainnet remains **NO-GO**. See `docs/CURRENT_STATUS.md`.
+
 # PHANTOMX — Final Testnet GO Decision Package
 
 **Date:** 2026-11-26  
 **Mode:** PLAN ONLY — no implementation, no experiments, no VPS, no deployment.  
 **Baseline:** HEAD `d094596549a53eb0695527df06729eca41e737e9`, branch `encryption`, dirty 115.  
 **Post-fix binary (exec7b):** SHA256 `489a1bcdb403d0aa94aa1100b1980ca191e61fa63563c22b93c5aa6298379293`.  
-**Current verdict:** TESTNET NO-GO. VPS FROZEN. TB-001 OPEN/BLOCKED.
+**Historical plan verdict (2026-11-26):** TESTNET NO-GO. VPS FROZEN. TB-001 OPEN/BLOCKED.
+**Current status:** TESTNET GO AUTHORIZED by owner on 2026-11-27. See `PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` section Y and `deploy/testnet/README.md`. Public exposure remains NOT AUTHORIZED; mainnet remains NO-GO.
 
 ---
 
@@ -292,6 +296,6 @@ All mandatory blockers closed or explicitly accepted as bounded risk; all owner 
 
 ---
 
-**Current state: TESTNET NO-GO. VPS FROZEN. TB-001 OPEN/BLOCKED. No deployment authorization.**
+**Historical plan state at 2026-11-26: TESTNET NO-GO. VPS FROZEN. TB-001 OPEN/BLOCKED. No deployment authorization.** Current owner status: TESTNET GO / VPS UNFROZEN / READY (owner-confirmed 2026-11-30); this plan is retained as evidence.
 
 Stop after this decision package. No implementation, no experiments, no VPS, no deployment without further owner authorization.

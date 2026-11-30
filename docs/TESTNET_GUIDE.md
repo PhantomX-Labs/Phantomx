@@ -7,7 +7,8 @@ Run and test a local or small-network PhantomX **testnet** node. This guide is o
 ## Current status
 
 - **Testnet node execution:** runnable with `phantomxd --testnet` (build from source).
-- **Public/stable testnet acceptance:** **NOT PROVEN**.
+- **Testnet:** **GO / READY** (owner-confirmed 2026-11-30). VPS is **UNFROZEN**; deployment is **READY**. See `docs/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` §Y.
+- **Public/stable testnet acceptance:** **READY** per owner status; mainnet readiness remains unproven.
 - **Mainnet:** **NO-GO** until mechanically checked formal proof, independent security audit, long-running multi-node adversarial/partition/Byzantine evidence, production VRF/unbiased randomness, and full on-chain slashing settlement economics.
 
 ## Prerequisites
@@ -118,4 +119,4 @@ Expected: `network/chain=testnet` in network/chain info, RPC responds, node stay
 - Do not expose RPC publicly without auth/TLS/firewalling. Default scripts bind RPC to `127.0.0.1`.
 - `config/testnet.json` contains protocol/network metadata; CLI flags override config values.
 - Some RPC/wallet/mining paths still contain regtest-era assumptions; validate before public testnet use.
-- Keep testnet/mainnet NO-GO until the production gates listed above are satisfied.
+- Keep mainnet NO-GO until the production gates listed above are satisfied. Testnet is GO, VPS is UNFROZEN, and deployment is READY per owner status.

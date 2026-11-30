@@ -2,7 +2,7 @@
 
 > **Status:** DRAFT / TARGET SPECIFICATION — **NOT PRODUCTION APPROVED**  
 > **Document role:** Single source of truth for PhantomX protocol, security, PoI, consensus, settlement, and release gates.  
-> **Current production decision:** **NO-GO** (mainnet/testnet production).  
+> **Current production decision:** Mainnet **NO-GO**. Testnet **GO / READY** (owner-confirmed 2026-11-30).
 > **As of:** 2026-11-26  
 > **Baseline code reality:** `build-ubuntu` green, unit 99/99, ctest 11/11, official BFT regtest PASS, `E2E_VIEW_CHANGE=1` PASS. Current PoI identity/uptime/settlement/multi-machine implementations contain foundation-only mechanisms and MUST NOT be treated as production-complete.
 
@@ -54,7 +54,7 @@ The keywords **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, and **MAY** are
 | G7 Auditability | All reward/slashing decisions traceable to finalized records/evidence. |
 | G8 Availability | Liveness degrades gracefully under faults; no silent corruption. |
 
-### 1.6 Current Known Gaps (NO-GO)
+### 1.6 Current Known Gaps (Mainnet NO-GO; Testnet GO / READY)
 - No mechanically checked formal proof (TLA+/TLC/Apalache equivalent) for full protocol.
 - No independent security audit.
 - No long-running multi-node adversarial/partition/Byzantine evidence.

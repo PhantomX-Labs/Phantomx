@@ -1,3 +1,6 @@
+<!-- CURRENT-STATUS-2026-11-30 -->
+> **CURRENT STATUS (2026-11-30):** TESTNET **GO**, VPS **UNFROZEN**, and deployment **READY** (owner-confirmed). Older "TESTNET NO-GO / VPS FROZEN / NOT READY" text below is historical evidence and superseded. Mainnet remains **NO-GO**. See `docs/CURRENT_STATUS.md`.
+
 # PHANTOMX Verifier Registry Protocol Proposal (Option A)
 
 **Status:** DRAFT / BLOCKED — requires governance/protocol approval before implementation  
@@ -83,4 +86,4 @@ All transitions must be signed, ordered, replay-protected, and validated identic
 
 Adopt Option A for finality-affecting eligibility. Do not implement until decisions above are approved. Until then, keep production/testnet finality fail-closed where local registry could diverge.
 
-**Mainnet/Production testnet: NO-GO.**
+**Mainnet: NO-GO. Testnet: GO / READY.**

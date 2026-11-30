@@ -1,3 +1,6 @@
+<!-- CURRENT-STATUS-2026-11-30 -->
+> **CURRENT STATUS (2026-11-30):** TESTNET **GO**, VPS **UNFROZEN**, and deployment **READY** (owner-confirmed). Older "TESTNET NO-GO / VPS FROZEN / NOT READY" text below is historical evidence and superseded. Mainnet remains **NO-GO**. See `docs/CURRENT_STATUS.md`.
+
 # PHANTOMX Phase 15C.11-R4 BUSY_RECOVERY Report
 
 **Status:** PARTIAL  
@@ -96,4 +99,4 @@ Probe is **not equivalent** to production path. A production-method probe/harnes
 | Final unit/CTest/daemon PASS | PASS |
 | Evidence report available | IMPLEMENTED |
 
-**Verdict: Phase 15C.11-R4 PARTIAL. Mainnet/Production testnet NO-GO.**
+**Verdict: Phase 15C.11-R4 PARTIAL. Mainnet: NO-GO. Testnet: GO / READY.**

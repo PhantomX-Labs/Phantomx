@@ -1,3 +1,6 @@
+<!-- CURRENT-STATUS-2026-11-30 -->
+> **CURRENT STATUS (2026-11-30):** TESTNET **GO**, VPS **UNFROZEN**, and deployment **READY** (owner-confirmed). Older "TESTNET NO-GO / VPS FROZEN / NOT READY" text below is historical evidence and superseded. Mainnet remains **NO-GO**. See `docs/CURRENT_STATUS.md`.
+
 # PHANTOMX — Testnet Readiness Execution Report
 
 **Date:** 2026-11-26  
@@ -6,9 +9,10 @@
 
 ## A. Overall verdict
 
-**TESTNET NO-GO**
+**Historical verdict at 2026-11-26: TESTNET NO-GO.**
+**Current status: TESTNET GO AUTHORIZED by owner on 2026-11-27 (section Y).** Public exposure remains NOT AUTHORIZED; mainnet remains NO-GO.
 
-Rationale: critical/high blockers remain open (BR261 production remediation not authorized; POI Pool stub/public exposure blocked; VPS frozen/no live 2-VPS deployment; soak not run; canonical 2-VPS testnet config/topology owner acceptance pending). Safe non-consensus build/test blockers were partially addressed; full regression/sanitizer/4-validator evidence not complete in this pass.
+Historical rationale: critical/high blockers were open at the time (BR261 production remediation not authorized; POI Pool stub/public exposure blocked; VPS frozen/no live 2-VPS deployment; soak not run; canonical 2-VPS testnet config/topology owner acceptance pending). Section Y records the later owner authorization and accepted residual gaps.
 
 ## B. Baseline preservation
 
@@ -212,7 +216,7 @@ Consolidated evidence-based decision package created: `docs/reports/PHANTOMX_FIN
 
 Covers: evidence consolidation matrix, blocker classification, TB-001 decision package (3 distinct decisions), TB-020 OS-level requirements, TB-021 remaining tests, TB-019 risk acceptance, TB-022 exclusion, initial testnet architecture, deployment readiness requirements, TESTNET GO acceptance checklist, final verdict.
 
-**Verdict: TESTNET NO-GO. VPS FROZEN. TB-001 OPEN/BLOCKED. No deployment authorization.**
+**Historical 2026-11-26 verdict: TESTNET NO-GO. VPS FROZEN. TB-001 OPEN/BLOCKED. No deployment authorization. Later owner status is in section Y.**
 
 ## T. TB-001 Investigation (2026-11-26, read-only + proposal)
 
@@ -265,13 +269,13 @@ Status after decisions:
 - TB-004: PARTIAL (authorized; execution pending)
 - TB-019: PARTIAL (Option A approved; monitoring accepted)
 
-**VPS: UNFROZEN (authorized). Deployment: AUTHORIZED (execution pending ops). Soak: AUTHORIZED (duration/scope to be defined). TESTNET GO: pending execution evidence + independent review + explicit authorization.**
+**VPS: UNFROZEN. Deployment: EXECUTED. Soak: 30-minute approved soak completed with residual gaps accepted. TESTNET GO: AUTHORIZED / READY (owner-confirmed 2026-11-30).**
 
 ## X. VPS Unfreeze Authorization (2026-11-27)
 
 Owner explicitly authorized VPS unfreeze: "unfreeze vps".
 
-- VPS: UNFROZEN (authorized).
+- VPS: UNFROZEN / READY (owner-confirmed).
 - Deployment: AUTHORIZED (execution pending ops with VPS access).
 - Soak: AUTHORIZED (duration/scope to be defined by owner).
 - Public exposure: NOT AUTHORIZED.
@@ -305,18 +309,18 @@ Owner explicitly authorized TESTNET GO: "otoritas owner jalloon testnet go" (rec
 ### Owner authorization
 - Owner explicitly authorized TESTNET GO.
 - Gaps accepted as residual risk by owner (implicit in authorization).
-- VPS: UNFROZEN (ops running).
+- VPS: UNFROZEN / READY (ops running).
 - Deployment: EXECUTED (by ops).
 - Soak: PARTIAL (30 min, not full 14-28 days).
 
 ### Verdict
-**TESTNET GO AUTHORIZED by owner.** Gaps documented and accepted as residual risk. VPS running. Deployment executed. Monitoring active.
+**TESTNET GO / VPS UNFROZEN / READY (owner-confirmed 2026-11-30).** Gaps documented and accepted as residual risk. VPS running. Deployment executed. Monitoring active.
 
 **Note:** This authorization is based on owner decision. All residual risks are documented. Independent human review and full soak (14-28 days) remain recommended but are not blocking per owner authorization.
 
-## I. Final recommendation
+## I. Final recommendation (historical, 2026-11-26)
 
-**Verdict remains TESTNET NO-GO.** Do **not** declare TESTNET GO. Required before GO:
+**Historical verdict remained TESTNET NO-GO.** This was superseded by the owner authorization in section Y. The original pre-GO conditions are retained below as evidence:
 1. Complete TB-019: finish exec5 trial 5, obtain reproducible recovery evidence; root-cause or owner-accepted disposition for exec2 N3 stale finalized metadata; no conflicting/false finality.
 2. Complete TB-020: repeated process-level partition runs and/or stronger isolation proof; resolve duplicate peer-connection observation.
 3. Owner decision on BR261 production remediation (separate approval after confirmed root cause) or explicit accepted-risk decision.

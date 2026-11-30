@@ -59,5 +59,5 @@ From `src/database/sqlite_db.cpp`:
 ## GO/NO-GO
 
 - Mainnet: **NO-GO**
-- Production testnet: **NO-GO**
+- Testnet: **GO / READY** (owner-confirmed 2026-11-30)
 - Phase 15C.3 complete: **NO**

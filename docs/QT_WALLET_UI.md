@@ -4,6 +4,10 @@
 
 UI/operational guide for `phantomx-qt`: blockheader sync, ETA estimate, connected node peers, and PoI controls.
 
+## Windows build
+
+`phantomx-qt` is built with the Windows GUI subsystem (`WIN32_EXECUTABLE`), so the installer and desktop shortcut show only the Qt wallet window. No console/backend terminal is opened. The wallet does not spawn a node process; it connects to `phantomxd` over RPC. Core daemons and CLI tools remain console executables by design.
+
 ## Pages
 
 ### Overview
@@ -45,6 +49,11 @@ UI/operational guide for `phantomx-qt`: blockheader sync, ETA estimate, connecte
 - Cumulative units/shares are local Qt wallet accounting only, not a live speed (`cumulative_units_as_speed=false`). The pool's cumulative counters are not used as the Qt source.
 - Pool throughput measurement runs automatically when PoI is enabled; there is no manual speed-test button.
 - If RPC is unsupported, UI shows `Not Available`/backend note.
+- Live harness evidence: `startpoi ok=true`, pool registration, pool speedtest
+  `matched`, `poi_session_heartbeat ok=true`, and `pool_session_authorized` were
+  observed; the last full check had 8 shares / 253 units. The wallet run was
+  stopped after verification, so its Core-side sample expired. Audit:
+  `/home/ubuntu/.phantomx/regtest/wallet/audit.md`.
 
 ### Settings
 - **Wallet Management**: Create New Wallet, Open/Load, Import secret (local), Backup Keystore.
@@ -55,7 +64,7 @@ UI/operational guide for `phantomx-qt`: blockheader sync, ETA estimate, connecte
 
 `<datadir>/qt-wallet.ini`:
 
-```ini
+```text
 [mining]
 enabled=true
 bandwidthValue=100

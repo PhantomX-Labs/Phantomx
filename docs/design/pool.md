@@ -1,6 +1,6 @@
 # Proof-of-Internet Pool Design
 
-Status: design only; no pool RPC or consensus code implemented.
+Status: historical design snapshot. A working pool-side implementation is documented in `MiningPool/README.md` and `poi-pool/README.md`, and a live local regtest + pool + gateway PoI verification succeeded. No PhantomX blockchain consensus code was changed by that work. Public pool exposure is a separate deployment gate; this status is not a public exposure or mainnet claim.
 
 ## 1. Model and audit conclusion
 

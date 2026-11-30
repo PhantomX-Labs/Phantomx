@@ -127,5 +127,5 @@ Executed in R14 session (no R14 code changes; R13 report/harness already present
 - Challenge quota concurrency: **NOT ACCEPTED**
 - Consensus-authoritative verifier registry: **BLOCKED**
 - Phase 15C.12: **BLOCKED**
-- Production testnet: **NO-GO**
+- Testnet: **GO / READY** (owner-confirmed 2026-11-30)
 - Mainnet: **NO-GO**

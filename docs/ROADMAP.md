@@ -111,10 +111,10 @@ metrics.min_share_interval_seconds=<configured>
 | **Network Contribution Target** | Network-wide threshold derived from total contribution rate and the target block interval. | `difficulty` |
 | **Cumulative Contribution Units** | Lifetime accepted accounting units used for reward snapshots only. | current speed |
 | **Cumulative Shares** | Lifetime accepted share count used for audit only. | share rate |
-| **PoI Power** | Declared capacity of one PoI worker, shown in `KiB…ZiB`. It replaces the PoW-style `hashrate` label but is not hashes computed per second. | `hashrate` |
-| **PoI Threshold** | Aggregate declared capacity of all active PoI workers, shown in `KiB…ZiB`. It replaces the PoW-style `difficulty` label but is not a PoW target. | `difficulty` |
+| **PoI Power** | Aggregate verified effective throughput of online workers (`min(download, upload)` from pool-counted bytes and duration), shown in binary byte units. Declared capacity is configuration only. | `hashrate` |
+| **PoI Threshold** | Not available. It is not a declared-capacity aggregate and not a PoW target. | `difficulty` |
 
-`hashrate_availability` and `difficulty_availability` remain `not_available`. `poi_power_bytes`/`poi_power_display` and `poi_threshold_bytes`/`poi_threshold_display` are the PoI-native binary-unit fields for the combined declared active-worker capacity; `poi_bandwidth_mib_s` and `poi_network_bandwidth_mib_s` remain for compatibility only.
+`hashrate_availability`, `difficulty_availability`, and `poi_threshold_bytes`/`poi_threshold_display` remain `not_available`. `poi_power_bytes`/`poi_power_display` are the PoI-native binary-unit fields for verified pool-observed throughput; `declared_capacity_bytes`/`declared_capacity_display` report configuration only. `poi_bandwidth_mib_s` and `poi_network_bandwidth_mib_s` remain for compatibility only.
 
 The two most important network signals are **Network Contribution Rate** and **Network Contribution Target**. They must be visible, recorded per epoch, and derived from every participating miner.
 

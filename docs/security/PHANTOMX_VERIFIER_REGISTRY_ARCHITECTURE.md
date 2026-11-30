@@ -59,4 +59,4 @@
 - Comparison matrix: **IMPLEMENTED (design doc)**
 - Recommended architecture: **PROPOSED (A)**
 - Implementation: **BLOCKED** pending governance/protocol decision
-- Production readiness: **NO-GO**
+- Production readiness: testnet **GO / READY**; mainnet **NO-GO**

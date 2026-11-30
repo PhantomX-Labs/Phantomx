@@ -1,3 +1,6 @@
+<!-- CURRENT-STATUS-2026-11-30 -->
+> **CURRENT STATUS (2026-11-30):** TESTNET **GO**, VPS **UNFROZEN**, and deployment **READY** (owner-confirmed). Older "TESTNET NO-GO / VPS FROZEN / NOT READY" text below is historical evidence and superseded. Mainnet remains **NO-GO**. See `docs/CURRENT_STATUS.md`.
+
 # PHANTOMX Phase 15C.11-R6 SQLite Observability Report
 
 **Status:** PARTIAL (Investigation)  
@@ -103,4 +106,4 @@ No conclusion that FULLMUTEX provides transaction-level serialization across ind
 | Regression suite passes | PASS (unit/CTest/daemon last executed) |
 | Complete report available | IMPLEMENTED |
 
-**Verdict: Phase 15C.11-R6 PARTIAL (Investigation). SQLite concurrency not production-ready. Phase 15C.11 remains PARTIAL. Do not start 15C.12. Mainnet/production testnet NO-GO.**
+**Verdict: Phase 15C.11-R6 PARTIAL (Investigation). SQLite concurrency not production-ready. Phase 15C.11 remains PARTIAL. Do not start 15C.12. Mainnet: NO-GO. Testnet: GO / READY.**

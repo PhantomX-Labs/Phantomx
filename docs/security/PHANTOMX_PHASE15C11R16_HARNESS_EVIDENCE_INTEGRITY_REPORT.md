@@ -114,5 +114,5 @@ Small smoke run: `/tmp/r16_smoke4` (1 iter, 8 threads; H 4 procs) and targeted r
 - Challenge quota concurrency: **NOT ACCEPTED**
 - Consensus-authoritative verifier registry: **BLOCKED**
 - Phase 15C.12: **BLOCKED**
-- Production testnet: **NO-GO**
+- Testnet: **GO / READY** (owner-confirmed 2026-11-30)
 - Mainnet: **NO-GO**

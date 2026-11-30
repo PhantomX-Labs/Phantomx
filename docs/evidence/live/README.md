@@ -2,6 +2,14 @@
 
 Recorded at `2026-11-29T13:45:20Z`. Machine-readable result: [`evidence.json`](evidence.json). Reproducer: [`run_evidence.py`](run_evidence.py) with helpers in this directory.
 
+> **Current status (2026-11-30):** This file is historical evidence for the
+> 2026-11-29 isolated runs, not the current live harness. Current verification
+> uses PhantomX Core regtest at `http://127.0.0.1:18740` with
+> `PHANTOMX_POI_MASTER_CONF=/tmp/opencode/phx-live-poi/poi-master.conf`, the
+> MiningPool process at `http://127.0.0.1:3000` with
+> `POOL_CONFIG=/tmp/opencode/phx-live-poi/pool.yaml`, and the gateway at
+> `http://127.0.0.1:8080/`. See `docs/CURRENT_STATUS.md`.
+
 ## Safety and scope
 
 - The primary regtest chain `/tmp/opencode/phantomx-poi-verify/chain.db` was **not used**. It remained at height `0`, hash `849ec5b41b3b7597c5e7e429c17826524498fb91b63c65f705a07f13477e8180`, with one genesis block.

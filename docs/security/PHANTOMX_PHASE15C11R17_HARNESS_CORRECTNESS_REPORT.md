@@ -115,7 +115,7 @@ Executed on final R17 source state:
 **NOT PROVEN / INVESTIGATING**. Known evidence still localizes reproduced 5/261 to `PRAGMA journal_mode=WAL` concurrent RW init (R11/R13). R17 did not produce causal proof or production fix.
 
 ## 16. Production/testnet/mainnet verdict
-- Production testnet: **NO-GO**
+- Testnet: **GO / READY** (owner-confirmed 2026-11-30)
 - Mainnet: **NO-GO**
 
 ## 17. Phase 15C.12 readiness

@@ -1,3 +1,6 @@
+<!-- CURRENT-STATUS-2026-11-30 -->
+> **CURRENT STATUS (2026-11-30):** TESTNET **GO**, VPS **UNFROZEN**, and deployment **READY** (owner-confirmed). Older "TESTNET NO-GO / VPS FROZEN / NOT READY" text below is historical evidence and superseded. Mainnet remains **NO-GO**. See `docs/CURRENT_STATUS.md`.
+
 # PHANTOMX — Owner Decision Record (Executed Authorization)
 
 **Date:** 2026-11-27  
@@ -111,6 +114,6 @@
 
 All owner decisions have been recorded. Deployment execution requires VPS access (not available in this environment). The owner must execute deployment and soak with ops support.
 
-**VPS: UNFROZEN (authorized). Deployment: AUTHORIZED (execution pending ops). Soak: AUTHORIZED (duration/scope to be defined by owner). TESTNET GO: pending execution evidence + independent review + explicit authorization.**
+**VPS: UNFROZEN. Deployment: EXECUTED. Soak: 30-minute soak completed. TESTNET GO: AUTHORIZED / READY (owner-confirmed 2026-11-30).**
 
 Stop. No further implementation or experiments without explicit owner instruction.

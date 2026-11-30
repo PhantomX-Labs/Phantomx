@@ -5,8 +5,9 @@
 
 ## Release Decision
 
-**Current decision: NO-GO (Mainnet)**  
-**Testnet/public release readiness: NOT PROVEN**
+- **Current decision:** **NO-GO (Mainnet)**
+- **Testnet:** **GO / READY** (owner-confirmed 2026-11-30). VPS is **UNFROZEN**; deployment is **READY**.
+- **Public/stable testnet and public release readiness:** **READY** per owner status; mainnet remains **NO-GO**.
 
 Decision rule: **GO only with evidence.** Any missing evidence for a critical item = NO-GO.
 

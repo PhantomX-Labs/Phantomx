@@ -1,3 +1,6 @@
+<!-- CURRENT-STATUS-2026-11-30 -->
+> **CURRENT STATUS (2026-11-30):** TESTNET **GO**, VPS **UNFROZEN**, and deployment **READY** (owner-confirmed). Older "TESTNET NO-GO / VPS FROZEN / NOT READY" text below is historical evidence and superseded. Mainnet remains **NO-GO**. See `docs/CURRENT_STATUS.md`.
+
 # PHANTOMX — Private Testnet GO Decision Package
 
 **Date:** 2026-11-26  
@@ -9,7 +12,7 @@
 
 ## 1. Executive summary
 
-PHANTOMX has completed significant technical remediation (Alternative F SQLite fix, P2P dedup, network identity wiring, RPC validation, partition isolation proof, PoI relay verification). TB-023 is CLOSED. However, multiple gates remain PARTIAL or OPEN, and several owner decisions are outstanding. **PRIVATE TESTNET GO is NOT recommended at this time.**
+PHANTOMX has completed significant technical remediation (Alternative F SQLite fix, P2P dedup, network identity wiring, RPC validation, partition isolation proof, PoI relay verification). TB-023 is CLOSED. At the 2026-11-26 plan date, multiple gates remained PARTIAL or OPEN and several owner decisions were outstanding. **Historical recommendation: PRIVATE TESTNET GO NOT recommended at that time.** Current status: owner authorized TESTNET GO on 2026-11-27 with documented residual gaps; public exposure remains NOT AUTHORIZED.
 
 ## 2. Trusted baseline and Git incident
 
@@ -127,7 +130,7 @@ PHANTOMX has completed significant technical remediation (Alternative F SQLite f
 
 ## 18. PRIVATE TESTNET GO recommendation
 
-**NOT READY.** Multiple gates PARTIAL or OPEN. Owner decisions outstanding. No deployment authorization. VPS FROZEN.
+**Historical 2026-11-26 recommendation: NOT READY.** Multiple gates were PARTIAL or OPEN, owner decisions were outstanding, and the VPS was frozen. This was superseded by the owner TESTNET GO authorization on 2026-11-27.
 
 **Earliest conditions for PRIVATE TESTNET GO:**
 1. TB-001 remediation or risk acceptance (owner decision).
@@ -140,6 +143,6 @@ PHANTOMX has completed significant technical remediation (Alternative F SQLite f
 
 ---
 
-**Current state: TESTNET NO-GO. VPS FROZEN. TB-001 OPEN/BLOCKED (PARTIAL after implementation). No deployment authorization.**
+**Historical plan state at 2026-11-26: TESTNET NO-GO. VPS FROZEN. TB-001 OPEN/BLOCKED (PARTIAL after implementation). No deployment authorization.** Current owner status: TESTNET GO / VPS UNFROZEN / READY (owner-confirmed 2026-11-30), with residual gaps accepted.
 
 Stop after this decision package. No implementation, no experiments, no VPS, no deployment without further owner authorization.

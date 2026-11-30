@@ -1,3 +1,6 @@
+<!-- CURRENT-STATUS-2026-11-30 -->
+> **CURRENT STATUS (2026-11-30):** TESTNET **GO**, VPS **UNFROZEN**, and deployment **READY** (owner-confirmed). Older "TESTNET NO-GO / VPS FROZEN / NOT READY" text below is historical evidence and superseded. Mainnet remains **NO-GO**. See `docs/CURRENT_STATUS.md`.
+
 # PHANTOMX Phase 15C.11-R2 Transaction Safety Report
 
 **Status:** PARTIAL  
@@ -84,4 +87,4 @@ No success returned before COMMIT unless post-commit existence check confirms re
 | Final unit/CTest/daemon PASS | PASS |
 | Evidence report available | IMPLEMENTED |
 
-**Verdict: Phase 15C.11-R2 PARTIAL. Mainnet/Production testnet NO-GO.**
+**Verdict: Phase 15C.11-R2 PARTIAL. Mainnet: NO-GO. Testnet: GO / READY.**

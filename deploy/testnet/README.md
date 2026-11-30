@@ -1,6 +1,6 @@
 # PhantomX Two-VPS Testnet Deployment
 
-**Status: DEPLOYED AND TESTNET GO AUTHORIZED (owner, 2026-11-27) — with documented residual gaps. Public exposure remains NOT AUTHORIZED.**
+**Status: DEPLOYED — TESTNET GO, VPS UNFROZEN, READY (owner-confirmed 2026-11-30) — with documented residual gaps.**
 
 This directory contains deployment artifacts for a two-VPS PhantomX testnet topology. Deployment was executed by ops and validated in the owner-authorized TESTNET GO record (`docs/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md`, section Y). It is **not** a claim of consensus safety, independent validator failure domains, or a completed 14-28 day soak test; the approved 30-minute soak and accepted residual gaps are documented in that report.
 
@@ -15,7 +15,7 @@ This directory contains deployment artifacts for a two-VPS PhantomX testnet topo
 ## Topology constraint
 - Exactly 2 VPS: `PHANTOMX-A`, `PHANTOMX-B`.
 - Each VPS may run blockchain node instance(s) as separate systemd units.
-- Public: no public web services in this directory. POI Pool is OUT OF SCOPE for the initial isolated blockchain testnet (no daemon, no RPC, no nginx route, no systemd service, no public endpoint).
+- Public: no public web services in this directory. POI Pool is OUT OF SCOPE for the initial isolated blockchain testnet (no daemon, no RPC, no nginx route, no systemd service, no public endpoint). That scope statement applies only to the initial VPS testnet; the current local regtest verification intentionally runs a real pool at `http://127.0.0.1:3000` and gateway at `http://127.0.0.1:8080/`. Public exposure is a separate deployment gate; this status is not a mainnet readiness claim.
 - Private: blockchain RPC admin, databases, internal metrics.
 - P2P: only required protocol ports.
 

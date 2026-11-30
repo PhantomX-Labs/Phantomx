@@ -1,3 +1,6 @@
+<!-- CURRENT-STATUS-2026-11-30 -->
+> **CURRENT STATUS (2026-11-30):** TESTNET **GO**, VPS **UNFROZEN**, and deployment **READY** (owner-confirmed). Older "TESTNET NO-GO / VPS FROZEN / NOT READY" text below is historical evidence and superseded. Mainnet remains **NO-GO**. See `docs/CURRENT_STATUS.md`.
+
 # PHASE B1 — PB-001 BUILD REPORT: Canonical Testnet PoI+BFT
 
 **Status: PARTIAL — core PB-001 implementation/tests pass; recovery/partition full-matrix and fresh sanitizer build NOT VERIFIED**  

@@ -17,6 +17,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonParseError>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -1611,6 +1613,10 @@ QVariantMap WalletService::measurePoolThroughput() {
 void WalletService::runPoolMeasurement() {
   const quint64 generation = mining_generation_;
   if (staleGeneration(generation) || pool_worker_id_.isEmpty() || pool_measurement_running_) return;
+  // The pool needs an accepted PoI share epoch before it can attest a measured
+  // rate to Core. Skip until the share timer has produced one instead of
+  // logging a guaranteed first-run failure.
+  if (pool_shares_ <= 0) return;
   pool_measurement_running_ = true;
 
   const QVariantMap result = measurePoolThroughput();

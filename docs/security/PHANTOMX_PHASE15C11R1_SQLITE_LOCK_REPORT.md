@@ -1,3 +1,6 @@
+<!-- CURRENT-STATUS-2026-11-30 -->
+> **CURRENT STATUS (2026-11-30):** TESTNET **GO**, VPS **UNFROZEN**, and deployment **READY** (owner-confirmed). Older "TESTNET NO-GO / VPS FROZEN / NOT READY" text below is historical evidence and superseded. Mainnet remains **NO-GO**. See `docs/CURRENT_STATUS.md`.
+
 # PHANTOMX Phase 15C.11-R1 SQLite Lock Report
 
 **Status:** PARTIAL  
@@ -64,4 +67,4 @@ Investigate intermittent `database is locked` failures in challenge quota concur
 | Evidence report available | IMPLEMENTED |
 
 ## Verdict
-**Phase 15C.11-R1: PARTIAL. Mainnet/Production testnet: NO-GO.**
+**Phase 15C.11-R1: PARTIAL. Mainnet: NO-GO. Testnet: GO / READY.**

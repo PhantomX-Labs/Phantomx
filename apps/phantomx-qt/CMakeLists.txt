@@ -9,7 +9,11 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
+# WIN32 selects the GUI subsystem (/SUBSYSTEM:WINDOWS). Without it the wallet
+# shows a console window behind the Qt window on Windows even though no
+# backend process is started; the wallet talks to the node over RPC.
 qt_add_executable(phantomx-qt
+  WIN32
   main.cpp
   SplashScreen.cpp
   SplashScreen.hpp
@@ -61,4 +65,7 @@ qt_add_qml_module(phantomx-qt
 target_link_libraries(phantomx-qt PRIVATE PhantomX::common Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2)
 target_compile_features(phantomx-qt PRIVATE cxx_std_20)
 phantomx_apply_warnings(phantomx-qt)
-set_target_properties(phantomx-qt PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+set_target_properties(phantomx-qt PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+  WIN32_EXECUTABLE TRUE
+)

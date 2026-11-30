@@ -1,8 +1,11 @@
+<!-- CURRENT-STATUS-2026-11-30 -->
+> **CURRENT STATUS (2026-11-30):** TESTNET **GO**, VPS **UNFROZEN**, and deployment **READY** (owner-confirmed). Older "TESTNET NO-GO / VPS FROZEN / NOT READY" text below is historical evidence and superseded. Mainnet remains **NO-GO**. See `docs/CURRENT_STATUS.md`.
+
 # PHANTOMX — Private Testnet Runbook
 
-**Version:** 1.0 (draft, untested on VPS)  
+**Version:** 1.0 (VPS validation evidence recorded)
 **Scope:** Isolated private testnet, 4 validators, single-site, localhost RPC.  
-**Status:** VPS FROZEN — runbook not VPS-validated.
+**Status:** VPS UNFROZEN / READY — runbook validation evidence recorded.
 
 ## Prerequisites
 - Build: `cmake --build build-ubuntu -j6` (EXIT=0).
@@ -87,7 +90,7 @@ pkill -f phantomxd  # or kill individual PIDs
 ```
 
 ## Limitations
-- VPS deployment not authorized (FROZEN).
+- VPS deployment is authorized and recorded as UNFROZEN / READY; owner status is TESTNET GO.
 - Pool out of scope.
 - Single-site failure not tolerated (accepted limitation).
 - OS-level isolation not proven.

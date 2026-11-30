@@ -1,10 +1,13 @@
+<!-- CURRENT-STATUS-2026-11-30 -->
+> **CURRENT STATUS (2026-11-30):** TESTNET **GO**, VPS **UNFROZEN**, and deployment **READY** (owner-confirmed). Older "TESTNET NO-GO / VPS FROZEN / NOT READY" text below is historical evidence and superseded. Mainnet remains **NO-GO**. See `docs/CURRENT_STATUS.md`.
+
 # PhantomX Autonomous Hardening Ledger
 
 > **Status:** Active  
 > **As of:** 2026-11-26  
 > **Branch:** `testnet/local-node-runnable` (dirty worktree, many pre-existing uncommitted changes)  
 > **Baseline (verified this session):** `build-ubuntu` present; `phantomx_unit_tests` **99/99 PASS**; `ctest` **11/11 PASS**.  
-> **Production decision:** **NO-GO**.
+> **Production decision:** Mainnet **NO-GO**. Testnet **GO / READY** (owner-confirmed 2026-11-30).
 
 ## Baseline Evidence
 

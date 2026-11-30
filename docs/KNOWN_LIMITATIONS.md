@@ -44,13 +44,13 @@ This document lists known limitations as of the current foundation state. It is 
 ## Wallet / Keys
 
 - Keystore is foundation; encrypted at-rest keystore, OS secure enclave/keychain integration, memory hygiene, and backup hardening incomplete.
-- Desktop Qt wallet is skeleton; most features require live RPC/storage integration.
+- Desktop Qt wallet has a working PoI registration/share/measurement flow in the local regtest harness; production storage/backup UX remains incomplete.
 - Mobile wallets are skeletons only; no production secure storage/networking/UX flows implemented.
 - Seed/private key handling requires security audit before any production release.
 
 ## RPC / CLI / APIs
 
-- RPC handlers are largely foundation/stubbed; not fully wired to live chainstate/wallet/storage/verifier/pool backends.
+- Core PoI RPC, pool measurement attestation, and verifier/session reads are wired for the live regtest verification; production hardening and independent audit remain incomplete.
 - RPC transport security (TLS, hardened bind/auth, secret management) not complete.
 - Audit log is in-memory; needs append-only persistent tamper-evident storage.
 - Rate limiting is simple in-memory window; needs production gateway/distributed controls.
@@ -58,7 +58,7 @@ This document lists known limitations as of the current foundation state. It is 
 
 ## Pool
 
-- Pool ledger is in-memory foundation; no persistent DB/audit trail/settlement integration.
+- The live harness uses a SQLite-backed pool ledger with audit records; public hardening, settlement audit, and withdrawal protections remain open.
 - API/WebSocket server, strong auth, rate limiting, withdrawal protections, and evidence validation integration incomplete.
 
 ## Security / Operations
