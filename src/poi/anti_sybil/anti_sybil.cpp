@@ -169,7 +169,11 @@ Result<void> AntiSybilRegistry::register_simple(const SimpleParticipant& p, std:
   if (p.operator_key.empty()) return MakeError(ErrorCode::kInvalidArgument, "operator_key required");
   if (simple_records_.find(p.node_key) != simple_records_.end()) {
     auto& rec = simple_records_[p.node_key];
+    const bool was_verified = rec.participant.verified;
+    const std::string prev_pk = rec.participant.identity_pubkey_hex;
     rec.participant = p;
+    if (was_verified) rec.participant.verified = true;
+    if (rec.participant.identity_pubkey_hex.empty()) rec.participant.identity_pubkey_hex = prev_pk;
     rec.last_seen = now;
     return Result<void>{};
   }
@@ -273,6 +277,8 @@ std::string AntiSybilRegistry::snapshot_json() const {
     json_object_set_new(o, "last_seen", json_integer(static_cast<json_int_t>(r.last_seen)));
     json_object_set_new(o, "contribution_units", json_integer(static_cast<json_int_t>(r.contribution_units)));
     json_object_set_new(o, "suspended", r.suspended ? json_true() : json_false());
+    json_object_set_new(o, "verified", r.participant.verified ? json_true() : json_false());
+    json_object_set_new(o, "identity_pubkey_hex", json_string(r.participant.identity_pubkey_hex.c_str()));
     json_array_append_new(arr, o);
   }
   json_object_set_new(root, "version", json_integer(1));
@@ -314,6 +320,9 @@ Result<void> AntiSybilRegistry::restore_json(const std::string& json_text) {
     r.contribution_units = gi("contribution_units");
     json_t* sus = json_object_get(o, "suspended");
     r.suspended = sus && json_is_true(sus);
+    json_t* ver = json_object_get(o, "verified");
+    r.participant.verified = ver && json_is_true(ver);
+    r.participant.identity_pubkey_hex = gs("identity_pubkey_hex");
     if (!r.participant.node_key.empty()) restored[r.participant.node_key] = std::move(r);
   }
   simple_records_.swap(restored);

@@ -50,6 +50,8 @@ struct SimpleParticipant {
   std::string wallet_address;
   std::string network_endpoint;
   std::uint64_t registered_at = 0;
+  bool verified = false;           // cryptographic identity claim verified
+  std::string identity_pubkey_hex; // verified identity pubkey when available
 };
 
 class AntiSybilRegistry {
