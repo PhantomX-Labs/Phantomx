@@ -3896,7 +3896,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
 
   server.register_method("anti_sybil_suspend", [anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_admin_ok](const RpcRequest& req) {
     if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
-    if (!anti_sybil_admin_ok(req)) return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_suspend requires admin_token");
+    if (!anti_sybil_admin_ok(req)) return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_suspend requires admin role");
     auto it = req.params.find("node_key"); if (it == req.params.end() || it->second.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "missing node_key");
     const std::string reason = req.params.count("reason") ? req.params.at("reason") : "manual_suspend";
     Result<void> r; { std::scoped_lock lk(*anti_sybil_mu); r = anti_sybil->suspend_key(it->second, reason); }
@@ -3907,7 +3907,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
 
   server.register_method("anti_sybil_unsuspend", [anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_admin_ok](const RpcRequest& req) {
     if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
-    if (!anti_sybil_admin_ok(req)) return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_unsuspend requires admin_token");
+    if (!anti_sybil_admin_ok(req)) return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_unsuspend requires admin role");
     auto it = req.params.find("node_key"); if (it == req.params.end() || it->second.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "missing node_key");
     Result<void> r; { std::scoped_lock lk(*anti_sybil_mu); r = anti_sybil->unsuspend_key(it->second); }
     if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
@@ -3917,7 +3917,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
 
   server.register_method("anti_sybil_set_policy", [anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_admin_ok](const RpcRequest& req) {
     if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
-    if (!anti_sybil_admin_ok(req)) return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_set_policy requires admin_token");
+    if (!anti_sybil_admin_ok(req)) return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_set_policy requires admin role");
     auto it = req.params.find("node_key"); if (it == req.params.end() || it->second.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "missing node_key");
     const bool policy_ok = !(req.params.count("policy_ok") && req.params.at("policy_ok") == "false");
     const bool bond_ok = req.params.count("bond_or_stake_ok") && req.params.at("bond_or_stake_ok") == "true";
@@ -4029,7 +4029,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
 
   server.register_method("anti_sybil_revoke", [anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_admin_ok](const RpcRequest& req) {
     if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
-    if (!anti_sybil_admin_ok(req)) return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_revoke requires admin_token");
+    if (!anti_sybil_admin_ok(req)) return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_revoke requires admin role");
     auto it = req.params.find("node_key"); if (it == req.params.end() || it->second.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "missing node_key");
     const std::string reason = req.params.count("reason") ? req.params.at("reason") : "revoked";
     Result<void> r;
@@ -4310,7 +4310,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"txid", h->second}, {"found", "false"}, {"status", "foundation: chain tx index lookup limited; use block scan"}});
   });
 
-  server.register_method("addnode", [p2p](const RpcRequest& req) {
+  server.register_method("addnode", [p2p, rpc_role_allowed](const RpcRequest& req) {
+    if (!rpc_role_allowed(req, {"admin","operator"})) return err(req.id, RpcErrorCode::kForbidden, "addnode requires admin/operator role");
     if (!p2p) return err(req.id, RpcErrorCode::kInternalError, "p2p disabled");
     auto it=req.params.find("node"); if (it==req.params.end()) it=req.params.find("addr");
     if (it==req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing node=host:port");
@@ -4322,7 +4323,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     if (!r.ok()) return err(req.id, RpcErrorCode::kInternalError, r.error().to_string());
     return ok(req.id, {{"status","connecting"},{"node",it->second}});
   });
-  server.register_method("disconnectnode", [](const RpcRequest& req) {
+  server.register_method("disconnectnode", [rpc_role_allowed](const RpcRequest& req) {
+    if (!rpc_role_allowed(req, {"admin","operator"})) return err(req.id, RpcErrorCode::kForbidden, "disconnectnode requires admin/operator role");
     return err(req.id, RpcErrorCode::kInternalError, "not implemented: disconnect by id not yet exposed");
   });
 
@@ -5342,7 +5344,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     (void)req;
     return ok(req.id, {{"status","ok"},{"certificates",std::to_string(aggregator.certificate_hashes().size())},{"disputes",std::to_string(aggregator.disputes().size())}});
   });
-  server.register_method("aggregator_set_status", [&aggregator, parse_id32](const RpcRequest& req) {
+  server.register_method("aggregator_set_status", [&aggregator, parse_id32, rpc_role_allowed](const RpcRequest& req) {
+    if (!rpc_role_allowed(req, {"admin","operator"})) return err(req.id, RpcErrorCode::kForbidden, "aggregator_set_status requires admin/operator role");
     auto pk=req.params.find("aggregator_pubkey"); auto st=req.params.find("status");
     if (pk==req.params.end()||st==req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing aggregator_pubkey/status");
     std::array<std::uint8_t,32> id{}; if (!parse_id32(pk->second,id)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid pubkey");
@@ -5362,7 +5365,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     if (!d.ok()) return err(req.id, RpcErrorCode::kInvalidParams, d.error().to_string());
     return ok(req.id, {{"status","open"},{"dispute_id",to_hex_local(d.value().dispute_id)}});
   });
-  server.register_method("aggregator_resolve_dispute", [&aggregator, parse_id32](const RpcRequest& req) {
+  server.register_method("aggregator_resolve_dispute", [&aggregator, parse_id32, rpc_role_allowed](const RpcRequest& req) {
+    if (!rpc_role_allowed(req, {"admin","operator"})) return err(req.id, RpcErrorCode::kForbidden, "aggregator_resolve_dispute requires admin/operator role");
     auto did=req.params.find("dispute_id"); auto st=req.params.find("status");
     if (did==req.params.end()||st==req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing dispute_id/status");
     std::array<std::uint8_t,32> id{}; if (!parse_id32(did->second,id)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid dispute_id");
@@ -5674,7 +5678,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     auto qc = bft->maybe_qc(v.phase,v.epoch,v.view,v.block_hash);
     return ok(req.id, {{"status","accepted"},{"qc_formed", qc.has_value()?"true":"false"}});
   });
-  server.register_method("bft_pacemaker_tick", [bft](const RpcRequest& req) {
+  server.register_method("bft_pacemaker_tick", [bft,rpc_role_allowed](const RpcRequest& req) {
+    if (!rpc_role_allowed(req, {"admin","operator"})) return err(req.id, RpcErrorCode::kForbidden, "bft_pacemaker_tick requires admin/operator role");
     if (!bft) return err(req.id, RpcErrorCode::kInternalError, "bft disabled");
     std::uint64_t now_ms = req.params.count("now_ms") ? std::stoull(req.params.at("now_ms")) : static_cast<std::uint64_t>(std::time(nullptr))*1000ULL;
     (void)now_ms;
@@ -5696,7 +5701,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status","ok"}, {"epoch",std::to_string(epoch)},
                        {"view",std::to_string(view)}, {"proposer_pubkey",to_hex_local(proposer)}});
   });
-  server.register_method("bft_add_validator", [bft,parse_id32](const RpcRequest& req) {
+  server.register_method("bft_add_validator", [bft,parse_id32,rpc_role_allowed](const RpcRequest& req) {
+    if (!rpc_role_allowed(req, {"admin"})) return err(req.id, RpcErrorCode::kForbidden, "bft_add_validator requires admin role");
     if (!bft) return err(req.id, RpcErrorCode::kInternalError, "bft disabled");
     auto pk=req.params.find("pubkey"); if (pk==req.params.end()) pk=req.params.find("--pubkey"); if (pk==req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing pubkey");
     std::array<std::uint8_t,32> pub{}; if(!parse_id32(pk->second,pub)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid pubkey");
@@ -5775,7 +5781,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     auto e = req.params.count("epoch") ? req.params.at("epoch") : "0"; return ok(req.id, {{"epoch",e},{"status","foundation"}});
   });
 
-  server.register_method("backupwallet", [](const RpcRequest& req) {
+  server.register_method("backupwallet", [rpc_role_allowed](const RpcRequest& req) {
+    if (!rpc_role_allowed(req, {"admin"})) return err(req.id, RpcErrorCode::kForbidden, "backupwallet requires admin role");
     return ok(req.id, {{"status", "foundation: no-op"}});
   });
 

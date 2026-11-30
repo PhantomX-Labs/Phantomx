@@ -227,4 +227,33 @@ PHX_TEST(anti_sybil_stake_attestation_not_authoritative) {
   PHX_EXPECT(!a.allow_contribution);
 }
 
+PHX_TEST(anti_sybil_stake_duplicate_tx_ref_rejected) {
+  phantomx::poi::AntiSybilConfig cfg;
+  cfg.stake_verifier_mode = "chain";
+  phantomx::poi::AntiSybilRegistry reg(cfg);
+  phantomx::poi::StakeVerificationRecord r1;
+  r1.node_key="n1"; r1.owner="o1"; r1.asset="PHX"; r1.amount_atoms=1000; r1.locked_until=200; r1.expires_at=300; r1.tx_ref="same_tx"; r1.finality_confirmed=true; r1.source="chain"; r1.verified_at=100;
+  PHX_EXPECT(reg.set_stake_record(r1).ok());
+  phantomx::poi::StakeVerificationRecord r2 = r1;
+  r2.node_key="n2"; r2.owner="o2";
+  auto r = reg.set_stake_record(r2);
+  PHX_EXPECT(!r.ok());
+}
+
+PHX_TEST(anti_sybil_audit_hash_chain) {
+  phantomx::poi::AntiSybilRegistry reg;
+  for (int i=0;i<3;++i) {
+    phantomx::poi::AntiSybilAuditEvent ev;
+    ev.ts = 100 + static_cast<std::uint64_t>(i);
+    ev.context = "ctx"; ev.node_key = "n"; ev.decision = "reject";
+    reg.record_audit(ev);
+  }
+  auto evs = reg.audit_events(10);
+  PHX_EXPECT(evs.size() == 3);
+  PHX_EXPECT(evs[0].seq == 1);
+  PHX_EXPECT(evs[1].seq == 2);
+  PHX_EXPECT(evs[2].prev_hash == evs[1].event_hash);
+  PHX_EXPECT(!evs[0].event_hash.empty());
+}
+
 int main() { return phantomx::test::run_all(); }
