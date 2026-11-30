@@ -325,6 +325,8 @@ int main(int argc, char* argv[]) {
   try { anti_sybil_cfg.max_contribution_per_wallet = std::max<std::uint64_t>(1, std::stoull(cfg_or("anti_sybil.max_contribution_per_wallet", "50000"))); } catch (...) {}
   try { anti_sybil_cfg.contribution_window_seconds = std::max<std::uint64_t>(60, std::stoull(cfg_or("anti_sybil.contribution_window_seconds", "3600"))); } catch (...) {}
   try { anti_sybil_cfg.max_contribution_per_window = std::max<std::uint64_t>(1, std::stoull(cfg_or("anti_sybil.max_contribution_per_window", "5000"))); } catch (...) {}
+  try { anti_sybil_cfg.max_payout_per_worker_epoch_atoms = std::stoull(cfg_or("anti_sybil.max_payout_per_worker_epoch_atoms", "0")); } catch (...) {}
+  try { anti_sybil_cfg.max_payout_per_operator_epoch_atoms = std::stoull(cfg_or("anti_sybil.max_payout_per_operator_epoch_atoms", "0")); } catch (...) {}
   try { anti_sybil_cfg.max_audit_events = std::max<std::size_t>(10, static_cast<std::size_t>(std::stoull(cfg_or("anti_sybil.max_audit_events", "200")))); } catch (...) {}
   try { anti_sybil_cfg.collusion_operator_cluster_max = std::max<std::size_t>(1, static_cast<std::size_t>(std::stoull(cfg_or("anti_sybil.collusion_operator_cluster_max", "3")))); } catch (...) {}
   try { anti_sybil_cfg.collusion_endpoint_cluster_max = std::max<std::size_t>(1, static_cast<std::size_t>(std::stoull(cfg_or("anti_sybil.collusion_endpoint_cluster_max", "5")))); } catch (...) {}
@@ -337,6 +339,7 @@ int main(int argc, char* argv[]) {
   anti_sybil_cfg.enforce_contribution_window = cfg_bool("anti_sybil.enforce_contribution_window", true);
   anti_sybil_cfg.enforce_collusion_signals = cfg_bool("anti_sybil.enforce_collusion_signals", true);
   anti_sybil_cfg.require_verified_identity_remote = cfg_bool("anti_sybil.require_verified_identity_remote", false);
+  anti_sybil_cfg.require_full_signed_identity_remote = cfg_bool("anti_sybil.require_full_signed_identity_remote", false);
   anti_sybil_cfg.require_operator_policy = cfg_bool("anti_sybil.require_operator_policy", false);
   anti_sybil_cfg.require_bond_or_stake = cfg_bool("anti_sybil.require_bond_or_stake", false);
   phantomx::poi::AntiSybilRegistry anti_sybil_registry(anti_sybil_cfg);

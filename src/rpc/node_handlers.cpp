@@ -3579,6 +3579,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       sp.wallet_address = req.params.count("wallet_address") ? req.params.at("wallet_address") : "";
       sp.network_endpoint = g_rpc_remote_ip.empty() ? "" : (g_rpc_remote_ip + ":0");
       sp.registered_at = now;
+      if (sp.identity_pubkey_hex.empty()) { auto pit=req.params.find("identity_pubkey"); if(pit!=req.params.end()) sp.identity_pubkey_hex=pit->second; }
+      if (sp.identity_pubkey_hex.empty() && !sp.operator_key.empty()) { auto itb=g_poi_identity_by_owner.find(sp.operator_key); if(itb!=g_poi_identity_by_owner.end()) sp.identity_pubkey_hex=itb->second.identity_pubkey_hex; }
+      if (sp.identity_pubkey_hex.empty() && !sp.wallet_address.empty()) { auto itb=g_poi_identity_by_owner.find(sp.wallet_address); if(itb!=g_poi_identity_by_owner.end()) sp.identity_pubkey_hex=itb->second.identity_pubkey_hex; }
+      if (!sp.identity_pubkey_hex.empty()) sp.verified = true;
       std::optional<RpcResponse> reject;
       {
         std::unique_lock<std::mutex> lk;
@@ -3625,7 +3629,13 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       const std::uint64_t now = static_cast<std::uint64_t>(std::time(nullptr));
       phantomx::poi::SimpleParticipant sp;
       sp.node_key = wit->second;
+      sp.operator_key = req.params.count("operator_id") ? req.params.at("operator_id") : wit->second;
+      sp.wallet_address = req.params.count("wallet_address") ? req.params.at("wallet_address") : "";
       sp.network_endpoint = g_rpc_remote_ip.empty() ? "" : (g_rpc_remote_ip + ":0");
+      if (sp.identity_pubkey_hex.empty()) { auto pit=req.params.find("identity_pubkey"); if(pit!=req.params.end()) sp.identity_pubkey_hex=pit->second; }
+      if (sp.identity_pubkey_hex.empty() && !sp.operator_key.empty()) { auto itb=g_poi_identity_by_owner.find(sp.operator_key); if(itb!=g_poi_identity_by_owner.end()) sp.identity_pubkey_hex=itb->second.identity_pubkey_hex; }
+      if (sp.identity_pubkey_hex.empty() && !sp.wallet_address.empty()) { auto itb=g_poi_identity_by_owner.find(sp.wallet_address); if(itb!=g_poi_identity_by_owner.end()) sp.identity_pubkey_hex=itb->second.identity_pubkey_hex; }
+      if (!sp.identity_pubkey_hex.empty()) sp.verified = true;
       std::optional<RpcResponse> reject;
       {
         std::unique_lock<std::mutex> lk;
@@ -3767,6 +3777,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       {"max_contribution_per_wallet", std::to_string(cfg.max_contribution_per_wallet)},
       {"contribution_window_seconds", std::to_string(cfg.contribution_window_seconds)},
       {"max_contribution_per_window", std::to_string(cfg.max_contribution_per_window)},
+      {"max_payout_per_worker_epoch_atoms", std::to_string(cfg.max_payout_per_worker_epoch_atoms)},
+      {"max_payout_per_operator_epoch_atoms", std::to_string(cfg.max_payout_per_operator_epoch_atoms)},
       {"enforce_operator_cap", cfg.enforce_operator_cap ? "true" : "false"},
       {"enforce_endpoint_cap", cfg.enforce_endpoint_cap ? "true" : "false"},
       {"enforce_wallet_cap", cfg.enforce_wallet_cap ? "true" : "false"},
@@ -3774,6 +3786,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       {"enforce_contribution_caps", cfg.enforce_contribution_caps ? "true" : "false"},
       {"enforce_contribution_window", cfg.enforce_contribution_window ? "true" : "false"},
       {"require_verified_identity_remote", cfg.require_verified_identity_remote ? "true" : "false"},
+      {"require_full_signed_identity_remote", cfg.require_full_signed_identity_remote ? "true" : "false"},
       {"require_operator_policy", cfg.require_operator_policy ? "true" : "false"},
       {"require_bond_or_stake", cfg.require_bond_or_stake ? "true" : "false"},
       {"max_audit_events", std::to_string(cfg.max_audit_events)},
@@ -3896,7 +3909,39 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status","ok"}, {"count", std::to_string(events.size())}, {"events", json}});
   });
 
-  server.register_method("pool_record_payout", [&pool, parse_id32](const RpcRequest& req) {
+  server.register_method("getantisybilrecords", [anti_sybil, anti_sybil_mu, anti_sybil_admin_ok](const RpcRequest& req) {
+    if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
+    if (!anti_sybil_admin_ok(req)) return err(req.id, RpcErrorCode::kForbidden, "getantisybilrecords requires admin_token");
+    std::string snap;
+    {
+      std::scoped_lock lk(*anti_sybil_mu);
+      snap = anti_sybil->snapshot_json();
+    }
+    return ok(req.id, {{"status","ok"}, {"snapshot", snap}});
+  });
+
+  server.register_method("anti_sybil_revoke", [anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_admin_ok](const RpcRequest& req) {
+    if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
+    if (!anti_sybil_admin_ok(req)) return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_revoke requires admin_token");
+    auto it = req.params.find("node_key"); if (it == req.params.end() || it->second.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "missing node_key");
+    const std::string reason = req.params.count("reason") ? req.params.at("reason") : "revoked";
+    Result<void> r;
+    {
+      std::scoped_lock lk(*anti_sybil_mu);
+      r = anti_sybil->suspend_key(it->second, reason);
+      if (r.ok()) {
+        phantomx::poi::AntiSybilAuditEvent ev;
+        ev.ts = static_cast<std::uint64_t>(std::time(nullptr));
+        ev.context = "anti_sybil_revoke"; ev.node_key = it->second; ev.risk_score = 100; ev.signals = "revoked"; ev.decision = "reject";
+        anti_sybil->record_audit(ev);
+      }
+    }
+    if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
+    save_anti_sybil();
+    return ok(req.id, {{"status","revoked"},{"node_key",it->second}});
+  });
+
+  server.register_method("pool_record_payout", [&pool, parse_id32, anti_sybil, anti_sybil_mu, save_anti_sybil](const RpcRequest& req) {
     // Daemon support: record payout only when epoch is finalized by PoI+Verifier attestation.
     // PTM-POOL-AUTH: payout recording is operator/admin action, not ordinary RPC.
     const char* admin_env = std::getenv("PHANTOMX_ADMIN_TOKEN");
@@ -3916,6 +3961,75 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     try { p.epoch = std::stoull(eit->second); } catch (...) { return err(req.id, RpcErrorCode::kInvalidParams, "invalid epoch"); }
     try { p.amount_atoms = std::stoull(amt->second); } catch (...) { return err(req.id, RpcErrorCode::kInvalidParams, "invalid amount_atoms"); }
     p.category = cat == req.params.end() ? "poi" : cat->second;
+
+    if (anti_sybil) {
+      std::unique_lock<std::mutex> lk;
+      if (anti_sybil_mu) lk = std::unique_lock<std::mutex>(*anti_sybil_mu);
+      const auto& cfg = anti_sybil->config();
+      // Entity state guard: suspended/quarantined workers cannot receive payouts.
+      auto as = anti_sybil->assess_simple(phantomx::poi::SimpleParticipant{wit->second, "", "", "", 0, false, ""}, static_cast<std::uint64_t>(std::time(nullptr)));
+      if (!as.allow_contribution) {
+        std::string codes;
+        for (size_t i = 0; i < as.signals.size(); ++i) { if (i) codes += ","; codes += as.signals[i].code; }
+        phantomx::poi::AntiSybilAuditEvent ev;
+        ev.ts = static_cast<std::uint64_t>(std::time(nullptr));
+        ev.context = "pool_record_payout"; ev.node_key = wit->second; ev.risk_score = as.risk_score; ev.signals = codes; ev.decision = "reject";
+        anti_sybil->record_audit(ev);
+        lk.unlock();
+        save_anti_sybil();
+        return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: pool_record_payout risk_score=" + std::to_string(as.risk_score) + " signals=" + (codes.empty()?"none":codes));
+      }
+
+      // Payout-per-entity guard: cap worker/operator aggregate in same epoch.
+      if (cfg.max_payout_per_worker_epoch_atoms > 0 || cfg.max_payout_per_operator_epoch_atoms > 0) {
+        std::uint64_t worker_total = p.amount_atoms;
+        std::uint64_t operator_total = p.amount_atoms;
+        std::string operator_id_hex;
+        for (const auto& w : pool.workers()) {
+          if (w.worker_id == p.worker_id) {
+            // encode operator_id to hex for comparison
+            static const char* hexchars = "0123456789abcdef";
+            operator_id_hex.clear();
+            for (auto b : w.operator_id) { operator_id_hex.push_back(hexchars[(b>>4)&0xF]); operator_id_hex.push_back(hexchars[b&0xF]); }
+            break;
+          }
+        }
+        for (const auto& prev : pool.payouts()) {
+          if (prev.epoch != p.epoch) continue;
+          if (prev.worker_id == p.worker_id) worker_total += prev.amount_atoms;
+          if (!operator_id_hex.empty()) {
+            for (const auto& w : pool.workers()) {
+              if (w.worker_id == prev.worker_id) {
+                static const char* hexchars = "0123456789abcdef";
+                std::string ophex;
+                for (auto b : w.operator_id) { ophex.push_back(hexchars[(b>>4)&0xF]); ophex.push_back(hexchars[b&0xF]); }
+                if (ophex == operator_id_hex) operator_total += prev.amount_atoms;
+                break;
+              }
+            }
+          }
+        }
+        if (cfg.max_payout_per_worker_epoch_atoms > 0 && worker_total > cfg.max_payout_per_worker_epoch_atoms) {
+          phantomx::poi::AntiSybilAuditEvent ev;
+          ev.ts = static_cast<std::uint64_t>(std::time(nullptr));
+          ev.context = "pool_record_payout"; ev.node_key = wit->second; ev.risk_score = 100; ev.signals = "payout_worker_epoch_cap"; ev.decision = "reject";
+          anti_sybil->record_audit(ev);
+          lk.unlock();
+          save_anti_sybil();
+          return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: payout worker epoch cap exceeded");
+        }
+        if (cfg.max_payout_per_operator_epoch_atoms > 0 && operator_total > cfg.max_payout_per_operator_epoch_atoms) {
+          phantomx::poi::AntiSybilAuditEvent ev;
+          ev.ts = static_cast<std::uint64_t>(std::time(nullptr));
+          ev.context = "pool_record_payout"; ev.node_key = wit->second; ev.operator_key = operator_id_hex; ev.risk_score = 100; ev.signals = "payout_operator_epoch_cap"; ev.decision = "reject";
+          anti_sybil->record_audit(ev);
+          lk.unlock();
+          save_anti_sybil();
+          return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: payout operator epoch cap exceeded");
+        }
+      }
+    }
+
     const auto finalized_epoch = g_poi_finalized_height.load();
     auto r = pool.record_payout(p, finalized_epoch);
     if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
@@ -3950,6 +4064,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       sp.operator_key = req.params.count("operator_id") ? req.params.at("operator_id") : wit->second;
       sp.wallet_address = req.params.count("wallet_address") ? req.params.at("wallet_address") : "";
       sp.network_endpoint = g_rpc_remote_ip.empty() ? "" : (g_rpc_remote_ip + ":0");
+      if (sp.identity_pubkey_hex.empty()) { auto pit=req.params.find("identity_pubkey"); if(pit!=req.params.end()) sp.identity_pubkey_hex=pit->second; }
+      if (sp.identity_pubkey_hex.empty() && !sp.operator_key.empty()) { auto itb=g_poi_identity_by_owner.find(sp.operator_key); if(itb!=g_poi_identity_by_owner.end()) sp.identity_pubkey_hex=itb->second.identity_pubkey_hex; }
+      if (sp.identity_pubkey_hex.empty() && !sp.wallet_address.empty()) { auto itb=g_poi_identity_by_owner.find(sp.wallet_address); if(itb!=g_poi_identity_by_owner.end()) sp.identity_pubkey_hex=itb->second.identity_pubkey_hex; }
+      if (!sp.identity_pubkey_hex.empty()) sp.verified = true;
       std::optional<RpcResponse> reject;
       {
         std::unique_lock<std::mutex> lk;
@@ -4501,6 +4619,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       sp.wallet_address = reward;
       sp.network_endpoint = g_rpc_remote_ip.empty() ? "" : (g_rpc_remote_ip + ":0");
       sp.registered_at = now;
+      if (sp.identity_pubkey_hex.empty()) { auto pit=req.params.find("identity_pubkey"); if(pit!=req.params.end()) sp.identity_pubkey_hex=pit->second; }
+      if (sp.identity_pubkey_hex.empty() && !sp.operator_key.empty()) { auto itb=g_poi_identity_by_owner.find(sp.operator_key); if(itb!=g_poi_identity_by_owner.end()) sp.identity_pubkey_hex=itb->second.identity_pubkey_hex; }
+      if (sp.identity_pubkey_hex.empty() && !sp.wallet_address.empty()) { auto itb=g_poi_identity_by_owner.find(sp.wallet_address); if(itb!=g_poi_identity_by_owner.end()) sp.identity_pubkey_hex=itb->second.identity_pubkey_hex; }
+      if (!sp.identity_pubkey_hex.empty()) sp.verified = true;
       std::optional<RpcResponse> reject;
       {
         std::unique_lock<std::mutex> lk;
@@ -4607,6 +4729,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       sp.wallet_address = reward;
       sp.network_endpoint = g_rpc_remote_ip.empty() ? "" : (g_rpc_remote_ip + ":0");
       sp.registered_at = now;
+      if (sp.identity_pubkey_hex.empty()) { auto pit=req.params.find("identity_pubkey"); if(pit!=req.params.end()) sp.identity_pubkey_hex=pit->second; }
+      if (sp.identity_pubkey_hex.empty() && !sp.operator_key.empty()) { auto itb=g_poi_identity_by_owner.find(sp.operator_key); if(itb!=g_poi_identity_by_owner.end()) sp.identity_pubkey_hex=itb->second.identity_pubkey_hex; }
+      if (sp.identity_pubkey_hex.empty() && !sp.wallet_address.empty()) { auto itb=g_poi_identity_by_owner.find(sp.wallet_address); if(itb!=g_poi_identity_by_owner.end()) sp.identity_pubkey_hex=itb->second.identity_pubkey_hex; }
+      if (!sp.identity_pubkey_hex.empty()) sp.verified = true;
       std::optional<RpcResponse> reject;
       {
         std::unique_lock<std::mutex> lk;
@@ -4698,6 +4824,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       sp.wallet_address = owner;
       sp.network_endpoint = g_rpc_remote_ip.empty() ? "" : (g_rpc_remote_ip + ":0");
       sp.registered_at = now;
+      if (sp.identity_pubkey_hex.empty()) { auto pit=req.params.find("identity_pubkey"); if(pit!=req.params.end()) sp.identity_pubkey_hex=pit->second; }
+      if (sp.identity_pubkey_hex.empty() && !sp.operator_key.empty()) { auto itb=g_poi_identity_by_owner.find(sp.operator_key); if(itb!=g_poi_identity_by_owner.end()) sp.identity_pubkey_hex=itb->second.identity_pubkey_hex; }
+      if (sp.identity_pubkey_hex.empty() && !sp.wallet_address.empty()) { auto itb=g_poi_identity_by_owner.find(sp.wallet_address); if(itb!=g_poi_identity_by_owner.end()) sp.identity_pubkey_hex=itb->second.identity_pubkey_hex; }
+      if (!sp.identity_pubkey_hex.empty()) sp.verified = true;
       std::optional<RpcResponse> reject;
       {
         std::unique_lock<std::mutex> lk;

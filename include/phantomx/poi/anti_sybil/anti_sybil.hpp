@@ -56,6 +56,8 @@ struct AntiSybilConfig {
   std::uint64_t max_contribution_per_wallet = 50000;
   std::uint64_t contribution_window_seconds = 3600;
   std::uint64_t max_contribution_per_window = 5000;
+  std::uint64_t max_payout_per_worker_epoch_atoms = 0;   // 0 = disabled
+  std::uint64_t max_payout_per_operator_epoch_atoms = 0; // 0 = disabled
   std::uint64_t evidence_max_age_seconds = 3600;
   std::uint64_t identity_max_age_seconds = 86400 * 30;
   std::size_t max_audit_events = 200;
@@ -70,6 +72,7 @@ struct AntiSybilConfig {
   bool enforce_contribution_window = true;
   bool enforce_collusion_signals = true;
   bool require_verified_identity_remote = false;
+  bool require_full_signed_identity_remote = false;
   bool require_operator_policy = false;
   bool require_bond_or_stake = false;
 };
@@ -106,6 +109,7 @@ class AntiSybilRegistry {
   [[nodiscard]] Result<void> quarantine_key(const std::string& node_key, const std::string& reason);
   [[nodiscard]] Result<void> set_policy_state(const std::string& node_key, bool policy_ok, bool bond_or_stake_ok, const std::string& reason);
   [[nodiscard]] bool has_simple_key(const std::string& node_key) const;
+  [[nodiscard]] bool has_full_identity(const std::string& node_pubkey_hex) const;
   void record_audit(const AntiSybilAuditEvent& ev);
   [[nodiscard]] std::vector<AntiSybilAuditEvent> audit_events(std::size_t limit = 50) const;
   [[nodiscard]] std::size_t audit_size() const;

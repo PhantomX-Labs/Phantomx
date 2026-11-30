@@ -182,6 +182,11 @@ Result<void> AntiSybilRegistry::register_simple(const SimpleParticipant& p, std:
   if (cfg_.require_verified_identity_remote && remote && !p.verified) {
     return MakeError(ErrorCode::kUnauthorized, "verified identity required for remote participant");
   }
+  if (cfg_.require_full_signed_identity_remote && remote) {
+    if (p.identity_pubkey_hex.empty() || records_.find(p.identity_pubkey_hex) == records_.end()) {
+      return MakeError(ErrorCode::kUnauthorized, "full signed NodeIdentity required for remote participant");
+    }
+  }
 
   if (auto it = simple_records_.find(p.node_key); it != simple_records_.end()) {
     auto& rec = it->second;
@@ -305,6 +310,12 @@ AntiSybilAssessment AntiSybilRegistry::assess_simple(const SimpleParticipant& p,
   if (cfg_.require_verified_identity_remote && !p.verified) {
     a.signals.push_back({"unverified_identity", "remote participant identity is not cryptographically verified", 70});
   }
+  if (cfg_.require_full_signed_identity_remote) {
+    const bool full_ok = !p.identity_pubkey_hex.empty() && (records_.find(p.identity_pubkey_hex) != records_.end());
+    if (!full_ok) {
+      a.signals.push_back({"full_identity_required", "full signed NodeIdentity registration required", 150});
+    }
+  }
 
   std::uint64_t op_units = 0;
   std::uint64_t wallet_units = 0;
@@ -427,6 +438,10 @@ Result<void> AntiSybilRegistry::set_policy_state(const std::string& node_key, bo
 
 bool AntiSybilRegistry::has_simple_key(const std::string& node_key) const {
   return simple_records_.find(node_key) != simple_records_.end();
+}
+
+bool AntiSybilRegistry::has_full_identity(const std::string& node_pubkey_hex) const {
+  return records_.find(node_pubkey_hex) != records_.end();
 }
 
 void AntiSybilRegistry::record_audit(const AntiSybilAuditEvent& ev) {
