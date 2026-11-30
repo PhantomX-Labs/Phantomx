@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <random>
 #include <vector>
 
@@ -17,6 +18,7 @@ static inline int unsetenv(const char* name) { return _putenv_s(name, ""); }
 #include "phantomx/aggregator/aggregator.hpp"
 #include "phantomx/blockchain/chain.hpp"
 #include "phantomx/common/crypto.hpp"
+#include "phantomx/poi/anti_sybil/anti_sybil.hpp"
 #include "phantomx/poi/challenge/challenge.hpp"
 #include "phantomx/poi/evidence/evidence.hpp"
 #include "phantomx/poi/measurement/measurement.hpp"
@@ -1516,6 +1518,73 @@ PHX_TEST(poi_stop_clears_session_and_rejects_stale_heartbeat) {
   { std::error_code ec; fs::remove_all(tmp, ec); }
 }
 
+PHX_TEST(poi_anti_sybil_rpc_enforcement_reject_accept) {
+  PHX_EXPECT(phantomx::crypto::init().ok());
+  namespace fs = std::filesystem;
+  auto tmp = fs::temp_directory_path() / "phx_poi_anti_sybil_rpc_test";
+  { std::error_code ec; fs::remove_all(tmp, ec); }
+  fs::create_directories(tmp);
+
+  auto chain = phantomx::blockchain::ChainDatabase::open(tmp / "chain.db");
+  PHX_EXPECT(chain.ok());
+  if (!chain.ok()) return;
+
+  phantomx::Mempool mempool;
+  phantomx::pool::PoolLedger pool;
+  phantomx::aggregator::AggregationEngine agg;
+  phantomx::poi::AntiSybilConfig cfg;
+  cfg.max_nodes_per_operator = 1;
+  cfg.max_nodes_per_endpoint_prefix = 10;
+  cfg.max_contribution_per_node = 100000;
+  cfg.max_contribution_per_operator = 100000;
+  phantomx::poi::AntiSybilRegistry anti_sybil(cfg);
+  std::mutex anti_sybil_mu;
+
+  phantomx::rpc::RpcServer server;
+  phantomx::rpc::register_default_methods(server);
+  server.add_user({"u", "t", {}});
+  PHX_EXPECT(phantomx::rpc::register_node_rpc_handlers(
+      server, chain.value(), mempool, pool, agg, "", "", nullptr, nullptr, nullptr,
+      nullptr, nullptr, phantomx::Network::kRegtest, &anti_sybil, &anti_sybil_mu, "").ok());
+
+  const std::string op = std::string(64, '1');
+  const std::string w1 = std::string(64, '2');
+  const std::string w2 = std::string(64, '3');
+
+  phantomx::rpc::g_rpc_remote_ip = "203.0.113.10";
+
+  phantomx::rpc::RpcRequest reg1;
+  reg1.id = "1"; reg1.method = "pool_register_worker"; reg1.auth_token = "t";
+  reg1.params["worker_id"] = w1; reg1.params["operator_id"] = op; reg1.params["role"] = "poi"; reg1.params["auth_hash"] = "h1";
+  auto r1 = server.call(reg1, 1);
+  PHX_EXPECT(r1.ok);
+
+  phantomx::rpc::RpcRequest reg2 = reg1;
+  reg2.params["worker_id"] = w2;
+  auto r2 = server.call(reg2, 2);
+  PHX_EXPECT(!r2.ok);
+  PHX_EXPECT(r2.error_message.find("anti_sybil_rejected") != std::string::npos);
+  PHX_EXPECT(r2.error_message.find("operator_cap") != std::string::npos ||
+             r2.error_message.find("operator node cap exceeded") != std::string::npos);
+
+  phantomx::rpc::RpcRequest ev;
+  ev.id = "1"; ev.method = "submitpoievidence"; ev.auth_token = "t";
+  ev.params["worker_id"] = w1; ev.params["epoch"] = "1"; ev.params["evidence_hash"] = std::string(64, 'a');
+  ev.params["bandwidth"] = "100000"; ev.params["uptime"] = "100000"; ev.params["latency"] = "100000"; ev.params["relay"] = "100000";
+  auto ev1 = server.call(ev, 3);
+  PHX_EXPECT(ev1.ok);
+
+  phantomx::rpc::RpcRequest st;
+  st.id = "1"; st.method = "getantisibylstatus"; st.auth_token = "t";
+  auto st1 = server.call(st, 4);
+  PHX_EXPECT(st1.ok);
+  PHX_EXPECT(st1.result.at("enabled") == "true");
+  PHX_EXPECT(st1.result.at("records") == "1");
+
+  phantomx::rpc::g_rpc_remote_ip.clear();
+  { std::error_code ec; fs::remove_all(tmp, ec); }
+}
+
 PHX_TEST(rpc_bandwidth_change_updates_active_poi_score) {
   namespace fs = std::filesystem;
   auto tmp = fs::temp_directory_path() / "phx_poi_bandwidth_change";
@@ -1611,6 +1680,7 @@ PHX_TEST(rpc_bandwidth_change_updates_active_poi_score) {
   phantomx::rpc::g_rpc_remote_ip.clear();
   { std::error_code ec; fs::remove_all(tmp, ec); }
 }
+
 
 PHX_TEST(rpc_getnewaddress_uses_selected_network_hrp) {
   namespace fs = std::filesystem;
@@ -1734,3 +1804,4 @@ PHX_TEST(rpc_pool_measurement_attest_drives_verified_poi_power) {
   phantomx::rpc::g_rpc_remote_ip.clear();
   { std::error_code ec; fs::remove_all(tmp, ec); }
 }
+
