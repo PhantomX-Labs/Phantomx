@@ -3639,9 +3639,9 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                        {"paid_atoms", std::to_string(wd.paid_atoms)}});
   });
 
-  server.register_method("getpoolinfo", [&pool](const RpcRequest& req) {
+  server.register_method("getpoolinfo", [&pool, anti_sybil, anti_sybil_mu](const RpcRequest& req) {
     auto d = pool.pool_dashboard();
-    return ok(req.id, {
+    std::unordered_map<std::string, std::string> r = {
       {"status", "ok"},
       {"mode", "poi"},
       {"pool_ledger_active", "true"},
@@ -3654,7 +3654,15 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       {"poi_running", g_poi_running.load() ? "true" : "false"},
       {"finalized_epoch", std::to_string(g_poi_finalized_height.load())},
       {"note", "Embedded pool ledger is active. External stratum coordinator (poi-pool) handles worker connections."},
-    });
+    };
+    if (anti_sybil) {
+      std::scoped_lock lk(*anti_sybil_mu);
+      r["anti_sybil_enabled"] = "true";
+      r["anti_sybil_records"] = std::to_string(anti_sybil->size());
+    } else {
+      r["anti_sybil_enabled"] = "false";
+    }
+    return ok(req.id, std::move(r));
   });
 
   server.register_method("getpoolworkers", [&pool](const RpcRequest& req) {

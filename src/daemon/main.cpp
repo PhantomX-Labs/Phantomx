@@ -876,7 +876,7 @@ int main(int argc, char* argv[]) {
   registered = phantomx::rpc::register_node_rpc_handlers(rpc, chain, mempool, pool, aggregator, "", "", &p2p, bft.get(), &key.value(), handle_proposal, elected_proposer, network, &anti_sybil_registry, &anti_sybil_mu, anti_sybil_path);
   if (!registered.ok()) return 1;
 
-  rpc.register_method("getsubsystems", [pool_enabled, pool_listen, pool_api_listen, verifier_enabled, verifier_mode, &embedded_verifier_service, &embedded_pool_service](const phantomx::rpc::RpcRequest& req) {
+  rpc.register_method("getsubsystems", [pool_enabled, pool_listen, pool_api_listen, verifier_enabled, verifier_mode, &embedded_verifier_service, &embedded_pool_service, &anti_sybil_registry, &anti_sybil_mu](const phantomx::rpc::RpcRequest& req) {
     const auto vst = embedded_verifier_service.status();
     const auto pst = embedded_pool_service.status();
     phantomx::rpc::RpcResponse resp;
@@ -893,6 +893,15 @@ int main(int argc, char* argv[]) {
     resp.result["verifier_running"] = vst.running ? "true" : "false";
     resp.result["verifier_registered"] = vst.registered ? "true" : "false";
     resp.result["verifier_status"] = !verifier_enabled ? "disabled" : (vst.running ? "running" : "enabled_not_running");
+    {
+      std::scoped_lock lk(anti_sybil_mu);
+      const auto& as_cfg = anti_sybil_registry.config();
+      resp.result["anti_sybil_enabled"] = "true";
+      resp.result["anti_sybil_records"] = std::to_string(anti_sybil_registry.size());
+      resp.result["anti_sybil_enforce_operator_cap"] = as_cfg.enforce_operator_cap ? "true" : "false";
+      resp.result["anti_sybil_enforce_endpoint_cap"] = as_cfg.enforce_endpoint_cap ? "true" : "false";
+      resp.result["anti_sybil_enforce_contribution_caps"] = as_cfg.enforce_contribution_caps ? "true" : "false";
+    }
     resp.result["unified_daemon"] = "true";
     return resp;
   });
