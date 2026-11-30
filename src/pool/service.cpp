@@ -15,13 +15,13 @@ Result<void> PoolService::start(PoolServiceConfig cfg) {
     status_.note = "Pool subsystem disabled.";
     return Result<void>{};
   }
-  // Minimal real scope: managed lifecycle/config/status in unified daemon.
-  // Full pool coordinator (worker API, dashboard, Core bridge, settlement)
-  // is intentionally pending until implemented.
+  // Embedded pool ledger and RPC endpoints are active in the unified daemon.
+  // External stratum coordinator (poi-pool) handles worker connections and
+  // uses Core RPC for chain/pool state.
   running_.store(true);
   status_.running = true;
-  status_.state = "enabled_skeleton";
-  status_.note = "Pool subsystem enabled in unified daemon. Full pool coordinator service implementation is pending.";
+  status_.state = "enabled";
+  status_.note = "Embedded pool ledger and RPC endpoints active. External stratum coordinator (poi-pool) manages worker connections.";
   return Result<void>{};
 }
 

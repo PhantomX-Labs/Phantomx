@@ -85,4 +85,4 @@ All documentation is written in **English**. Keep new and updated docs in Englis
 
 ## License
 
-See `SECURITY.md` and repository files for current security and licensing information.
+This project is licensed under the [MIT License](LICENSE). Forks and redistributions must include the copyright and license notice.

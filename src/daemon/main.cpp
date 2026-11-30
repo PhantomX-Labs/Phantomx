@@ -886,7 +886,7 @@ int main(int argc, char* argv[]) {
     resp.result["status"] = pst.state.empty() ? (pool_enabled ? "enabled_skeleton" : "disabled") : pst.state;
     resp.result["note"] = pst.note.empty()
         ? (pool_enabled
-               ? "Pool subsystem enabled in unified daemon; full pool coordinator service implementation is pending."
+               ? "Embedded pool ledger and RPC endpoints active. External stratum coordinator (poi-pool) manages worker connections."
                : "Pool subsystem disabled. Enable with --pool or pool.enabled=1.")
         : pst.note;
     return resp;

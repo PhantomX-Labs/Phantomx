@@ -3561,6 +3561,68 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                        {"paid_atoms", std::to_string(wd.paid_atoms)}});
   });
 
+  server.register_method("getpoolinfo", [&pool](const RpcRequest& req) {
+    auto d = pool.pool_dashboard();
+    return ok(req.id, {
+      {"status", "ok"},
+      {"mode", "poi"},
+      {"pool_ledger_active", "true"},
+      {"workers", std::to_string(d.workers)},
+      {"active_workers", std::to_string(d.active_workers)},
+      {"total_shares", std::to_string(d.total_shares)},
+      {"total_paid_atoms", std::to_string(d.total_paid_atoms)},
+      {"total_payout_records", std::to_string(pool.payouts().size())},
+      {"total_share_records", std::to_string(pool.shares().size())},
+      {"poi_running", g_poi_running.load() ? "true" : "false"},
+      {"finalized_epoch", std::to_string(g_poi_finalized_height.load())},
+      {"note", "Embedded pool ledger is active. External stratum coordinator (poi-pool) handles worker connections."},
+    });
+  });
+
+  server.register_method("getpoolworkers", [&pool](const RpcRequest& req) {
+    const auto& workers = pool.workers();
+    std::string ids;
+    std::string roles;
+    std::string active;
+    for (std::size_t i = 0; i < workers.size(); ++i) {
+      if (i > 0) { ids += ","; roles += ","; active += ","; }
+      ids += to_hex_local(workers[i].worker_id);
+      switch (workers[i].role) {
+        case phantomx::pool::PoolRole::kOperator: roles += "operator"; break;
+        case phantomx::pool::PoolRole::kVerifierWorker: roles += "verifier"; break;
+        default: roles += "poi"; break;
+      }
+      active += workers[i].active ? "true" : "false";
+    }
+    auto d = pool.pool_dashboard();
+    return ok(req.id, {
+      {"status", "ok"},
+      {"count", std::to_string(workers.size())},
+      {"active_workers", std::to_string(d.active_workers)},
+      {"worker_ids", ids},
+      {"worker_roles", roles},
+      {"worker_active", active},
+    });
+  });
+
+  server.register_method("getpoolrewards", [&pool](const RpcRequest& req) {
+    const auto& payouts = pool.payouts();
+    std::uint64_t total_paid = 0;
+    std::uint64_t paid_count = 0;
+    for (const auto& p : payouts) {
+      if (p.paid) { total_paid += p.amount_atoms; ++paid_count; }
+    }
+    auto d = pool.pool_dashboard();
+    return ok(req.id, {
+      {"status", "ok"},
+      {"total_paid_atoms", std::to_string(total_paid)},
+      {"paid_count", std::to_string(paid_count)},
+      {"total_payout_records", std::to_string(payouts.size())},
+      {"total_shares", std::to_string(d.total_shares)},
+      {"finalized_epoch", std::to_string(g_poi_finalized_height.load())},
+    });
+  });
+
   server.register_method("pool_record_payout", [&pool, parse_id32](const RpcRequest& req) {
     // Daemon support: record payout only when epoch is finalized by PoI+Verifier attestation.
     // PTM-POOL-AUTH: payout recording is operator/admin action, not ordinary RPC.
