@@ -1,6 +1,7 @@
 #include "phantomx/poi/anti_sybil/anti_sybil.hpp"
 
 #include <algorithm>
+#include <ctime>
 #include <sstream>
 #include <unordered_set>
 
@@ -173,6 +174,10 @@ Result<void> AntiSybilRegistry::register_simple(const SimpleParticipant& p, std:
 
   if (auto it = simple_records_.find(p.node_key); it != simple_records_.end()) {
     auto& rec = it->second;
+    if (rec.suspended) return MakeError(ErrorCode::kForbidden, "participant suspended");
+    if (rec.quarantined) return MakeError(ErrorCode::kForbidden, "participant quarantined");
+    if (cfg_.require_operator_policy && !rec.policy_ok) return MakeError(ErrorCode::kForbidden, "operator policy not satisfied");
+    if (cfg_.require_bond_or_stake && !rec.bond_or_stake_ok) return MakeError(ErrorCode::kForbidden, "bond or stake required");
     const bool was_verified = rec.participant.verified;
     const std::string prev_pk = rec.participant.identity_pubkey_hex;
     const std::string prev_ep = rec.participant.network_endpoint;
@@ -181,9 +186,6 @@ Result<void> AntiSybilRegistry::register_simple(const SimpleParticipant& p, std:
     if (rec.participant.identity_pubkey_hex.empty()) rec.participant.identity_pubkey_hex = prev_pk;
     if (!prev_ep.empty() && !p.network_endpoint.empty() && endpoint_prefix(prev_ep) != endpoint_prefix(p.network_endpoint)) {
       rec.endpoint_changes++;
-      if (rec.endpoint_changes > cfg_.max_endpoint_changes_per_node) {
-        rec.participant = it->second.participant; // keep old? no, better reject change
-      }
     }
     if (rec.endpoint_changes > cfg_.max_endpoint_changes_per_node) {
       return MakeError(ErrorCode::kForbidden, "endpoint churn limit exceeded");
@@ -283,15 +285,28 @@ AntiSybilAssessment AntiSybilRegistry::assess_simple(const SimpleParticipant& p,
   }
 
   std::uint64_t op_units = 0;
+  std::uint64_t wallet_units = 0;
   for (const auto& [_, r] : simple_records_) {
     if (!p.operator_key.empty() && r.participant.operator_key == p.operator_key) op_units += r.contribution_units;
+    if (!p.wallet_address.empty() && r.participant.wallet_address == p.wallet_address) wallet_units += r.contribution_units;
   }
   auto it = simple_records_.find(p.node_key);
   if (it != simple_records_.end()) {
-    if (cfg_.enforce_contribution_caps && it->second.contribution_units > cfg_.max_contribution_per_node) {
+    const auto& r = it->second;
+    if (r.suspended) a.signals.push_back({"suspended", "participant suspended: " + r.status_reason, 100});
+    if (r.quarantined) a.signals.push_back({"quarantined", "participant quarantined: " + r.status_reason, 100});
+    if (cfg_.require_operator_policy && !r.policy_ok) a.signals.push_back({"operator_policy", "operator policy not satisfied", 90});
+    if (cfg_.require_bond_or_stake && !r.bond_or_stake_ok) a.signals.push_back({"bond_or_stake", "bond or stake required", 90});
+    if (cfg_.enforce_contribution_caps && r.contribution_units > cfg_.max_contribution_per_node) {
       a.signals.push_back({"contribution_cap_node", "node contribution cap exceeded", 60});
     }
-    if (it->second.endpoint_changes > cfg_.max_endpoint_changes_per_node) {
+    if (cfg_.enforce_contribution_caps && !p.wallet_address.empty() && wallet_units > cfg_.max_contribution_per_wallet) {
+      a.signals.push_back({"contribution_cap_wallet", "wallet contribution cap exceeded", 65});
+    }
+    if (cfg_.enforce_contribution_window && r.contribution_in_window > cfg_.max_contribution_per_window) {
+      a.signals.push_back({"contribution_window", "contribution window exceeded", 70});
+    }
+    if (r.endpoint_changes > cfg_.max_endpoint_changes_per_node) {
       a.signals.push_back({"endpoint_churn", "node changed endpoint prefix too many times", 70});
     }
   }
@@ -306,10 +321,85 @@ AntiSybilAssessment AntiSybilRegistry::assess_simple(const SimpleParticipant& p,
   return a;
 }
 
-Result<void> AntiSybilRegistry::record_contribution_by_key(const std::string& node_key, std::uint64_t units) {
+Result<void> AntiSybilRegistry::record_contribution_by_key(const std::string& node_key, std::uint64_t units, std::uint64_t now) {
   auto it = simple_records_.find(node_key);
   if (it == simple_records_.end()) return MakeError(ErrorCode::kNotFound, "identity not found");
-  it->second.contribution_units += units;
+  auto& r = it->second;
+  if (r.suspended) return MakeError(ErrorCode::kForbidden, "participant suspended");
+  if (r.quarantined) return MakeError(ErrorCode::kForbidden, "participant quarantined");
+  if (cfg_.require_operator_policy && !r.policy_ok) return MakeError(ErrorCode::kForbidden, "operator policy not satisfied");
+  if (cfg_.require_bond_or_stake && !r.bond_or_stake_ok) return MakeError(ErrorCode::kForbidden, "bond or stake required");
+
+  if (cfg_.enforce_contribution_window && cfg_.contribution_window_seconds > 0) {
+    if (now == 0) now = static_cast<std::uint64_t>(std::time(nullptr));
+    if (r.contribution_window_start == 0 || now < r.contribution_window_start || (now - r.contribution_window_start) >= cfg_.contribution_window_seconds) {
+      r.contribution_window_start = now;
+      r.contribution_in_window = 0;
+    }
+    if (r.contribution_in_window + units > cfg_.max_contribution_per_window) {
+      r.quarantined = true;
+      r.status_reason = "contribution_window_exceeded";
+      return MakeError(ErrorCode::kForbidden, "contribution window exceeded");
+    }
+    r.contribution_in_window += units;
+  }
+
+  r.contribution_units += units;
+  if (cfg_.enforce_contribution_caps) {
+    if (r.contribution_units > cfg_.max_contribution_per_node) {
+      r.quarantined = true;
+      r.status_reason = "contribution_cap_node";
+      return MakeError(ErrorCode::kForbidden, "node contribution cap exceeded");
+    }
+    std::uint64_t op_units = 0;
+    std::uint64_t wallet_units = 0;
+    for (const auto& [_, o] : simple_records_) {
+      if (o.participant.operator_key == r.participant.operator_key) op_units += o.contribution_units;
+      if (!r.participant.wallet_address.empty() && o.participant.wallet_address == r.participant.wallet_address) wallet_units += o.contribution_units;
+    }
+    if (op_units > cfg_.max_contribution_per_operator) {
+      r.quarantined = true; r.status_reason = "contribution_cap_operator";
+      return MakeError(ErrorCode::kForbidden, "operator contribution cap exceeded");
+    }
+    if (!r.participant.wallet_address.empty() && wallet_units > cfg_.max_contribution_per_wallet) {
+      r.quarantined = true; r.status_reason = "contribution_cap_wallet";
+      return MakeError(ErrorCode::kForbidden, "wallet contribution cap exceeded");
+    }
+  }
+  return Result<void>{};
+}
+
+Result<void> AntiSybilRegistry::suspend_key(const std::string& node_key, const std::string& reason) {
+  auto it = simple_records_.find(node_key);
+  if (it == simple_records_.end()) return MakeError(ErrorCode::kNotFound, "identity not found");
+  it->second.suspended = true;
+  it->second.status_reason = reason;
+  return Result<void>{};
+}
+
+Result<void> AntiSybilRegistry::unsuspend_key(const std::string& node_key) {
+  auto it = simple_records_.find(node_key);
+  if (it == simple_records_.end()) return MakeError(ErrorCode::kNotFound, "identity not found");
+  it->second.suspended = false;
+  it->second.quarantined = false;
+  it->second.status_reason.clear();
+  return Result<void>{};
+}
+
+Result<void> AntiSybilRegistry::quarantine_key(const std::string& node_key, const std::string& reason) {
+  auto it = simple_records_.find(node_key);
+  if (it == simple_records_.end()) return MakeError(ErrorCode::kNotFound, "identity not found");
+  it->second.quarantined = true;
+  it->second.status_reason = reason;
+  return Result<void>{};
+}
+
+Result<void> AntiSybilRegistry::set_policy_state(const std::string& node_key, bool policy_ok, bool bond_or_stake_ok, const std::string& reason) {
+  auto it = simple_records_.find(node_key);
+  if (it == simple_records_.end()) return MakeError(ErrorCode::kNotFound, "identity not found");
+  it->second.policy_ok = policy_ok;
+  it->second.bond_or_stake_ok = bond_or_stake_ok;
+  it->second.status_reason = reason;
   return Result<void>{};
 }
 
@@ -329,8 +419,14 @@ std::string AntiSybilRegistry::snapshot_json() const {
     json_object_set_new(o, "registered_at", json_integer(static_cast<json_int_t>(r.participant.registered_at)));
     json_object_set_new(o, "last_seen", json_integer(static_cast<json_int_t>(r.last_seen)));
     json_object_set_new(o, "contribution_units", json_integer(static_cast<json_int_t>(r.contribution_units)));
+    json_object_set_new(o, "contribution_window_start", json_integer(static_cast<json_int_t>(r.contribution_window_start)));
+    json_object_set_new(o, "contribution_in_window", json_integer(static_cast<json_int_t>(r.contribution_in_window)));
     json_object_set_new(o, "endpoint_changes", json_integer(static_cast<json_int_t>(r.endpoint_changes)));
     json_object_set_new(o, "suspended", r.suspended ? json_true() : json_false());
+    json_object_set_new(o, "quarantined", r.quarantined ? json_true() : json_false());
+    json_object_set_new(o, "policy_ok", r.policy_ok ? json_true() : json_false());
+    json_object_set_new(o, "bond_or_stake_ok", r.bond_or_stake_ok ? json_true() : json_false());
+    json_object_set_new(o, "status_reason", json_string(r.status_reason.c_str()));
     json_object_set_new(o, "verified", r.participant.verified ? json_true() : json_false());
     json_object_set_new(o, "identity_pubkey_hex", json_string(r.participant.identity_pubkey_hex.c_str()));
     json_array_append_new(arr, o);
@@ -372,9 +468,18 @@ Result<void> AntiSybilRegistry::restore_json(const std::string& json_text) {
     r.participant.registered_at = gi("registered_at");
     r.last_seen = gi("last_seen");
     r.contribution_units = gi("contribution_units");
+    r.contribution_window_start = gi("contribution_window_start");
+    r.contribution_in_window = gi("contribution_in_window");
     r.endpoint_changes = static_cast<std::uint32_t>(gi("endpoint_changes"));
     json_t* sus = json_object_get(o, "suspended");
     r.suspended = sus && json_is_true(sus);
+    json_t* quar = json_object_get(o, "quarantined");
+    r.quarantined = quar && json_is_true(quar);
+    json_t* pok = json_object_get(o, "policy_ok");
+    r.policy_ok = !pok || json_is_true(pok);
+    json_t* bok = json_object_get(o, "bond_or_stake_ok");
+    r.bond_or_stake_ok = bok && json_is_true(bok);
+    r.status_reason = gs("status_reason");
     json_t* ver = json_object_get(o, "verified");
     r.participant.verified = ver && json_is_true(ver);
     r.participant.identity_pubkey_hex = gs("identity_pubkey_hex");

@@ -322,12 +322,18 @@ int main(int argc, char* argv[]) {
   try { anti_sybil_cfg.max_endpoint_changes_per_node = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::stoul(cfg_or("anti_sybil.max_endpoint_changes_per_node", "5")))); } catch (...) {}
   try { anti_sybil_cfg.max_contribution_per_node = std::max<std::uint64_t>(1, std::stoull(cfg_or("anti_sybil.max_contribution_per_node", "25000"))); } catch (...) {}
   try { anti_sybil_cfg.max_contribution_per_operator = std::max<std::uint64_t>(1, std::stoull(cfg_or("anti_sybil.max_contribution_per_operator", "100000"))); } catch (...) {}
+  try { anti_sybil_cfg.max_contribution_per_wallet = std::max<std::uint64_t>(1, std::stoull(cfg_or("anti_sybil.max_contribution_per_wallet", "50000"))); } catch (...) {}
+  try { anti_sybil_cfg.contribution_window_seconds = std::max<std::uint64_t>(60, std::stoull(cfg_or("anti_sybil.contribution_window_seconds", "3600"))); } catch (...) {}
+  try { anti_sybil_cfg.max_contribution_per_window = std::max<std::uint64_t>(1, std::stoull(cfg_or("anti_sybil.max_contribution_per_window", "5000"))); } catch (...) {}
   anti_sybil_cfg.enforce_operator_cap = cfg_bool("anti_sybil.enforce_operator_cap", true);
   anti_sybil_cfg.enforce_endpoint_cap = cfg_bool("anti_sybil.enforce_endpoint_cap", true);
   anti_sybil_cfg.enforce_wallet_cap = cfg_bool("anti_sybil.enforce_wallet_cap", true);
   anti_sybil_cfg.enforce_endpoint_window_cap = cfg_bool("anti_sybil.enforce_endpoint_window_cap", true);
   anti_sybil_cfg.enforce_contribution_caps = cfg_bool("anti_sybil.enforce_contribution_caps", true);
+  anti_sybil_cfg.enforce_contribution_window = cfg_bool("anti_sybil.enforce_contribution_window", true);
   anti_sybil_cfg.require_verified_identity_remote = cfg_bool("anti_sybil.require_verified_identity_remote", false);
+  anti_sybil_cfg.require_operator_policy = cfg_bool("anti_sybil.require_operator_policy", false);
+  anti_sybil_cfg.require_bond_or_stake = cfg_bool("anti_sybil.require_bond_or_stake", false);
   phantomx::poi::AntiSybilRegistry anti_sybil_registry(anti_sybil_cfg);
   std::mutex anti_sybil_mu;
   const std::string anti_sybil_path = (datadir / "anti_sybil.json").string();

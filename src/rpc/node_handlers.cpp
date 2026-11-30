@@ -3746,12 +3746,18 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       {"max_endpoint_changes_per_node", std::to_string(cfg.max_endpoint_changes_per_node)},
       {"max_contribution_per_node", std::to_string(cfg.max_contribution_per_node)},
       {"max_contribution_per_operator", std::to_string(cfg.max_contribution_per_operator)},
+      {"max_contribution_per_wallet", std::to_string(cfg.max_contribution_per_wallet)},
+      {"contribution_window_seconds", std::to_string(cfg.contribution_window_seconds)},
+      {"max_contribution_per_window", std::to_string(cfg.max_contribution_per_window)},
       {"enforce_operator_cap", cfg.enforce_operator_cap ? "true" : "false"},
       {"enforce_endpoint_cap", cfg.enforce_endpoint_cap ? "true" : "false"},
       {"enforce_wallet_cap", cfg.enforce_wallet_cap ? "true" : "false"},
       {"enforce_endpoint_window_cap", cfg.enforce_endpoint_window_cap ? "true" : "false"},
       {"enforce_contribution_caps", cfg.enforce_contribution_caps ? "true" : "false"},
+      {"enforce_contribution_window", cfg.enforce_contribution_window ? "true" : "false"},
       {"require_verified_identity_remote", cfg.require_verified_identity_remote ? "true" : "false"},
+      {"require_operator_policy", cfg.require_operator_policy ? "true" : "false"},
+      {"require_bond_or_stake", cfg.require_bond_or_stake ? "true" : "false"},
     });
   });
 
@@ -3780,6 +3786,46 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     if (!rr.ok()) return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: " + rr.error().to_string());
     save_anti_sybil();
     return ok(req.id, {{"status","registered"},{"verified","true"},{"mode","full_node_identity"}});
+  });
+
+  auto anti_sybil_admin_ok = [](const RpcRequest& req) -> bool {
+    const char* admin_env = std::getenv("PHANTOMX_ADMIN_TOKEN");
+    auto at = req.params.find("admin_token");
+    return admin_env && *admin_env && at != req.params.end() && at->second == admin_env;
+  };
+
+  server.register_method("anti_sybil_suspend", [anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_admin_ok](const RpcRequest& req) {
+    if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
+    if (!anti_sybil_admin_ok(req)) return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_suspend requires admin_token");
+    auto it = req.params.find("node_key"); if (it == req.params.end() || it->second.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "missing node_key");
+    const std::string reason = req.params.count("reason") ? req.params.at("reason") : "manual_suspend";
+    Result<void> r; { std::scoped_lock lk(*anti_sybil_mu); r = anti_sybil->suspend_key(it->second, reason); }
+    if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
+    save_anti_sybil();
+    return ok(req.id, {{"status","suspended"},{"node_key",it->second}});
+  });
+
+  server.register_method("anti_sybil_unsuspend", [anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_admin_ok](const RpcRequest& req) {
+    if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
+    if (!anti_sybil_admin_ok(req)) return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_unsuspend requires admin_token");
+    auto it = req.params.find("node_key"); if (it == req.params.end() || it->second.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "missing node_key");
+    Result<void> r; { std::scoped_lock lk(*anti_sybil_mu); r = anti_sybil->unsuspend_key(it->second); }
+    if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
+    save_anti_sybil();
+    return ok(req.id, {{"status","unsuspended"},{"node_key",it->second}});
+  });
+
+  server.register_method("anti_sybil_set_policy", [anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_admin_ok](const RpcRequest& req) {
+    if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
+    if (!anti_sybil_admin_ok(req)) return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_set_policy requires admin_token");
+    auto it = req.params.find("node_key"); if (it == req.params.end() || it->second.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "missing node_key");
+    const bool policy_ok = !(req.params.count("policy_ok") && req.params.at("policy_ok") == "false");
+    const bool bond_ok = req.params.count("bond_or_stake_ok") && req.params.at("bond_or_stake_ok") == "true";
+    const std::string reason = req.params.count("reason") ? req.params.at("reason") : "";
+    Result<void> r; { std::scoped_lock lk(*anti_sybil_mu); r = anti_sybil->set_policy_state(it->second, policy_ok, bond_ok, reason); }
+    if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
+    save_anti_sybil();
+    return ok(req.id, {{"status","updated"},{"node_key",it->second},{"policy_ok",policy_ok?"true":"false"},{"bond_or_stake_ok",bond_ok?"true":"false"}});
   });
 
   server.register_method("pool_record_payout", [&pool, parse_id32](const RpcRequest& req) {

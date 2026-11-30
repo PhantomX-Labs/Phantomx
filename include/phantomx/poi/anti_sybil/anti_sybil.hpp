@@ -41,6 +41,9 @@ struct AntiSybilConfig {
   std::uint32_t max_endpoint_changes_per_node = 5;
   std::uint64_t max_contribution_per_operator = 100000;
   std::uint64_t max_contribution_per_node = 25000;
+  std::uint64_t max_contribution_per_wallet = 50000;
+  std::uint64_t contribution_window_seconds = 3600;
+  std::uint64_t max_contribution_per_window = 5000;
   std::uint64_t evidence_max_age_seconds = 3600;
   std::uint64_t identity_max_age_seconds = 86400 * 30;
   bool enforce_endpoint_cap = true;
@@ -48,7 +51,10 @@ struct AntiSybilConfig {
   bool enforce_wallet_cap = true;
   bool enforce_endpoint_window_cap = true;
   bool enforce_contribution_caps = true;
+  bool enforce_contribution_window = true;
   bool require_verified_identity_remote = false;
+  bool require_operator_policy = false;
+  bool require_bond_or_stake = false;
 };
 
 struct SimpleParticipant {
@@ -77,7 +83,11 @@ class AntiSybilRegistry {
   // signatures are not available. Keys are stable string identifiers.
   [[nodiscard]] Result<void> register_simple(const SimpleParticipant& p, std::uint64_t now, bool remote = false);
   [[nodiscard]] AntiSybilAssessment assess_simple(const SimpleParticipant& p, std::uint64_t now) const;
-  [[nodiscard]] Result<void> record_contribution_by_key(const std::string& node_key, std::uint64_t units);
+  [[nodiscard]] Result<void> record_contribution_by_key(const std::string& node_key, std::uint64_t units, std::uint64_t now = 0);
+  [[nodiscard]] Result<void> suspend_key(const std::string& node_key, const std::string& reason);
+  [[nodiscard]] Result<void> unsuspend_key(const std::string& node_key);
+  [[nodiscard]] Result<void> quarantine_key(const std::string& node_key, const std::string& reason);
+  [[nodiscard]] Result<void> set_policy_state(const std::string& node_key, bool policy_ok, bool bond_or_stake_ok, const std::string& reason);
   [[nodiscard]] bool has_simple_key(const std::string& node_key) const;
   [[nodiscard]] std::string snapshot_json() const;
   [[nodiscard]] Result<void> restore_json(const std::string& json);
@@ -92,8 +102,14 @@ class AntiSybilRegistry {
     SimpleParticipant participant;
     std::uint64_t last_seen = 0;
     std::uint64_t contribution_units = 0;
+    std::uint64_t contribution_window_start = 0;
+    std::uint64_t contribution_in_window = 0;
     std::uint32_t endpoint_changes = 0;
     bool suspended = false;
+    bool quarantined = false;
+    bool policy_ok = true;
+    bool bond_or_stake_ok = false;
+    std::string status_reason;
   };
 
   static std::string pubkey_hex(const std::array<std::uint8_t, 32>& pk);
