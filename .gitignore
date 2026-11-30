@@ -83,11 +83,6 @@ node_data/
 /skills/
 
 # =========================
-# Skills (local/internal, do not upload)
-# =========================
-/skills/
-
-# =========================
 # External reference repos/sources (DO NOT UPLOAD)
 # Keep analysis docs, not third-party source clones.
 # =========================
@@ -101,3 +96,8 @@ node_data/
 # Local/internal docs (optional, local-only)
 # =========================
 docs/LOW_PRIORITY_BACKLOG.md
+
+# =========================
+# Local helper scripts (do not upload)
+# =========================
+scripts/auto-commit-after-test.sh

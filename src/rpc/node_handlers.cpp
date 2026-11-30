@@ -3701,6 +3701,26 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     });
   });
 
+  server.register_method("getantisibylstatus", [anti_sybil, anti_sybil_mu](const RpcRequest& req) {
+    if (!anti_sybil) {
+      return ok(req.id, {{"status", "disabled"}, {"enabled", "false"}});
+    }
+    std::scoped_lock lk(*anti_sybil_mu);
+    const auto& cfg = anti_sybil->config();
+    return ok(req.id, {
+      {"status", "ok"},
+      {"enabled", "true"},
+      {"records", std::to_string(anti_sybil->size())},
+      {"max_nodes_per_operator", std::to_string(cfg.max_nodes_per_operator)},
+      {"max_nodes_per_endpoint_prefix", std::to_string(cfg.max_nodes_per_endpoint_prefix)},
+      {"max_contribution_per_node", std::to_string(cfg.max_contribution_per_node)},
+      {"max_contribution_per_operator", std::to_string(cfg.max_contribution_per_operator)},
+      {"enforce_operator_cap", cfg.enforce_operator_cap ? "true" : "false"},
+      {"enforce_endpoint_cap", cfg.enforce_endpoint_cap ? "true" : "false"},
+      {"enforce_contribution_caps", cfg.enforce_contribution_caps ? "true" : "false"},
+    });
+  });
+
   server.register_method("pool_record_payout", [&pool, parse_id32](const RpcRequest& req) {
     // Daemon support: record payout only when epoch is finalized by PoI+Verifier attestation.
     // PTM-POOL-AUTH: payout recording is operator/admin action, not ordinary RPC.
@@ -4236,7 +4256,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     r["score_formula"] = "100*(0.30*bw+0.20*lat+0.25*uptime+0.15*relay+0.10*network); bw=B/(B+500Mbps), lat=1/(1+L/100ms), uptime=verified_online/window, missing components reweighted and never treated as perfect";
     return ok(req.id, std::move(r));
   });
-  server.register_method("poi_session_heartbeat", [verify_session_certificate](const RpcRequest& req) {
+  server.register_method("poi_session_heartbeat", [verify_session_certificate, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject](const RpcRequest& req) {
     if (!g_poi_master.requireActivePoolSession) {
       return ok(req.id, {{"status", "not_required"}});
     }
@@ -4297,6 +4317,31 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     if (!participantRunning) {
       return err(req.id, RpcErrorCode::kForbidden, "poi participant is not running");
     }
+
+    if (anti_sybil) {
+      const std::uint64_t now = static_cast<std::uint64_t>(std::time(nullptr));
+      phantomx::poi::SimpleParticipant sp;
+      sp.node_key = workerId;
+      sp.operator_key = reward;
+      sp.wallet_address = reward;
+      sp.network_endpoint = g_rpc_remote_ip.empty() ? "" : (g_rpc_remote_ip + ":0");
+      sp.registered_at = now;
+      std::optional<RpcResponse> reject;
+      {
+        std::unique_lock<std::mutex> lk;
+        if (anti_sybil_mu) lk = std::unique_lock<std::mutex>(*anti_sybil_mu);
+        auto a = anti_sybil->assess_simple(sp, now);
+        reject = anti_sybil_reject(req, a, "poi_session_heartbeat");
+        if (!reject) {
+          (void)anti_sybil->register_simple(sp, now);
+          const std::uint64_t unit_int = units > 0.0 ? static_cast<std::uint64_t>(units) : 0ULL;
+          if (unit_int > 0) (void)anti_sybil->record_contribution_by_key(workerId, unit_int);
+        }
+      }
+      if (reject) return *reject;
+      save_anti_sybil();
+    }
+
     {
       std::scoped_lock lock(g_poi_session_mu);
       g_poi_session_worker_id = workerId;
@@ -4331,7 +4376,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   // The MiningPool is the only producer of verified throughput. Its MAC binds
   // the sample to a worker, epoch, reward address and evidence hash; no value
   // supplied by the wallet is accepted here.
-  server.register_method("poi_measurement_attest", [](const RpcRequest& req) {
+  server.register_method("poi_measurement_attest", [anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject](const RpcRequest& req) {
     const auto param = [&req](const char* key) -> std::string {
       const auto it = req.params.find(key);
       return it == req.params.end() ? std::string{} : it->second;
@@ -4378,6 +4423,27 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     if (!poi_participant_running_for_reward(reward) && !poi_session_authorized(nowMs)) {
       return err(req.id, RpcErrorCode::kForbidden, "poi is not active for this reward address");
     }
+
+    if (anti_sybil) {
+      const std::uint64_t now = static_cast<std::uint64_t>(std::time(nullptr));
+      phantomx::poi::SimpleParticipant sp;
+      sp.node_key = workerId;
+      sp.operator_key = reward;
+      sp.wallet_address = reward;
+      sp.network_endpoint = g_rpc_remote_ip.empty() ? "" : (g_rpc_remote_ip + ":0");
+      sp.registered_at = now;
+      std::optional<RpcResponse> reject;
+      {
+        std::unique_lock<std::mutex> lk;
+        if (anti_sybil_mu) lk = std::unique_lock<std::mutex>(*anti_sybil_mu);
+        auto a = anti_sybil->assess_simple(sp, now);
+        reject = anti_sybil_reject(req, a, "poi_measurement_attest");
+        if (!reject) (void)anti_sybil->register_simple(sp, now);
+      }
+      if (reject) return *reject;
+      save_anti_sybil();
+    }
+
     {
       std::scoped_lock lk(g_poi_measurement_mu);
       g_poi_measurement_last_ms[workerId] = sampleAtMs;
