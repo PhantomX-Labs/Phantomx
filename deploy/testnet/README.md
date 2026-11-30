@@ -21,9 +21,9 @@ This directory contains deployment artifacts for a two-VPS PhantomX testnet topo
 
 ## Canonical config decision (PB-001)
 - **Canonical BFT testnet config:** `config/testnet-bft-canonical.json` (PB-001A-F approved direction). Contains explicit PoI+BFT, 4 validators, operator key mode, `quorum_rule=gt_2_3`.
-- **Legacy/non-BFT:** `config/testnet.json` is root-owned and currently has no BFT section; it is **not** the canonical PB-001 BFT testnet config. Owner/repo decision needed to replace/rename/remove ambiguity.
+- **Legacy/non-BFT:** `config/testnet.json` is retained only for backward compatibility and has no BFT section. It is **not** canonical and must not be used for deployment or acceptance evidence. Renaming or removing it is pending an owner decision.
 - **Isolated test-only:** `config/testnet-bft-validation.json` remains ISOLATED TEST-ONLY / NOT CANONICAL TESTNET.
-- **Do not treat two configs as canonical.** Deployment templates reference `testnet-bft-canonical.json`.
+- **Do not treat the three configs as equivalent.** Deployment templates reference `testnet-bft-canonical.json`.
 
 ## Critical blocker
 A 4-validator BFT set on 2 physical VPS creates 2 failure domains and cannot be claimed as independent BFT fault domains. Quorum/finality rules MUST NOT be weakened. The owner accepted this topology for the initial isolated testnet with documented limitations; public exposure requires a separate decision and OS-level isolation proof.

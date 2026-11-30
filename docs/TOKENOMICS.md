@@ -49,7 +49,7 @@ Block subsidy is distributed as:
 There is no pool operator share of the block subsidy. Pool operators may charge
 workers a separate off-chain fee taken from the PoI contributor share.
 
-Storage providers are paid from **user storage fees**, not block subsidy. There is no additional storage emission without a new tokenomics decision.
+There are no storage fees, storage-provider payouts, or storage emission in consensus. Storage is out of scope; any future fee category requires a new tokenomics decision.
 
 ## Settlement Model
 
@@ -68,7 +68,7 @@ Rewards are settled by epoch:
 
 - All nodes must compute identical results from identical epoch inputs.
 - Participants are canonicalized: zero-id/zero-work removed, sorted by ID, duplicates merged.
-- Category split uses integer arithmetic: verifier/pool floor, PoI receives remainder to preserve total.
+- Category split uses integer arithmetic: verifier share is floored, PoI contributors receive the remainder to preserve the total.
 - Proportional distribution uses integer floor; remainder assigned deterministically to first canonical participant in category.
 - Reward entries are canonically sorted before Merkle commitment.
 
@@ -78,7 +78,7 @@ Rewards are settled by epoch:
 - Total distributed + deterministic remainder handling must equal epoch subsidy.
 - No double claim for same `(epoch, recipient, category)`.
 - Invalid/tampered claims must be rejected.
-- Storage fee payments are separate from block subsidy accounting.
+- No storage fee payment exists in block subsidy accounting or reward settlement.
 
 ## Implementation
 

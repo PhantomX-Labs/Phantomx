@@ -22,9 +22,9 @@ If `f >= N/3`, safety can be violated. If honest active power <= 2N/3, liveness/
 ## Voting Power Distribution
 
 - Voting power is integer and policy-assigned.
-- Eligibility is based on verified identity, non-slashed status, and minimum PoI score.
-- PoI is contribution/eligibility input; it is not perfect Sybil resistance.
-- Storage contribution/capacity does **not** grant PoI+Verifier voting power.
+- Historical wording: eligibility was once tied to a minimum PoI score. Current policy is the BFT validator set/voting-power policy, not PoI.
+- PoI is a contribution input; it is not Sybil resistance and does not determine quorum.
+- Storage contribution is out of scope; it grants no voting power.
 
 ## Operator/Pool Limits
 
@@ -35,7 +35,7 @@ If `f >= N/3`, safety can be violated. If honest active power <= 2N/3, liveness/
 
 ## Verifier Collusion Handling
 
-- Verifier PoI and verifier storage are logically separated.
+- Verifier PoI is the only verifier contribution signal in scope.
 - Multi-verifier assignments, signed results, auditable assignment, and conflict-of-interest checks reduce collusion risk.
 - Collusion evidence (shared operator clusters, endpoint clusters, suspicious patterns) feeds anti-Sybil/reputation policy.
 - Severe collusion should trigger suspension/slashing/governance action.

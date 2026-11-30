@@ -312,7 +312,7 @@ No PHX is transferred, burned, or paid for attestation, aggregation, or BFT fina
 
 Implemented and unit-tested now: token-free Qt/pool wire shape, domain-only Qt configuration, canonical worker/pool IDs, deterministic allocation simulation, and anti-abuse limit constants. Evidence: `docs/evidence/tokenless-worker-protocol.md` and `docs/evidence/two_pool_allocation.md`.
 
-Still required before any consensus activation: the full D14 regtest with two independent pools (2 vs 4 workers), public verifier/aggregator/BFT operators, bootstrap-to-height-8000 evidence, negative tests (1 PHX spend, duplicate node, conflicting certificates, fake attestation, wrong coinbase, soft-cap stall), and Core candidate/reward-address binding. No implementation is accepted by the owner until those gates pass with normal operation, no stalls, no fake verification, and no incorrect coinbase payment.
+Recorded D14 evidence now covers the two independent pools (2 vs 4 workers), public verifier/aggregator/BFT operators, bootstrap-to-height-8000 behavior, negative tests (1 PHX spend, duplicate node, conflicting certificates, fake attestation, wrong coinbase, soft-cap/no-stall), and Core candidate/reward-address binding in `docs/evidence/live/README.md`. This is isolated regtest evidence, not a public testnet result. Consensus activation still requires owner review of that evidence and real testnet validation with no bugs, no stalls, no fake verification, and no incorrect coinbase payment.
 
 ## Problems Raised by This Design and Proposed Solutions
 
@@ -480,7 +480,7 @@ Evidence to capture:
 ## Open Questions for Owner
 
 - All decisions D1–D23 are approved or closed, and exact parameters are fixed in I1–I7. This is an amendment to the 2026-11-27 master plan; invariant 4 / WS-1 is preserved because solo is dropped.
-- The remaining work for consensus activation is evidence only: complete the D14 two-pool regtest and negative tests before consensus-visible Core activation. This is not a blocker for the owner-confirmed testnet deployment status.
+- The isolated D14 two-pool regtest and negative-test evidence is recorded in `docs/evidence/live/README.md`. Consensus-visible Core activation still requires owner review plus real public testnet validation; this remains separate from the owner-confirmed testnet deployment status.
 - Owner acceptance gate: no bugs, no block-production stall, no fake verification, no incorrect coinbase payment, and behavior must match this plan.
 
 ## Out of Scope

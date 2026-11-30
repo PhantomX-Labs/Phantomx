@@ -7,13 +7,13 @@
 Foundation draft from the initial specification. Implementation is partial in `src/verifier/`, `src/poi/`, and RPC handlers. This document defines the target protocol; gaps are listed in Known Gaps.
 
 ## Purpose
-Verifiers independently validate PoI evidence, transaction/block data as assigned, and produce signed attestations. Aggregators collect attestations into verifiable certificates; verifiers/PoI+Verifier finalize blocks. Verifiers do **not** finalize blocks.
+Verifiers independently validate PoI evidence and assigned candidate data, then produce signed attestations. Aggregators collect attestations into verifiable certificates. BFT validators/operators apply the finalization stamp to a pool-authorized candidate; PoI verifiers do **not** finalize blocks.
 
 ## Roles and Identity Separation
 - **Contributor/Participant**: produces PoI evidence.
-- **Verifier**: verifies evidence/assignments; signs attestation.
-- **Aggregator**: collects verifier attestations; builds certificate. Must not create verification result itself.
-- **Verifier**: participates in PoI+Verifier consensus/finality.
+- **PoI Verifier**: verifies evidence/assignments; signs attestation.
+- **Aggregator**: collects verifier attestations; builds certificate. Must not create a verification result itself.
+- **BFT validator / operator**: votes on and finalizes a pool-authorized candidate; does not create blocks.
 - **Pool Operator**: manages workers/accounting; no consensus authority.
 
 Identities must be distinct keys/IDs. A verifier must not verify evidence owned by its own identity or conflicting operator identity.

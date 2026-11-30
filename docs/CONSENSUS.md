@@ -1,85 +1,69 @@
 # PhantomX Consensus
 
-> **NOTE (retired standalone consensus path):** PhantomX block finality uses a BFT finalization stamp for pool-authorized candidates backed by verifier attestation. Older standalone PoI+Verifier wording in this document is historical and must not be used to reintroduce that path.
+> **NOTE (retired standalone consensus path):** PhantomX block finality uses a BFT finalization stamp for a pool-authorized candidate backed by verifier attestations. Older standalone PoI+Verifier wording is historical and must not be used to reintroduce that path.
 
+This document describes the finalization path for blocks already authorized by a running PoI pool session. It does not define a standalone PoI+Verifier consensus path and does not make BFT a block producer.
 
 ## Overview
 
-PhantomX uses a hybrid consensus model:
+PhantomX combines deterministic UTXO validation with a finalization stamp:
 
-- **PoI (Proof of Internet)** determines contribution scoring and verifier eligibility inputs.
-- **PoI+Verifier (Byzantine Fault Tolerant) finality** provides deterministic finality for blocks.
+- **PoI** measures contribution and supplies reward-accounting inputs. It is not Sybil resistance by itself.
+- **Verifiers** independently validate assigned PoI evidence and candidate data, then sign attestations.
+- **Aggregators** collect valid attestations into certificates without inventing results.
+- **BFT validators/operators** apply a quorum finalization stamp to a pool-authorized candidate.
 
-PoI is **not** Sybil-resistant by itself. Storage contribution does **not** automatically grant voting power. Finalized blocks must not be replaced by a chain that only has a higher PoI score.
+Finalized blocks must not be replaced by a chain that only has a higher PoI score or higher non-finalized weight. Storage contribution is out of scope and never grants voting power.
 
-## Formal Model
+## Verifier Set and Voting Power
 
-### Verifier Membership
+- The active validator set is defined per epoch as `VS_e = {v1, ..., vn}`.
+- Each validator has: `validator_pubkey`, `operator_pubkey`, `voting_power`, and `active`.
+- `total_voting_power(VS_e) = Σ voting_power(vi)` for active validators.
+- Voting power is integer, policy-assigned, auditable, and **not** based on account count, PoI score, or storage.
+- Operator and validator caps may limit concentration: `max_operator_voting_power` and `max_validator_voting_power`.
+- Verifier eligibility follows protocol policy: verified identity, active/not banned/suspended, no conflict of interest, and liveness/response requirements.
+- Mainnet verifier eligibility requires **20,000 PHX** from height **8000**; before that height, one bootstrap verifier is used without a threshold. The threshold is eligibility, not a fee.
 
-- The active verifier set is defined per epoch as `VS_e = {v1, ..., vn}`.
-- Each verifier has: `validator_pubkey`, `operator_pubkey`, `voting_power`, `active`.
-- `total_voting_power(VS_e) = Σ voting_power(vi)` for active verifiers.
-- Verifier set changes are applied at epoch rotation boundaries and recorded by policy.
+## Candidate Authorization
 
-### Verifier Eligibility
+A block candidate must first be authorized by a live, attested pool session:
 
-A verifier is eligible only if all hold:
+- No daemon timer, RPC generation call, BFT self-proposal, persisted local PoI state, or genesis/seed retry may create a block.
+- The pool calls Core only through its own bridge after `ensureCertificate()` succeeds.
+- The candidate binds height, parent hash, block hash, pool reward address, attestation/certificate reference, and timestamp.
+- BFT does not choose the reward address, set PoI scores, or create the candidate.
 
-1. Identity is verified (node/operator identity rules, anti-Sybil signals evaluated).
-2. Not slashed/suspended by consensus policy.
-3. PoI score >= `min_poi_score` (fixed-point `ScoreMilli`).
-4. Passes conflict-of-interest and policy checks.
+## Attestation and Certificate
 
-Storage capacity/contribution may affect storage-market accounting but **MUST NOT** be used as PoI+Verifier voting power.
+Verifier assignment must be deterministic and auditable:
 
-### Voting Power
+- Input: epoch/assignment seed, subject/evidence hash, eligible verifier set, and policy parameters.
+- Output: selected verifier IDs, assignment ID, expiry, and quorum threshold.
+- Production randomness must be unbiased and committed before use; the foundation uses deterministic hash ranking for auditability.
 
-- Voting power is integer, policy-assigned, and auditable.
-- Foundation implementation computes power from PoI score: `power = clamp(poi_score, policy caps)`.
-- Operator cap: total voting power attributable to one `operator_pubkey` may be capped by `max_operator_voting_power`.
-- Verifier cap: `max_validator_voting_power` limits single-verifier dominance.
-- Voting power is recomputed/confirmed at epoch boundaries; mid-epoch changes require explicit governance rule (not default).
+Verification steps:
 
-### Proposer Selection
+1. Create a challenge/assignment with network ID, epoch, assignment ID, subject ID, nonce, expiry, and payload hash.
+2. Deliver the assignment with authenticated transport, retries, and receipts.
+3. Check subject match, freshness, nonce replay, signature, format, simulator flag, and policy bounds.
+4. Sign the result with domain separation, for example `PHX/verifier/attestation/v1`.
+5. Let the aggregator collect valid independent attestations.
+6. Record conflicts and apply dispute/quorum policy.
 
-- Proposer is selected deterministically from `VS_e` for `(epoch, view)` using auditable randomness/seed hashed with verifier-set ordering.
-- Selection is weighted by voting power among active verifiers.
-- Production randomness must be unbiased and committed before use; foundation uses deterministic hash ranking for auditability.
+A verifier must not attest to evidence owned by its own identity or a conflicting operator identity. Duplicate verifier identities, replayed nonce/evidence, expired assignments, and simulator evidence are rejected.
 
-### Block Proposal
+## BFT Finalization
 
-A proposal `P` contains:
-
-- `epoch, view, height, block_hash, parent_hash, proposer_pubkey, timestamp, signature`.
-
-Validation:
-
-1. Proposer is the selected proposer for `(epoch, view)`.
-2. Signature is valid for proposer key over domain-separated proposal hash.
-3. Parent is known and compatible with local finalized/locked state.
-4. Block passes stateless/stateful validation rules.
-
-### Vote
-
-Two-phase PoI+Verifier voting:
-
-- **Prevote**: verifier signals proposal is acceptable for current view.
-- **Precommit**: verifier signals readiness to finalize proposal for current view.
-
-Vote fields: `phase, epoch, view, height, block_hash, validator_pubkey, voting_power, signature`.
-
-Vote is valid if:
-
-1. Verifier is active in `VS_e`.
-2. Voting power matches verifier record.
-3. Signature verifies over `PHX/poi+verifier/vote/v1` domain-separated hash.
-4. Epoch/view match local state.
+The finalization state machine uses quorum certificates over the pool-authorized candidate.
 
 ### Quorum
 
-Quorum requires strictly more than 2/3 of total voting power:
+Quorum requires strictly more than 2/3 of total active voting power:
 
-- `signed_power * 3 > total_voting_power * 2`
+```text
+signed_power * 3 > total_voting_power * 2
+```
 
 Equivalent integer threshold: `floor(2*total/3) + 1`.
 
@@ -90,56 +74,45 @@ A QC is a set of valid, unique, same-phase/same-epoch/same-view/same-height/same
 - **Prevote QC**: quorum of prevotes.
 - **Precommit QC**: quorum of precommits.
 
-QC verification rejects duplicates, invalid signatures, unknown/inactive verifiers, mismatched vote fields, or insufficient power.
+QC verification rejects duplicates, invalid signatures, unknown/inactive validators, mismatched vote fields, or insufficient power.
 
 ### Finality Certificate
 
-A finality certificate contains a valid **Precommit QC** for `(height, block_hash)`.
+A finality certificate contains a valid Precommit QC for `(height, block_hash)`. A block is finalized when a valid finality certificate is observed. Finalized state must be persisted before finality is acknowledged externally.
 
-A block is finalized when a valid finality certificate is observed. Finalized state is durable and must be persisted before acknowledging finality externally.
+### Timeout and View Change
 
-### Timeout
-
-- Each view has a timeout. On timeout, verifiers move to `view+1`.
-- Timeout/view change must not finalize conflicting blocks.
-- New view clears in-memory pending votes for old view (foundation simplification); production should retain equivocation evidence.
-
-### View Change
-
-- Triggered by timeout, invalid proposal, or failure to form QC.
-- Proposer for new view is selected deterministically by `(epoch, view+1)`.
-- Safety: verifiers do not precommit conflicting blocks that violate lock/finality rules.
+- Each view has a timeout; on timeout, validators move to `view+1`.
+- View change may be triggered by timeout, invalid candidate, or failure to form QC.
+- Safety requires validators not to precommit conflicting candidates that violate lock/finality rules.
+- The foundation simplifies pending-vote handling; production must retain equivocation evidence.
 
 ### Equivocation
 
-Equivocation is any verifier signing two different votes for same `(verifier, phase, epoch, view)`.
+Equivocation is a validator signing two different votes for the same `(validator, phase, epoch, view)`.
 
-- Detected when conflicting vote hashes/blocks are seen.
-- Evidence must be stored: verifier, phase, epoch, view, hash_a, hash_b, signatures.
-- Policy response: reject conflicting vote, slash/suspend by governance/consensus rules.
+- Conflicting vote hashes are detected and recorded with validator, phase, epoch, view, hashes, and signatures.
+- The conflicting vote is rejected.
+- Slashing/suspension response follows governance policy; full automated enforcement remains open work.
 
-### Verifier Rotation
+## Recovery
 
-- Occurs at epoch boundary with eligibility/voting power recomputation.
-- Rotation must include identity/anti-Sybil checks and operator caps.
-- Old votes do not carry into new epoch unless explicitly defined.
-
-### Recovery
-
-- On restart, node reloads finalized certificate, verifier set, epoch/view/lock state, and equivocation evidence.
-- Node must not finalize below or conflicting with persisted finality.
-- If local state is behind, node syncs blocks and QCs before participating in consensus.
+- On restart, a node reloads finalized certificates, verifier set, epoch/view/lock state, and equivocation evidence.
+- A node must not finalize below or conflicting with persisted finality.
+- If local state is behind, the node syncs blocks and QCs before participating again.
+- Replay must reproduce the same UTXO root and consensus metadata.
 
 ## Safety and Liveness Assumptions
 
-- **Safety**: assumes Byzantine voting power < 1/3 of total voting power and correct quorum verification.
-- **Liveness**: assumes partial synchrony / eventual message delivery and >2/3 honest active voting power available.
-- **Network partition**: finality may stall during partition; conflicting finalized blocks must not occur.
+- **Safety:** Byzantine voting power is less than 1/3 of total active voting power, and quorum verification is correct.
+- **Liveness:** partial synchrony, eventual message delivery, and more than 2/3 honest active voting power are available.
+- **Network partition:** finality may stall; conflicting finalized blocks must not occur.
+- **PoI integrity:** measurement validity depends on freshness, independent verification, and verifier diversity; PoI alone is not Sybil-resistant.
 
-## Foundation Limitations
+## Current Limitations
 
-- This is a consensus foundation, not a complete production PoI+Verifier implementation.
-- No full pacemaker, leader failure aggregation, block proposal gossip, or persisted vote store yet.
-- Timeout/view-change is simplified.
-- Slashing/governance enforcement is policy-level, not fully automated on-chain here.
-- Randomness/proposer selection must be hardened with unbiased on-chain randomness in production.
+- Finality stamping is bound to pool-authorized candidates in the local harness; full production daemon/P2P wiring remains open work.
+- Pacemaker, leader failure aggregation, candidate gossip, and persisted vote storage are not production-complete.
+- Full Byzantine/partition/long-running cluster evidence is required before any mainnet decision.
+- Randomness hardening, slashing/governance enforcement, and adversarial property tests remain open work.
+- Mainnet remains **NO-GO** until testnet validation is complete and the owner makes an explicit decision.

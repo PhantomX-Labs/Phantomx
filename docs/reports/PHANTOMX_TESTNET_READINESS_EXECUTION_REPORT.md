@@ -320,11 +320,11 @@ Owner explicitly authorized TESTNET GO: "otoritas owner jalloon testnet go" (202
 
 ### Y.1 Owner confirmation (2026-11-30)
 
-On 2026-11-30 the owner confirmed the current deployment state with this exact wording:
+On 2026-11-30 the owner confirmed the current deployment state. The original Indonesian statement is translated here as:
 
-> "testnet sudah go vps sudah tidak frozen dan sudah ready"
+> "Testnet is already GO; the VPS is no longer frozen and is already READY."
 
-This is the provenance record used by `docs/CURRENT_STATUS.md`. It converts the 2026-11-27 TESTNET GO authorization into the current owner-confirmed status: TESTNET **GO / READY**, VPS **UNFROZEN**, deployment **READY**. No separate signed artifact was supplied; the owner message above is retained verbatim. Public exposure remains a separate deployment gate and is not a mainnet readiness claim.
+This English translation is the provenance record used by `docs/CURRENT_STATUS.md`. It converts the 2026-11-27 TESTNET GO authorization into the current owner-confirmed status: TESTNET **GO / READY**, VPS **UNFROZEN**, deployment **READY**. No separate signed artifact was supplied. Public exposure remains a separate deployment gate and is not a mainnet readiness claim.
 
 ## I. Final recommendation (historical, 2026-11-26)
 

@@ -118,10 +118,71 @@ metrics.min_share_interval_seconds=<configured>
 
 The two most important network signals are **Network Contribution Rate** and **Network Contribution Target**. They must be visible, recorded per epoch, and derived from every participating miner.
 
+## Planned Amendment — Unified Daemon Subsystems (Roadmap/Planning)
+
+> **Status: PLANNED.** This item is roadmap/planning only. It does not change consensus, block authority, or production safety rules defined above.
+
+### Goal
+
+Simplify operator UX by consolidating `phantomx-pool` and `phantomx-poi` into `phantomxd`, with subsystem activation controlled by CLI parameters or config file. `phantomx-cli` should call the unified daemon over RPC.
+
+### Motivation
+
+- **Reported issue:** In the current MiningPool flow, **PoI Power is not displayed immediately when a worker starts mining**. This creates unclear startup feedback and complicates operator setup.
+- **Why unify:** Combining `phantomxd`, `phantomx-pool`, and `phantomx-poi` into one daemon with config/flag-enabled subsystems allows operators to start node + pool + verifier together, reducing coordination gaps and making PoI measurement/attestation flow easier to bring up and diagnose. Implementation must still preserve real-data rules: PoI Power is shown only when backed by fresh pool-observed/Core-attested measurement.
+
+### Current baseline
+
+- `phantomxd` (`src/daemon/main.cpp`) is the real daemon: chain, mempool, pool ledger, aggregator, P2P, BFT, RPC HTTP server.
+- `phantomx-pool` (`apps/phantomx-pool/main.cpp`) is currently a **stub/placeholder** binary (argument parsing + log + exit; no real pool coordinator service). The real `PoolLedger` already exists in `src/pool/pool.cpp` and is used by the daemon.
+- `phantomx-poi` (`src/poi/main.cpp`) is a standalone verifier/contributor service that talks to node RPC; its registration flow is legacy and must be aligned with current PoP challenge/signature RPC before embedding.
+- `phantomx-cli` (`apps/phantomx-cli/main.cpp`) currently executes in-process default RPC methods and does not act as an HTTP RPC client to a running daemon.
+
+### Confirmed decisions
+
+- [x] **CLI direction agreed:** `phantomx-cli` becomes a pure HTTP JSON-RPC client to `phantomxd`.
+- [x] **Roadmap placement agreed:** pool integration is tracked in roadmap/planning first before implementation.
+
+### Planned workstreams
+
+- [ ] **UD-1 — CLI RPC client.** Convert `phantomx-cli` to a pure HTTP JSON-RPC client targeting `phantomxd`; preserve `phantomx-cli <method> [--key value ...]` UX; add clear connection/auth/method errors.
+- [ ] **UD-2 — Daemon subsystem config/flags.** Add `pool.enabled` / `--pool[=0|1]` and `verifier.enabled` / `--verifier[=0|1]` (final names TBD), with CLI flags overriding config. Disabled by default.
+- [ ] **UD-3 — Verifier/PoI service extraction.** Refactor `src/poi/main.cpp` into reusable service/library code; fix legacy registration to use current PoP challenge/signature flow; expose start/stop/status lifecycle.
+- [ ] **UD-4 — Verifier embed in `phantomxd`.** When enabled, start verifier subsystem inside daemon lifecycle; graceful shutdown; status visible via RPC.
+- [ ] **UD-5 — Pool service planning/integration.** Define minimal real pool service scope before exposing `pool.enabled` as ready. Because `phantomx-pool` is currently a stub, first implementation milestone should provide explicit config/lifecycle/status interface; full pool coordinator behavior is a follow-up milestone.
+- [ ] **UD-6 — Build/deploy/docs migration.** Update CMake/install targets, systemd/scripts/docs; provide deprecation path for standalone `phantomx-pool` and `phantomx-poi` binaries.
+
+### Proposed config surface (draft)
+
+```ini
+# Subsystem enablement
+pool.enabled=0
+verifier.enabled=0
+
+# Pool service (draft; scope depends on UD-5)
+pool.listen=0.0.0.0:8750
+pool.api_listen=127.0.0.1:8751
+
+# Verifier / PoI worker (draft)
+verifier.mode=verifier
+verifier.rpc=http://127.0.0.1:8332
+verifier.token=
+verifier.domain=
+verifier.bandwidth_mb=100
+verifier.interval_seconds=10
+```
+
+### Acceptance criteria (planning -> implementation)
+
+- One `phantomxd` process can run node only, node+verifier, node+pool, or node+pool+verifier based on config/flags.
+- `phantomx-cli` can manage/query all exposed functions through `phantomxd` RPC.
+- Enabling a subsystem has clear, observable behavior; no silent stub behavior.
+- Standalone `phantomx-poi`/`phantomx-pool` deprecation is documented with migration steps.
+
 ## Phase 1 — Architecture & Audit
 - [x] Baseline build/test run recorded (12/12 PASS in build/dev at audit time).
 - [x] Storage code remnants removed/disabled (VerifierType storage/both, PoolRole storage, KeyRole storage, storage role mapping).
-- [x] Major storage-subsystem references removed/patched in code/docs; remaining historical diagram/text cleanup tracked.
+- [x] Major storage-subsystem references removed/patched in code/docs; remaining historical diagram/text cleanup completed in P0.
 - [x] Tokenomics decision finalized: master plan is 90% PoI contributors / 10% verifiers, no pool subsidy category. Code/docs/config/tests reconciled.
 - [x] Created/refreshed: VERIFIER_PROTOCOL, AGGREGATOR_PROTOCOL, THREAT_MODEL, ROADMAP, architecture audit report; updated ARCHITECTURE/CONSENSUS/PROOF_OF_INTERNET/TOKENOMICS/KNOWN_LIMITATIONS partially.
 
@@ -181,11 +242,17 @@ The two most important network signals are **Network Contribution Rate** and **N
 - [x] `phantomxd`/`phantomx-cli` exist; RPC server, auth token, basic rate limit, node handlers present; smoke tests pass.
 - [x] RPC token generation, RBAC roles/allowlists, per-method audit log, request/time limits, and safe P2P shutdown hardening are present and covered by smoke/network tests.
 - [ ] Full required RPC method coverage and stronger production authorization policy remain; RPC documentation covers current method groups but not every proposed method.
+- [ ] **Planned (UD-1):** `phantomx-cli` becomes a pure HTTP JSON-RPC client to `phantomxd` so all daemon-exposed node/pool/verifier functions are callable from one CLI. See "Planned Amendment — Unified Daemon Subsystems".
 
 ## Phase 12 — Wallet/Pool
 - [x] Wallet/Qt/pool foundations exist in repo.
 - [x] WS-5 through WS-10 are implemented in the local harness: pool-side Core bridge, explorer honesty, coinbase script decoding, live contribution rate, and network aggregate rate/target.
-- [ ] Full secure key handling and mobile light wallet production flows remain. Owner correction, verbatim: android dan ios bisa hanya saja belum di impelementasikan, kalau android tidak ada wallet masih bisa lewat terminal.
+- [ ] Full secure key handling and mobile light wallet production flows remain. Owner correction, translated from Indonesian: "Android and iOS are possible, but they have not been implemented yet. If there is no wallet on Android, the terminal can still be used."
+- [ ] **Planned (`phantomx-wallet` CLI completion):** `apps/phantomx-wallet/main.cpp` is currently foundation-only. `create` works locally; `import`, `backup`, `restore`, `lock`, `unlock`, `balance`, `send`, `receive`, and `history` still need full implementation and node RPC integration. Planned work includes keystore encryption/password lock, secure backup/restore/import flows, RPC-backed balance/send/receive/history, clear error handling, and tests.
+- [ ] **Planned (Qt RPC console & diagnostics parity):** Add Qt options/menus for advanced panels, including a **Console** for direct RPC calls, **Network/Peers** diagnostics, and other operational popup/panel tools. Goal: Qt reaches practical parity with daemon operations where appropriate, while remaining more complete as a desktop control surface. RPC console must enforce auth, redact secrets from logs, clearly label dangerous methods, and show raw request/response only when safe.
+- [ ] **Planned (Qt first-run/key backup popup):** On first setup or first wallet open after loading, show a secure popup/flow prompting the user to back up private key / seed / key hex material as applicable. Apply the same secure backup/export UX to other relevant Qt key-management actions. Secrets must never be sent to RPC/server; require explicit user confirmation, backup verification guidance, and clear warnings.
+- [ ] **Planned (Qt config editor & Verifier keystore setup):** Add a Settings option to edit node/Qt config (`.conf`/related settings) directly with validation, backup-before-save, and clear restart/apply warnings. Add a new **Verifier** tab (similar to PoI) to generate/regenerate a verifier keystore/wallet for running a verifier. The flow must let the user choose the keystore save location, and on completion display a full summary: created wallet/address, relevant key identifiers/public info (never expose secrets by default), keystore path, and required PHX eligibility/stake amount for verifier operation based on current network policy. Include secure export/backup guidance and explicit confirmation before overwriting existing keystore material.
+- [ ] **Planned (UD-2/UD-5):** Integrate `phantomx-pool` and `phantomx-poi` into `phantomxd` as optional subsystems enabled by config/flags; retire standalone binaries after migration. `phantomx-pool` is currently a stub, so pool scope must be defined before exposing it as ready. See "Planned Amendment — Unified Daemon Subsystems".
 
 ## Phase 13 — Regtest Multi-node
 - [x] Regtest config and E2E integration test exist; basic regtest flow passes.

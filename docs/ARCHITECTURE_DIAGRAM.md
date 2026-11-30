@@ -10,7 +10,6 @@ This document contains PhantomX architecture diagrams based on the implementatio
   - Solid line = implemented flow.
   - Dashed red line = integration gap / not yet connected to chain.
   - Dashed amber line = PoI signal to verifier eligibility.
-  - Dashed teal line = storage settlement flow (separate from block subsidy).
 
 ---
 
@@ -42,14 +41,12 @@ flowchart TB
         WALLET["Wallet & Keystore"]
     end
 
-    subgraph Contrib["Contribution & Storage"]
+    subgraph Contrib["Contribution"]
         POI["PoI Subsystem<br/>challenge · evidence · score"]
-        STOR["Storage Subsystem<br/>chunk · manifest · proof · lease"]
     end
 
     subgraph Persist["Persistence & State"]
         SQL[("SQLite Chain DB")]
-        OBJ[("Encrypted Chunk Store")]
     end
 
     CLI --> RPC
@@ -74,10 +71,8 @@ flowchart TB
     CHAIN --> SQL
 
     POI -.->|"score / eligibility"| BFT
-    STOR -.->|"storage fees"| REW
-    BFT -.->|"QC / finality (not yet connected)"| CHAIN
-    REW -.->|"reward commitment (not yet on-chain)"| CHAIN
-    STOR --> OBJ
+    BFT -.->|"QC / finality stamp"| CHAIN
+    REW -.->|"reward commitment"| CHAIN
 ```
 
 ---
@@ -391,15 +386,13 @@ flowchart LR
         BFT["BFT engine"]
         REW["Rewards"]
         POI["PoI scoring"]
-        STOR["Storage foundation"]
     end
 
     subgraph Gap["Not yet connected to state transition"]
         G1["QC / finality certificate"]
         G2["Reward commitment"]
         G3["PoI commitment"]
-        G4["Storage settlement"]
-        G5["Fork choice / reorg"]
+        G4["Fork choice / reorg"]
         G6["PoW / difficulty"]
     end
 
@@ -408,14 +401,12 @@ flowchart LR
     BFT -.-> G1
     REW -.-> G2
     POI -.-> G3
-    STOR -.-> G4
     G1 -.-> CHAIN
     G2 -.-> CHAIN
     G3 -.-> CHAIN
-    G4 -.-> REW
 
     classDef gap fill:#fef2f2,stroke:#dc2626,stroke-width:2px,stroke-dasharray:5 5,color:#991b1b;
-    class G1,G2,G3,G4,G5,G6 gap;
+    class G1,G2,G3,G4,G5 gap;
 ```
 
 ---
@@ -439,12 +430,8 @@ Client
                           └── advance tip
 
 Consensus
-  └── PoI score → verifier eligibility → BFT votes → QC → finality certificate
-        └── (not yet forwarded to ChainDatabase)
-
-Storage
-  └── chunk + encrypt → manifest → replication → lease → proof → settlement
-        └── (not yet fully on-chain)
+  └── PoI score → verifier attestation → aggregator certificate → BFT QC → finality stamp
+        └── bound to the pool-authorized candidate block
 ```
 
 ---
@@ -462,7 +449,6 @@ Storage
 | Genesis | `src/blockchain/genesis.cpp`, `config/*.json` |
 | Consensus/BFT | `include/phantomx/consensus/bft.hpp`, `src/consensus/bft.cpp` |
 | PoI | `include/phantomx/poi/`, `src/poi/` |
-| Storage | `include/phantomx/storage/`, `src/storage/` |
 | Rewards | `include/phantomx/rewards/rewards.hpp`, `src/rewards/rewards.cpp` |
 | P2P | `include/phantomx/network/`, `src/network/` |
 | Database | `include/phantomx/database/sqlite_db.hpp`, `src/database/sqlite_db.cpp` |
@@ -476,7 +462,7 @@ PhantomX architecture consists of five layers:
 1. **Clients** — CLI, desktop, mobile.
 2. **Interfaces** — RPC, P2P.
 3. **Blockchain Core** — primitives, UTXO, chain database, BFT/verifier consensus, rewards, wallet.
-4. **Contribution & Storage** — PoI and storage network.
-5. **Persistence** — SQLite chain DB, encrypted chunk store.
+4. **Contribution** — PoI measurement and eligibility.
+5. **Persistence** — SQLite chain DB and state snapshots.
 
-The biggest current gap is that **BFT finality is not yet bound to `apply_block`**, so the diagram shows a dashed red line from BFT/consensus to ChainDatabase.
+BFT finality is bound to pool-authorized candidate blocks as a finalization stamp. The remaining gap is full production daemon/P2P wiring and long-running adversarial cluster evidence, not a missing finality binding.

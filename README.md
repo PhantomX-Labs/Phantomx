@@ -68,7 +68,7 @@ See `docs/BUILDING.md` for platform-specific instructions.
 
 ## Project Status
 
-Active development. Owner quote: `testnet sudah go vps sudah tidak frozen dan sudah ready`. TESTNET **GO / READY**, VPS **UNFROZEN**, deployment **READY**; mainnet remains **NO-GO**. Local Core builds/tests and end-to-end checks are green in the current working tree. Public production/mainnet deployment is not complete: the target host still needs proxy repair, public Core endpoints, production secrets and independent verifier keys, plus completed audits and adversarial testing before any security claim. Public exposure is a separate deployment gate. See `docs/CURRENT_STATUS.md`.
+Active development. Owner statement, translated from Indonesian: "Testnet is already GO; the VPS is no longer frozen and is already READY." TESTNET **GO / READY**, VPS **UNFROZEN**, deployment **READY**; mainnet remains **NO-GO**. Local Core builds/tests and end-to-end checks are green in the current working tree. Public production/mainnet deployment is not complete: the target host still needs proxy repair, public Core endpoints, production secrets and independent verifier keys, plus completed audits and adversarial testing before any security claim. Public exposure is a separate deployment gate. See `docs/CURRENT_STATUS.md`.
 
 ## Documentation
 

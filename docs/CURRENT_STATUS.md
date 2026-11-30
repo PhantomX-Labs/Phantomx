@@ -13,9 +13,11 @@ as history; they are superseded by the owner decision recorded in
 | Mainnet | **NO-GO** |
 | Testnet | **GO / READY** (owner-confirmed 2026-11-30). VPS is **UNFROZEN**; deployment is **READY**. |
 | Public-facing testnet status | **READY** per owner status. Public exposure remains a separate deployment gate and is not a mainnet readiness claim. |
-| Local regtest PoI verification | Live harness is running for verification only. It is not a public exposure claim. |
+| Local regtest PoI verification | Last verified at 11:11 UTC; harness ports were not listening at 12:37 UTC. Commands below are the last verified local configuration, not a public exposure claim. |
 
-## Live harness
+## Last verified local harness
+
+At 2026-11-30 12:37 UTC, no harness ports (`3000`, `3333`, `8080`, `18740`, `18742`, `5174`, `18750`) were listening. The entries below are the last verified local configuration and evidence snapshot, not a claim that the services are currently running.
 
 - PhantomX Core regtest RPC: `http://127.0.0.1:18740`. Core must be started with
   `PHANTOMX_POI_MASTER_CONF=/tmp/opencode/phx-live-poi/poi-master.conf`.
@@ -42,7 +44,8 @@ as history; they are superseded by the owner decision recorded in
 | `verifier.eligibility_enforcement=false` | Present only in the local `poi-master.conf`. Public testnet and public pools must enable verifier eligibility enforcement; it is not a readiness waiver. |
 | `POOL_TLS_VERIFY=False` | Removed from the live gateway launcher. Gateway source keeps `POOL_TLS_VERIFY = True`; loopback `127.0.0.1:3000` uses HTTP, while non-loopback pools use HTTPS with verification. Disabling verification is never a public setting. |
 | `getpoiinfo.epoch="1"` vs wall-clock session epoch | `epoch` is a legacy display field. Authoritative values are `pool_session_epoch` and the certificate/share epoch (currently wall-clock-derived). Dashboards must use those fields; they must not use `epoch` for freshness or reward logic. |
-| Private `allow_private_clients: true` | Local harness only. MiningPool config loading now refuses to start when that flag is combined with a non-loopback `dashboard.host` or `stratum.host`. Public pools must keep it `false`. |
+| Private `allow_private_clients: true` | Local harness only. Both pool config loaders refuse to start when that flag is combined with a non-loopback `dashboard.host` or `stratum.host`. Public pools must keep it `false`. |
+| Public pool bind | Implemented and unit-tested in both pools: a non-loopback bind requires a valid 32-byte Ed25519 Core identity seed, operator-managed verifier/aggregator keys, and a non-default session secret. Library defaults are loopback-only; public exposure is still a separate deployment gate awaiting the owner's 2-VPS evidence. |
 
 ## Observed at the latest check
 
@@ -106,11 +109,15 @@ a live authorized Core pool session.
   - `/home/ubuntu/.phantomx/regtest/qt-wallet.ini` is absent.
 - `MiningPool` and `poi-pool` changes are pool-side API, dashboard/speedtest, and
   documentation changes. They are not PhantomX consensus code.
-- Git state: HEAD `0b009f9` matches the local tracking ref `origin/encryption`; the PoI worker/docs changes were committed there. Other repositories remain uncommitted where noted.
+- Git state: HEAD `5c13f81` on branch `encryption` contains the earlier documentation cleanup, roadmap refresh, README link, and CI/test fixes. The current uncommitted working tree contains documentation-only edits from the owner-statement translation and this consistency pass. No consensus, chain, validation, or mining source is modified in the current working tree. Other repositories remain uncommitted where noted.
 
 ## Related documents
 
 - Owner testnet GO: `docs/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` §Y and owner confirmation §Y.1
 - Deployment status: `deploy/testnet/README.md`
+- Local harness residual checks: `docs/evidence/local-harness-residual-checks.md`
+- Public exposure gate: `docs/evidence/public-exposure-gate.md`
+- Owner 2-VPS evidence template: `docs/evidence/owner-2vps-test-template.md`
+- D14 activation gap review: `docs/evidence/d14-activation-gap-review.md`
 - Worker/PoI operational notes: `ESP32-Miner/docs/TROUBLESHOOTING.md`,
   `MiningPool/README.md`, `poi-pool/README.md`

@@ -18,6 +18,131 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 
 ---
 
+## 2026-11-30 — Owner 2-VPS evidence template
+
+- **Time (UTC):** 2026-11-30T12:57:19Z
+- **Action:**
+  - Added `docs/evidence/owner-2vps-test-template.md` with a fill-in evidence structure for the owner-run 2-VPS test: topology, preconditions, run matrix, artifacts, and explicit acceptance/sign-off fields.
+  - Linked the template from `docs/evidence/public-exposure-gate.md`. All owner values remain `PENDING_OWNER`; no simulated results were inserted.
+  - Public exposure and mainnet status are unchanged.
+- **Reason/Request:** User stated that the remaining 2-VPS test will be performed independently and its results supplied later.
+- **Files changed:** `docs/evidence/owner-2vps-test-template.md`, `docs/evidence/public-exposure-gate.md`, `docs/CHANGELOG_ACTIONS.md`.
+- **Verification:** Template contains no fabricated results and keeps public exposure **Not authorized** and mainnet **NO-GO**. No commits or pushes were made.
+
+---
+
+## 2026-11-30 — Public configuration guards (owner-directed remaining work)
+
+- **Time (UTC):** 2026-11-30T12:55:30Z
+- **Action:**
+  - Added fail-closed public-bind guards to both `MiningPool/lib/config.js` and `poi-pool/lib/config.js`. A non-loopback `dashboard.host` or `stratum.host` now requires a valid 32-byte Ed25519 Core identity seed, an operator-managed session secret instead of the local development default, all verifier/aggregator keys, and `speedtest.allow_private_clients=false`.
+  - Changed library defaults to loopback-only binds so public exposure must be explicit. The unsigned local harness mode is still allowed only on loopback binds.
+  - Fixed `MiningPool` dashboard identity reporting so `PHX_CORE_IDENTITY_SEED_HEX` is reported as `signed`, and made the signed claim helper use the same canonical seed source as the config guard.
+  - Added `test/poi-public-config.test.js` to both pools and registered it in `test/run.js`. It proves public binds reject unsigned, malformed, private-probe, default-secret, and missing-key configurations while loopback harness exceptions still work.
+  - Documented the new public-bind contract in both pool READMEs and config comments. `.env.example` already lists the production identity/secret variables.
+  - Did not change Core consensus, activation flags, mainnet status, DNS, proxy, service state, or production keys. The owner's independent 2-VPS test remains the open gate for public exposure evidence.
+- **Reason/Request:** User asked to implement everything possible now and stated that the 2-VPS test will be performed by the owner with results to be supplied later.
+- **Files changed:**
+  - `MiningPool/lib/config.js`, `MiningPool/lib/dashboard.js`, `MiningPool/config/pool.yaml`, `MiningPool/README.md`, `MiningPool/test/run.js`, `MiningPool/test/poi-public-config.test.js`
+  - `poi-pool/lib/config.js`, `poi-pool/config/pool.yaml`, `poi-pool/README.md`, `poi-pool/test/run.js`, `poi-pool/test/poi-public-config.test.js`
+  - `docs/CHANGELOG_ACTIONS.md`
+- **Verification:** `npm test` passed in both `MiningPool` and `poi-pool`, including all eight new public-config guard assertions in each. No commits or pushes were made. Mainnet remains **NO-GO**; public exposure remains **Not authorized**.
+
+---
+
+## 2026-11-30 — P3 D14 activation evidence gap review
+
+- **Time (UTC):** 2026-11-30T12:47:04Z
+- **Action:**
+  - Added `docs/evidence/d14-activation-gap-review.md` separating recorded isolated D14 evidence from remaining public-testnet activation evidence.
+  - Updated `docs/design/mining-path-consensus-change-plan.md` so I7 and the owner-open-questions section no longer say the D14 regtest is unrecorded; activation still requires owner review and real testnet validation.
+  - Did not perform consensus-visible Core activation, change consensus flags, or alter mainnet status.
+- **Reason/Request:** User authorized ordered implementation while keeping mainnet **NO-GO** and requiring real testnet validation before any mainnet step.
+- **Files changed:** `docs/evidence/d14-activation-gap-review.md`, `docs/design/mining-path-consensus-change-plan.md`, `docs/CHANGELOG_ACTIONS.md`.
+- **Verification:** Gap review references recorded evidence; no activation performed; mainnet remains **NO-GO**.
+
+---
+
+## 2026-11-30 — P2 public exposure gate preparation
+
+- **Time (UTC):** 2026-11-30T12:45:53Z
+- **Action:**
+  - Added `docs/evidence/public-exposure-gate.md` with read-only probe results, mandatory configuration gates, required owner decisions, and explicit blocked status.
+  - Re-probed public endpoints: `pool.phantomx.biz.id` still has no DNS answer and HTTPS resolution times out; `https://explorer.phantomx.biz.id/api/docs` still returns `502 text/plain`.
+  - Confirmed `phantomx-vps-p2p-tunnel.service` is `inactive` but still `enabled`.
+  - Did not change DNS, proxy, service state, keys, eligibility enforcement, identity mode, or any production/public configuration.
+- **Reason/Request:** User authorized ordered implementation while keeping mainnet **NO-GO** and requiring real testnet validation before any mainnet step. P2 repair requires owner decisions and deployment access.
+- **Files changed:** `docs/evidence/public-exposure-gate.md`, `docs/CHANGELOG_ACTIONS.md`.
+- **Verification:** Read-only probes recorded; no public exposure performed; mainnet remains **NO-GO**. Public exposure remains a separate deployment gate.
+
+---
+
+## 2026-11-30 — P1 local harness residual checks
+
+- **Time (UTC):** 2026-11-30T12:44:36Z
+- **Action:**
+  - Added `docs/evidence/local-harness-residual-checks.md` with static check results, test-run evidence, and a not-yet-executed Core `clear_poi_session()` residual-risk test case.
+  - Confirmed private speed-test clients are disabled by default and refused on non-loopback binds; the local harness config enables them only on `127.0.0.1`.
+  - Confirmed local-only unsigned identity mode and local-only `verifier.eligibility_enforcement=false`; public pools still require signed identity and eligibility enforcement.
+  - Confirmed heartbeat gating through `ensureCertificate()`, authoritative pool/share epochs, fresh-only PoI Power, finalized-only Current Effort, and absence of the `Last Finalized Block` worker column.
+  - Reran `MiningPool` and `poi-pool` `npm test` suites with `failed=0`, and `explorer/backend` `npm test` with 20 files / 125 tests passed.
+  - Updated `docs/CURRENT_STATUS.md` in P0 to state that harness ports were not listening at 12:37 UTC; live runtime recheck remains deferred.
+- **Reason/Request:** User authorized implementation from P0 forward while keeping mainnet **NO-GO** and requiring testnet validation before any mainnet step.
+- **Files changed:** `docs/evidence/local-harness-residual-checks.md`, `docs/CHANGELOG_ACTIONS.md`.
+- **Verification:** Static config/code checks agree with docs; all three available test suites pass; Core source remains unchanged; no commits or pushes were made. Live residual test is explicitly not executed. Public deployment decisions remain for P2.
+
+---
+
+## 2026-11-30 — P0 documentation consistency
+
+- **Time (UTC):** 2026-11-30T12:37:06Z
+- **Action:**
+  - Updated `docs/CURRENT_STATUS.md` to the actual git state: HEAD `5c13f81` on branch `encryption`, with documentation-only uncommitted edits in the current working tree.
+  - Updated `docs/KNOWN_LIMITATIONS.md` with the real build/test results and CI status; removed stale "no C++ compiler" and "CI not reverified" claims.
+  - Replaced the storage section with an explicit out-of-scope statement and renamed the consensus limitations section to `Consensus / PoI / Verifier / BFT`.
+  - Removed storage nodes, edges, source-file rows, and stale finality wording from `docs/ARCHITECTURE_DIAGRAM.md`.
+  - Rewrote `docs/ARCHITECTURE.md` around the active UTXO, PoI, verifier/aggregator, and BFT-finalization path; removed the storage network section and storage fee model.
+  - Rewrote `docs/CONSENSUS.md` as the finalization path for pool-authorized candidates; removed the standalone PoI+Verifier state-machine wording and PoI-based quorum claims.
+  - Removed active storage fee/payout wording and pool-floor subsidy wording from `docs/TOKENOMICS.md`.
+  - Corrected `docs/VERIFIER_PROTOCOL.md` so BFT validators finalize while PoI verifiers only attest.
+  - Marked historical PoI-based eligibility wording in `docs/BFT_SECURITY.md` as superseded by validator-set/voting-power policy.
+  - Updated `docs/TECHNICAL_DECISIONS.md`: BFT finalization replaced standalone PoI+Verifier wording, PoI is not a quorum input, storage decisions are superseded, and the storage-proof ADR was removed.
+  - Updated `docs/CURRENT_STATUS.md` so the harness is described as last verified rather than currently running; no harness ports were listening at 12:37 UTC.
+  - Deleted unreferenced `docs/VERIFIER_NETWORK.md` and annotated the historical changelog entries that mentioned it.
+  - Clarified `deploy/testnet/README.md`: `config/testnet-bft-canonical.json` is canonical, `config/testnet.json` is legacy/non-canonical pending owner decision, and `config/testnet-bft-validation.json` is test-only.
+  - Marked the roadmap storage-remnant item as completed by this pass.
+- **Reason/Request:** User authorized implementation starting at P0 of the agreed plan, with mainnet status left unchanged and testnet validation required before any mainnet step.
+- **Files changed:** `docs/CURRENT_STATUS.md`, `docs/KNOWN_LIMITATIONS.md`, `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, `docs/ARCHITECTURE_DIAGRAM.md`, `docs/CONSENSUS.md`, `docs/TOKENOMICS.md`, `docs/VERIFIER_PROTOCOL.md`, `docs/BFT_SECURITY.md`, `docs/TECHNICAL_DECISIONS.md`, deleted `docs/VERIFIER_NETWORK.md`, `deploy/testnet/README.md`, `docs/CHANGELOG_ACTIONS.md`.
+- **Verification:** Storage wording no longer appears in active protocol/status docs except explicit out-of-scope statements; stale HEAD, compiler/CI, harness-running, and standalone-consensus claims removed; `git diff --check` clean; staged count 0; no commits or pushes were made. Mainnet remains **NO-GO**; testnet validation remains the gate before any mainnet decision.
+
+---
+
+## 2026-11-30 — Owner statements translated to English
+
+- **Time (UTC):** 2026-11-30T12:29:09Z
+- **Action:**
+  - Translated the two owner statements from Indonesian into English in `README.md`, `docs/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md`, `docs/ROADMAP.md`, `docs/TECHNICAL_DECISIONS.md`, and `ESP32-Miner/SUMMARY.md`.
+  - Replaced "verbatim" and "exact wording" labels with "translated from Indonesian", and removed the README exception for verbatim owner-provenance quotes.
+  - Updated references in this log and in `docs/evidence/tokenless-worker-protocol.md` so no document still claims the Indonesian text is retained verbatim.
+  - English translations: "Testnet is already GO; the VPS is no longer frozen and is already READY." and "Android and iOS are possible, but they have not been implemented yet. If there is no wallet on Android, the terminal can still be used."
+- **Reason/Request:** User asked to translate all remaining Indonesian text into English. This supersedes the earlier decision to preserve the quotes verbatim.
+- **Files changed:** `README.md`, `docs/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md`, `docs/ROADMAP.md`, `docs/TECHNICAL_DECISIONS.md`, `docs/evidence/tokenless-worker-protocol.md`, `docs/CHANGELOG_ACTIONS.md`, `ESP32-Miner/SUMMARY.md`.
+- **Verification:** Case-insensitive scan finds no Indonesian owner text in `README.md`, `docs/`, `SECURITY.md`, `MiningPool`, `poi-pool`, `explorer`, or `ESP32-Miner`; all documentation and UI prose is English. `git diff --check` clean; staged count 0; no commits or pushes were made.
+
+---
+
+## 2026-11-30 — README language exception clarified (superseded)
+
+- **Time (UTC):** 2026-11-30T12:27:13Z
+- **Action:**
+  - Clarified in `README.md` that documentation and UI prose are English-only, with an explicit exception for verbatim owner-provenance quotes.
+  - Kept the five existing Indonesian owner quotes unchanged in `README.md`, `docs/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md`, `docs/ROADMAP.md`, `docs/TECHNICAL_DECISIONS.md`, and `ESP32-Miner/SUMMARY.md`.
+- **Reason/Request:** User noticed remaining Indonesian text; the initial confirmed choice was to preserve owner quotes verbatim while making the exception explicit. This was later superseded by the translation entry above.
+- **Files changed:** `README.md`, `docs/CHANGELOG_ACTIONS.md`.
+- **Verification:** At the time of this entry, only the five labelled owner-provenance quotes remained in Indonesian; that state was superseded by the translation entry above. `git diff --check` was clean; staged count 0; no commits or pushes were made.
+
+---
+
 ## 2026-11-30 — Documentation cleanup: removed stale files and old plan wording
 
 - **Time (UTC):** 2026-11-30T12:18:38Z
@@ -40,7 +165,7 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 - **Action:**
   - Added checked roadmap items only where evidence already exists: compiled checkpoints and seed discovery, P2P shutdown hardening, verified PoI Power semantics and token-free pool flow, verifier eligibility/quorum evidence, canonical certificate checks, finalization-only BFT and WAL replay, snapshot-based contribution-weighted settlement, RPC/RBAC/shutdown hardening, WS-5 through WS-10, D14 multi-node regtest evidence, and executed testnet evidence.
   - Narrowed the remaining unchecked items to what is genuinely still open: deeper adversarial/crash tests, stronger anti-Sybil defenses, production governance, full on-chain settlement, full RPC coverage, mobile wallet implementation, full cluster/partition tests, external audit, and public exposure. Mainnet stays NO-GO.
-  - Preserved the owner's Android/iOS/terminal correction verbatim in the Phase 12 residual item.
+  - Preserved the owner's Android/iOS/terminal correction verbatim in the Phase 12 residual item at that time; later translated to English in the 2026-11-30 translation entry.
 - **Reason/Request:** User asked to refresh the phase checklist for work that has already been carried out.
 - **Files changed:** `docs/ROADMAP.md`, `docs/CHANGELOG_ACTIONS.md`. No source code was changed.
 - **Verification:** Reviewed against `docs/CURRENT_STATUS.md`, `docs/evidence/live/README.md`, and the action log. `git diff --check` clean; staged count 0; no commits or pushes were made.
@@ -80,7 +205,7 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
   - Rewrote `README.md` so it describes the Layer 1 blockchain only. Removed operational pool, payout batching, `sendmany`, confirmation-cycle, fee-priority, worker-roster, and payment-history details.
   - Added the clickable repository link `[github.com/luna2maxy/Phantomx](https://github.com/luna2maxy/Phantomx)`.
   - Documented the mainnet verifier eligibility rule: `20,000 PHX` from height `8000`, with one bootstrap verifier before activation. Clarified that the threshold is an eligibility condition, not a verification fee, and that no PHX is spent for attestation, aggregation, or finalization.
-  - Preserved the owner status quote verbatim and kept the NO-GO mainnet / separate public-exposure gate wording.
+  - Preserved the owner status quote verbatim at that time and kept the NO-GO mainnet / separate public-exposure gate wording; the quote was later translated to English.
 - **Reason/Request:** User reported that the README mixed blockchain protocol with pool payment implementation and wanted the mainnet verifier threshold and a clickable GitHub link included.
 - **Files changed:** `Phantomx/README.md`, `Phantomx/docs/CHANGELOG_ACTIONS.md`. No consensus, chain, validation, mining, or Core source was changed; no pool files were changed.
 - **Verification:** `git diff --check -- README.md` clean; grep confirmed no pool/payout/payment/worker terms remain in `README.md`, the GitHub URL is present, and `20,000 PHX` appears three times. Staged count 0; no commits or pushes were made.
@@ -120,12 +245,12 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 
 - **Time (UTC):** 2026-11-30T09:41:30Z
 - **Action:**
-  - Added section Y.1 to `PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` with the owner's verbatim 2026-11-30 confirmation and a note that no separate signed artifact was supplied.
+  - Added section Y.1 to `PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` with the owner's 2026-11-30 confirmation (verbatim at that time, later translated to English) and a note that no separate signed artifact was supplied.
   - Added the standard current-status banner to seven legacy `TV_*`/private-testnet security reports and to the mining-path consensus plan.
   - Reconciled `RELEASE_CHECKLIST.md` (removed in the 2026-11-30 documentation cleanup), `PHANTOMX_PROTOCOL_SECURITY_SPEC.md`, `TESTNET_GUIDE.md`, the root README, monitoring README, and decision packages so owner-confirmed testnet READY, separate public exposure, and mainnet NO-GO are distinct statements.
   - Clarified PoI Power semantics: verified pool-observed `min(download, upload)` only; declared capacity is configuration-only; 150-second refresh inside a 180-second TTL; Current Effort only from finalized pool blocks.
   - Corrected pool docs to describe the local regtest harness, read-only PoI RPC validation, environment-variable credentials/config paths, and local-only `allow_private_clients: true`.
-  - Preserved the verbatim Android/iOS/terminal correction in `docs/TECHNICAL_DECISIONS.md` and `ESP32-Miner/SUMMARY.md`.
+  - Preserved the Android/iOS/terminal correction verbatim at that time in `docs/TECHNICAL_DECISIONS.md` and `ESP32-Miner/SUMMARY.md`; later translated to English.
   - Added the local PoI harness section to the private testnet runbook and fixed the broken cross-repo POOL_PROTOCOL link.
 - **Reason/Request:** User requested a docs sweep and provenance after the remaining-gap audit.
 - **Files changed:** Phantomx documentation plus `MiningPool/docs`, `poi-pool/docs`, and `ESP32-Miner` documentation. No blockchain consensus, chain, validation, or mining source was changed.
@@ -494,7 +619,7 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
   - `ctest --test-dir build/dev -j8` — **11/11 PASS** (storage smoke/unit/integration tests removed).
 - **Notes:**
   - This is a deliberate feature removal; any external clients depending on storage RPC/methods or `phantomx-storage` must be updated.
-  - Some historical/architecture docs still mention storage (e.g. `docs/ARCHITECTURE_DIAGRAM.md`, `docs/VERIFIER_NETWORK.md`); they should be updated in a follow-up doc pass.
+  - Some historical/architecture docs still mention storage at that time (e.g. `docs/ARCHITECTURE_DIAGRAM.md`, `docs/VERIFIER_NETWORK.md`). Those remnants were cleaned or removed in the P0 documentation consistency pass.
 
 ---
 
@@ -839,7 +964,7 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 ### Audit findings (repository)
 - **Project:** PhantomX L1 foundation, C++20, CMake, libsodium, SQLite3, jansson, CURL; optional Qt6. Binaries: `phantomxd`, `phantomx-cli`, `phantomx-wallet`, `phantomx-poi`, `phantomx-pool`, optional `phantomx-qt`.
 - **Storage status:** Storage subsystem code/directories already removed from `src/` and `include/phantomx/` (git status shows D `src/storage/*`, D `include/phantomx/storage/*`, D storage docs/tests). No storage build targets in CMake. Remaining **code remnants** found and cleaned in this pass: `VerifierType::{kStorage,kBoth}`, `PoolRole::{kStorageProvider,kStorageClient}`, `KeyRole::kStorageProviderIdentity`, node_handlers role mapping `"storage"`, keystore parsing for `storage_provider_identity`.
-- **Storage refs still present in docs** (need doc pass): `ARCHITECTURE.md`, `ARCHITECTURE_DIAGRAM.md`, `KNOWN_LIMITATIONS.md`, `VERIFIER_NETWORK.md`, `CRYPTOGRAPHY.md`, `POOL_PROTOCOL.md`, `TOKENOMICS.md` inconsistency notes, historical frontend references, etc. The initial architecture audit required removing/disabling storage refs in docs/build/RPC/config/reward.
+- **Storage refs still present in docs at that time** (needing a later doc pass): `ARCHITECTURE.md`, `ARCHITECTURE_DIAGRAM.md`, `KNOWN_LIMITATIONS.md`, `VERIFIER_NETWORK.md`, `CRYPTOGRAPHY.md`, `POOL_PROTOCOL.md`, `TOKENOMICS.md` inconsistency notes, historical frontend references, etc. The initial architecture audit required removing/disabling storage refs in docs/build/RPC/config/reward. `docs/VERIFIER_NETWORK.md` was removed and the other active remnants were cleaned in the P0 documentation consistency pass.
 - **Tokenomics inconsistency:** The initial specification required 70% Contributor, 20% Verifier, 10% Pool Operator (total 100%). Current code/docs implement 90/10 coinbase auto-split (PoI/miner-pool 90%, verifier 10%) with pool fee configured separately by MiningPool (`rewards.hpp`, config/*.json, REWARD_DISTRIBUTION.md). This is a deliberate documented deviation; the initial audit and reward phase required a decision and doc/code alignment.
 - **Architecture gap vs initial specification:** The specification required Verifier Engine, Aggregator Engine, Verification Certificate, Verification Committee, Verification Assignment; separate contributor/verifier/aggregator/verifier identities and clear PoI+Verifier finality model. Current code has verifier module, pool ledger, PoI, consensus/PoI+Verifier foundation, but no dedicated `src/aggregator` module and aggregator certificate flow not fully implemented as specified.
 
