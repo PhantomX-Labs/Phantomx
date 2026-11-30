@@ -59,12 +59,16 @@ struct AntiSybilConfig {
   std::uint64_t evidence_max_age_seconds = 3600;
   std::uint64_t identity_max_age_seconds = 86400 * 30;
   std::size_t max_audit_events = 200;
+  std::size_t collusion_operator_cluster_max = 3;
+  std::size_t collusion_endpoint_cluster_max = 5;
+  std::size_t collusion_wallet_reuse_max = 1;
   bool enforce_endpoint_cap = true;
   bool enforce_operator_cap = true;
   bool enforce_wallet_cap = true;
   bool enforce_endpoint_window_cap = true;
   bool enforce_contribution_caps = true;
   bool enforce_contribution_window = true;
+  bool enforce_collusion_signals = true;
   bool require_verified_identity_remote = false;
   bool require_operator_policy = false;
   bool require_bond_or_stake = false;

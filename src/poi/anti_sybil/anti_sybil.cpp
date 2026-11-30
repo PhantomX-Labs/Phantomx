@@ -109,6 +109,17 @@ AntiSybilAssessment AntiSybilRegistry::assess(const NodeIdentity& id, std::uint6
   if (same_wallet > 0) {
     a.signals.push_back({"wallet_reuse", "wallet address reused across nodes (signal)", 35});
   }
+  if (cfg_.enforce_collusion_signals) {
+    if (same_operator + 1 > cfg_.collusion_operator_cluster_max) {
+      a.signals.push_back({"collusion_operator_cluster", "operator cluster exceeds collusion threshold", 150});
+    }
+    if (!prefix.empty() && same_endpoint_prefix + 1 > cfg_.collusion_endpoint_cluster_max) {
+      a.signals.push_back({"collusion_endpoint_cluster", "endpoint prefix cluster exceeds collusion threshold", 150});
+    }
+    if (!id.wallet_address.empty() && same_wallet > cfg_.collusion_wallet_reuse_max) {
+      a.signals.push_back({"collusion_wallet_reuse", "wallet reuse exceeds collusion threshold", 150});
+    }
+  }
 
   const auto* rec = find(id.node_pubkey);
   if (rec != nullptr && rec->contribution_units > cfg_.max_contribution_per_node) {
@@ -279,6 +290,17 @@ AntiSybilAssessment AntiSybilRegistry::assess_simple(const SimpleParticipant& p,
     a.signals.push_back({"wallet_cap", "too many nodes for wallet address", 75});
   } else if (same_wallet > 0) {
     a.signals.push_back({"wallet_reuse", "wallet address reused across nodes (signal)", 35});
+  }
+  if (cfg_.enforce_collusion_signals) {
+    if (!p.operator_key.empty() && same_operator + 1 > cfg_.collusion_operator_cluster_max) {
+      a.signals.push_back({"collusion_operator_cluster", "operator cluster exceeds collusion threshold", 150});
+    }
+    if (!prefix.empty() && same_endpoint_prefix + 1 > cfg_.collusion_endpoint_cluster_max) {
+      a.signals.push_back({"collusion_endpoint_cluster", "endpoint prefix cluster exceeds collusion threshold", 150});
+    }
+    if (!p.wallet_address.empty() && same_wallet > cfg_.collusion_wallet_reuse_max) {
+      a.signals.push_back({"collusion_wallet_reuse", "wallet reuse exceeds collusion threshold", 150});
+    }
   }
   if (cfg_.require_verified_identity_remote && !p.verified) {
     a.signals.push_back({"unverified_identity", "remote participant identity is not cryptographically verified", 70});

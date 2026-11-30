@@ -3778,6 +3778,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       {"require_bond_or_stake", cfg.require_bond_or_stake ? "true" : "false"},
       {"max_audit_events", std::to_string(cfg.max_audit_events)},
       {"audit_events", std::to_string(anti_sybil->audit_size())},
+      {"collusion_operator_cluster_max", std::to_string(cfg.collusion_operator_cluster_max)},
+      {"collusion_endpoint_cluster_max", std::to_string(cfg.collusion_endpoint_cluster_max)},
+      {"collusion_wallet_reuse_max", std::to_string(cfg.collusion_wallet_reuse_max)},
+      {"enforce_collusion_signals", cfg.enforce_collusion_signals ? "true" : "false"},
     });
   });
 
