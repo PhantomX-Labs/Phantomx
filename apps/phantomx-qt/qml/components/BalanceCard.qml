@@ -51,20 +51,16 @@ Rectangle {
             Layout.fillWidth: true
             spacing: Theme.spacing8
 
-            Rectangle {
+            Image {
                 Layout.preferredWidth: 24
                 Layout.preferredHeight: 24
-                radius: Theme.radiusSmall
-                color: Theme.withAlpha(Theme.accent, 0.14)
-                border.width: Theme.borderWidth
-                border.color: Theme.withAlpha(Theme.accent, 0.45)
-                Text {
-                    anchors.centerIn: parent
-                    text: "X"
-                    color: Theme.accent
-                    font.pixelSize: 15
-                    font.weight: Theme.weightBold
-                }
+                Layout.alignment: Qt.AlignVCenter
+                source: "qrc:/PhantomXWallet/assets/PhantomX.png"
+                fillMode: Image.PreserveAspectFit
+                smooth: true
+                mipmap: true
+                sourceSize.width: 48
+                sourceSize.height: 48
             }
             Text {
                 text: "PHANTOMX"

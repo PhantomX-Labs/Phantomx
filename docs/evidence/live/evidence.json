@@ -1781,7 +1781,7 @@
       ]
     },
     "verification": {
-      "tool": "phantomx-checkpoint --verify-builtin <chain.db> [network]",
+      "tool": "daemon built-in chainparams load / getcheckpointstatus / verifycheckpoints RPC",
       "state": "validated",
       "resync_required": false
     },

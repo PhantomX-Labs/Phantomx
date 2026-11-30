@@ -76,5 +76,4 @@ Disconnect is allowed only for the current tip. If `metadata.finalized_height` i
 - `src/consensus/checkpoint.cpp`
 - `include/phantomx/utxo/commitment.hpp`
 - `src/utxo/commitment.cpp`
-- `apps/phantomx-checkpoint/main.cpp`
 - `tests/unit/test_checkpoint.cpp`

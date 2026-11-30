@@ -26,8 +26,8 @@ other written artifacts produced for the project must be English.
 │   ├── daemon/               # phantomxd
 │   ├── cli/                  # phantomx-cli
 │   ├── wallet/               # phantomx-wallet
-│   ├── poi/                  # phantomx-poi
-│   └── pool/                 # phantomx-pool
+│   ├── poi/                  # PoI library/services (used by phantomxd)
+│   └── pool/                 # Pool library/services (used by phantomxd)
 └── tests/
     ├── unit/                 # Unit tests
     └── integration/          # Integration/smoke tests

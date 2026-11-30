@@ -118,13 +118,13 @@ metrics.min_share_interval_seconds=<configured>
 
 The two most important network signals are **Network Contribution Rate** and **Network Contribution Target**. They must be visible, recorded per epoch, and derived from every participating miner.
 
-## Planned Amendment — Unified Daemon Subsystems (Roadmap/Planning)
+## Unified Daemon Subsystems (Roadmap/Planning)
 
-> **Status: PLANNED.** This item is roadmap/planning only. It does not change consensus, block authority, or production safety rules defined above.
+> **Status: IN PROGRESS / PARTIALLY IMPLEMENTED.** Standalone `phantomx-poi` and `phantomx-pool` binaries have been removed; pool/verifier subsystems are embedded in `phantomxd`. This item remains planning for any remaining coordinator/pool behavior scope and does not change consensus, block authority, or production safety rules defined above.
 
 ### Goal
 
-Simplify operator UX by consolidating `phantomx-pool` and `phantomx-poi` into `phantomxd`, with subsystem activation controlled by CLI parameters or config file. `phantomx-cli` should call the unified daemon over RPC.
+Simplify operator UX by consolidating pool and PoI verifier subsystems into `phantomxd`, with subsystem activation controlled by CLI parameters or config file. `phantomx-cli` should call the unified daemon over RPC.
 
 ### Motivation
 
@@ -133,10 +133,10 @@ Simplify operator UX by consolidating `phantomx-pool` and `phantomx-poi` into `p
 
 ### Current baseline
 
-- `phantomxd` (`src/daemon/main.cpp`) is the real daemon: chain, mempool, pool ledger, aggregator, P2P, BFT, RPC HTTP server.
-- `phantomx-pool` (`apps/phantomx-pool/main.cpp`) is currently a **stub/placeholder** binary (argument parsing + log + exit; no real pool coordinator service). The real `PoolLedger` already exists in `src/pool/pool.cpp` and is used by the daemon.
-- `phantomx-poi` (`src/poi/main.cpp`) is a standalone verifier/contributor service that talks to node RPC; its registration flow is legacy and must be aligned with current PoP challenge/signature RPC before embedding.
-- `phantomx-cli` (`apps/phantomx-cli/main.cpp`) currently executes in-process default RPC methods and does not act as an HTTP RPC client to a running daemon.
+- `phantomxd` (`src/daemon/main.cpp`) is the real daemon: chain, mempool, pool ledger, aggregator, P2P, BFT, RPC HTTP server, and embedded pool/verifier subsystems.
+- The real `PoolLedger` already exists in `src/pool/pool.cpp` and is used by the daemon.
+- Standalone `phantomx-pool` and `phantomx-poi` binaries were removed; subsystem activation is handled by `phantomxd` config/flags.
+- `phantomx-cli` (`apps/phantomx-cli/main.cpp`) should be treated as the daemon RPC client interface.
 
 ### Confirmed decisions
 
@@ -150,7 +150,7 @@ Simplify operator UX by consolidating `phantomx-pool` and `phantomx-poi` into `p
 - [ ] **UD-3 — Verifier/PoI service extraction.** Refactor `src/poi/main.cpp` into reusable service/library code; fix legacy registration to use current PoP challenge/signature flow; expose start/stop/status lifecycle.
 - [ ] **UD-4 — Verifier embed in `phantomxd`.** When enabled, start verifier subsystem inside daemon lifecycle; graceful shutdown; status visible via RPC.
 - [ ] **UD-5 — Pool service planning/integration.** Define minimal real pool service scope before exposing `pool.enabled` as ready. Because `phantomx-pool` is currently a stub, first implementation milestone should provide explicit config/lifecycle/status interface; full pool coordinator behavior is a follow-up milestone.
-- [ ] **UD-6 — Build/deploy/docs migration.** Update CMake/install targets, systemd/scripts/docs; provide deprecation path for standalone `phantomx-pool` and `phantomx-poi` binaries.
+- [x] **UD-6 — Build/deploy/docs migration.** Removed standalone `phantomx-pool` and `phantomx-poi` binaries from CMake/install/tests/CI; docs updated to point to `phantomxd` embedded subsystems.
 
 ### Proposed config surface (draft)
 

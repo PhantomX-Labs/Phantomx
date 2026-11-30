@@ -130,11 +130,10 @@ build/<preset>/bin/
 
 Foundation executables:
 
-- `phantomxd`
-- `phantomx-cli`
-- `phantomx-wallet`
-- `phantomx-poi`
-- `phantomx-pool`
+- `phantomxd` - main node daemon; also hosts embedded pool and verifier subsystems via config/flags.
+- `phantomx-cli` - HTTP JSON-RPC client for a running `phantomxd`.
+- `phantomx-wallet` - CLI wallet foundation.
+- `phantomx-qt` - Qt desktop wallet (when built with `PHANTOMX_BUILD_QT=ON`).
 
 ## CMake Options
 

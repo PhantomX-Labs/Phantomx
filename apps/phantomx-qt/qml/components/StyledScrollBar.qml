@@ -6,17 +6,19 @@ ScrollBar {
     id: control
     policy: ScrollBar.AsNeeded
     minimumSize: 0.08
-    padding: 2
+    padding: 1
 
     contentItem: Rectangle {
-        implicitWidth: 6
+        implicitWidth: 8
         implicitHeight: 24
-        radius: Theme.radiusPill
-        color: control.pressed ? Theme.withAlpha(Theme.text, 0.35) : Theme.withAlpha(Theme.text, control.hovered ? 0.25 : 0.15)
+        radius: 4
+        color: control.pressed ? Theme.accent : (control.hovered ? Theme.accent : "#49365F")
+        opacity: control.pressed || control.hovered ? 1.0 : 0.85
     }
 
     background: Rectangle {
-        implicitWidth: 10
-        color: "transparent"
+        implicitWidth: 8
+        radius: 4
+        color: Theme.inputBg
     }
 }

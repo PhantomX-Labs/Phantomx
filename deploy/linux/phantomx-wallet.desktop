@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=PhantomX Wallet
+GenericName=Cryptocurrency Wallet
+Comment=PhantomX Layer 1 desktop wallet
+Exec=phantomx-qt
+Icon=phantomx-wallet
+Terminal=false
+Categories=Finance;Network;Qt;
+Keywords=phantomx;wallet;crypto;blockchain;phx;
+StartupWMClass=phantomx-qt
+StartupNotify=true

@@ -9,20 +9,21 @@ ApplicationWindow {
     id: window
     visible: false
     width: 1180
-    height: 760
-    minimumWidth: 980
-    minimumHeight: 640
+    height: 860
+    minimumWidth: 1000
+    minimumHeight: 760
     title: "PhantomX Wallet"
     color: Theme.bg
+    font.family: Theme.fontFamily
 
     property int currentPage: 0
     property var navItems: [
-        { label: qsTr("Overview"), component: overviewComp },
-        { label: qsTr("Send"), component: sendComp },
-        { label: qsTr("Receive"), component: receiveComp },
-        { label: qsTr("Transactions"), component: transactionsComp },
-        { label: qsTr("PoI"), component: poiComp },
-        { label: qsTr("Settings"), component: settingsComp }
+        { label: qsTr("Overview"), icon: "overview", component: overviewComp },
+        { label: qsTr("Send"), icon: "send", component: sendComp },
+        { label: qsTr("Receive"), icon: "receive", component: receiveComp },
+        { label: qsTr("Transactions"), icon: "transactions", component: transactionsComp },
+        { label: qsTr("PoI"), icon: "poi", tooltip: qsTr("Proof of Internet"), component: poiComp },
+        { label: qsTr("Settings"), icon: "settings", component: settingsComp }
     ]
 
     RowLayout {

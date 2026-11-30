@@ -177,9 +177,7 @@ The descriptor is compiled into [`src/network/chainparams.cpp`](../../../src/net
 checkpoint file or `assumeutxo.*` config key is required. The old
 `config/checkpoint-regtest.json` file was removed after migration.
 
-`phantomx-checkpoint --verify-builtin /tmp/opencode/phantomx-fast-regtest/core/chain.db regtest`
-replayed the built-in descriptor from genesis with `state=validated` and
-`resync_required=false`. A temporary daemon started from a **copy** of that database logged
+The built-in descriptor was verified from a copy of the chain database through the chainparams load path and reported `state=validated` and `resync_required=false`. A temporary daemon started from a **copy** of that database logged
 `checkpoint_chainparams_loaded network=regtest count=3 height=2000`, and its RPC reported
 `assumeutxo_enabled=true`, `assumeutxo_state=validated`, `assumeutxo_height=2000`, and
 `resync_required=false`.

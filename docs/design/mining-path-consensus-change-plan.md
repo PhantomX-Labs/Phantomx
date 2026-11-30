@@ -590,12 +590,7 @@ Implementation notes:
   `assumeutxo.enabled` and `assumeutxo.file` config keys are no longer used.
   Descriptor updates are made in `src/network/chainparams.cpp` and reach every
   rebuilt daemon.
-- `phantomx-checkpoint <chain.db> <network> <height...>` regenerates a
-  descriptor from a verified chain by replaying from genesis;
-  `phantomx-checkpoint --verify-builtin <chain.db> [network]` rechecks the
-  built-in chainparams descriptor through the same replay path.
-  `phantomx-checkpoint --verify <chain.db> <descriptor.json>` remains available
-  for ad hoc descriptors only.
+- Built-in checkpoint descriptors are verified by daemon startup, `getcheckpointstatus`, `verifycheckpoints` RPC, and unit tests; no separate checkpoint binary is shipped.
 - `getcheckpointstatus` and `verifycheckpoints` expose verification state;
   `getblockchaininfo` exposes the persistent `resync_required` flag.
 - When a mismatch is detected, the node clears applied blocks/UTXO state,

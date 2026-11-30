@@ -160,6 +160,7 @@ add_library(phantomx_common
   src/poi/identity/identity.cpp
   src/poi/anti_sybil/anti_sybil.cpp
   src/poi/verifier_eligibility.cpp
+  src/poi/service.cpp
   src/verifier/registry.cpp
   src/verifier/assignment.cpp
   src/verifier/service.cpp
@@ -172,6 +173,7 @@ add_library(phantomx_common
   src/aggregator/aggregator.cpp
   src/rewards/rewards.cpp
   src/pool/pool.cpp
+  src/pool/service.cpp
   src/rpc/rpc.cpp
   src/rpc/http_server.cpp
   src/rpc/node_handlers.cpp
@@ -255,10 +257,7 @@ endfunction()
 
 phantomx_add_executable(phantomxd src/daemon/main.cpp)
 phantomx_add_executable(phantomx-cli apps/phantomx-cli/main.cpp)
-phantomx_add_executable(phantomx-checkpoint apps/phantomx-checkpoint/main.cpp)
 phantomx_add_executable(phantomx-wallet apps/phantomx-wallet/main.cpp)
-phantomx_add_executable(phantomx-poi src/poi/main.cpp)
-phantomx_add_executable(phantomx-pool apps/phantomx-pool/main.cpp)
 
 if(PHANTOMX_BUILD_QT)
   add_subdirectory(apps/phantomx-qt)
@@ -275,13 +274,17 @@ endif()
 # Install
 # ---------------------------------------------------------------------------
 if(PHANTOMX_ENABLE_INSTALL)
-  install(TARGETS phantomx_common phantomxd phantomx-cli phantomx-wallet phantomx-poi phantomx-pool
+  install(TARGETS phantomx_common phantomxd phantomx-cli phantomx-wallet
     EXPORT PhantomXTargets
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
   )
   install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  if(UNIX AND NOT APPLE)
+    install(FILES deploy/linux/phantomx-wallet.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    install(DIRECTORY apps/phantomx-qt/assets/icons/hicolor DESTINATION ${CMAKE_INSTALL_DATADIR}/icons)
+  endif()
 endif()
 
 # ---------------------------------------------------------------------------

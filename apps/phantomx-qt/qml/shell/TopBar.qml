@@ -7,7 +7,7 @@ Rectangle {
     property string pageTitle: ""
     property bool online: false
     property bool usingLocalData: false
-    color: Theme.bg
+    color: Theme.windowBg
     border.width: 0
 
     Rectangle {
@@ -15,7 +15,7 @@ Rectangle {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: Theme.borderWidth
-        color: Theme.border
+        color: Theme.borderSubtle
     }
 
     RowLayout {
@@ -28,19 +28,19 @@ Rectangle {
             Layout.fillWidth: true
             text: root.pageTitle
             color: Theme.text
-            font.pixelSize: Theme.fontTitle
+            font.pixelSize: 24
             font.weight: Theme.weightBold
             elide: Text.ElideRight
         }
 
         Rectangle {
-            width: Theme.statusDotSize; height: Theme.statusDotSize; radius: Theme.radiusPill
+            width: 8; height: 8; radius: 4
             color: root.online ? Theme.success : (root.usingLocalData ? Theme.warning : Theme.error)
         }
         Text {
             text: root.online ? qsTr("Node Online") : (root.usingLocalData ? qsTr("Offline (Local Data)") : qsTr("Node Offline"))
             color: root.online ? Theme.success : (root.usingLocalData ? Theme.warning : Theme.error)
-            font.pixelSize: Theme.fontBody
+            font.pixelSize: 13
             font.weight: Theme.weightDemi
         }
     }

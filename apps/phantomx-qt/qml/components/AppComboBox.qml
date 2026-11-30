@@ -10,8 +10,8 @@ ComboBox {
     font.pixelSize: Theme.fontBody
 
     background: Rectangle {
-        radius: Theme.radiusMedium
-        color: Theme.surfaceRaised
+        radius: 8
+        color: Theme.inputBg
         border.width: Theme.borderWidth
         border.color: control.activeFocus ? Theme.accent : (control.hovered ? Theme.borderStrong : Theme.border)
     }
@@ -46,7 +46,7 @@ ComboBox {
             ScrollIndicator.vertical: ScrollIndicator { }
         }
         background: Rectangle {
-            radius: Theme.radiusMedium
+            radius: 8
             color: Theme.surfaceRaised
             border.width: Theme.borderWidth
             border.color: Theme.border

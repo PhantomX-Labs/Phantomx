@@ -23,6 +23,10 @@ qt_add_executable(phantomx-qt
   WalletBridge.hpp
 )
 
+if(WIN32)
+  target_sources(phantomx-qt PRIVATE appicon.rc)
+endif()
+
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
 qt_add_qml_module(phantomx-qt
@@ -60,6 +64,7 @@ qt_add_qml_module(phantomx-qt
     qml/pages/SettingsPage.qml
   RESOURCES
     assets/logo.png
+    assets/PhantomX.png
 )
 
 target_link_libraries(phantomx-qt PRIVATE PhantomX::common Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2)

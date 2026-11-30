@@ -4,40 +4,36 @@ import PhantomXWallet 1.0
 
 Button {
     id: control
-    property bool __canClick: control.enabled && !control.loading
-    property string variant: "secondary" // primary, secondary, ghost, danger
+    property string variant: "secondary" // primary, secondary, ghost, danger, outline
     property string size: "M" // S, M, L
     property bool loading: false
 
     implicitHeight: size === "S" ? Theme.buttonHeightS : (size === "L" ? Theme.buttonHeightL : Theme.buttonHeightM)
-    implicitWidth: Math.max(implicitHeight * 2, contentRow.implicitWidth + Theme.spacing16 * 2)
-    leftPadding: Theme.spacing16
-    rightPadding: Theme.spacing16
+    implicitWidth: Math.max(implicitHeight * 2, contentRow.implicitWidth + 36)
+    leftPadding: 18
+    rightPadding: 18
     hoverEnabled: !control.loading
     opacity: (control.enabled && !control.loading) ? 1.0 : Theme.opacityDisabled
     Accessible.name: text
 
     background: Rectangle {
-        radius: Theme.radiusMedium
+        radius: 9
         border.width: Theme.borderWidth
         border.color: {
-            if (!control.enabled) return Theme.border
-            if (control.variant === "primary") return Theme.accent
-            if (control.variant === "danger") return Theme.error
-            return Theme.border
+            if (!control.enabled) return Theme.borderSubtle
+            if (control.variant === "primary") return control.down ? Theme.accentPressed : (control.hovered ? Theme.accentHover : Theme.accent)
+            if (control.variant === "danger") return "#713044"
+            if (control.variant === "outline") return Theme.accent
+            if (control.variant === "ghost") return "transparent"
+            return "#493A60"
         }
         color: {
-            if (control.variant === "primary") return control.enabled ? Theme.accent : Theme.surfaceRaised
-            if (control.variant === "ghost") return "transparent"
-            if (control.variant === "danger") return "transparent"
-            return Theme.surfaceRaised
-        }
-
-        Rectangle {
-            anchors.fill: parent
-            radius: parent.radius
-            color: Theme.withAlpha(Theme.text, control.down ? Theme.opacityPressed : (control.hovered ? Theme.opacityHover : 0))
-            visible: control.enabled && !control.loading && (control.hovered || control.down)
+            if (!control.enabled) return Theme.surfaceRaised
+            if (control.variant === "primary") return control.down ? Theme.accentPressed : (control.hovered ? Theme.accentHover : Theme.accent)
+            if (control.variant === "danger") return control.down ? "#331923" : (control.hovered ? "#44232F" : "#3A1E29")
+            if (control.variant === "outline") return control.down ? Theme.withAlpha(Theme.accent, 0.18) : (control.hovered ? Theme.withAlpha(Theme.accent, 0.12) : "transparent")
+            if (control.variant === "ghost") return control.down ? Theme.withAlpha(Theme.text, 0.10) : (control.hovered ? Theme.withAlpha(Theme.text, 0.06) : "transparent")
+            return control.down ? "#30263D" : (control.hovered ? "#352B45" : Theme.surfaceRaised)
         }
 
         Rectangle {
@@ -59,7 +55,13 @@ Button {
 
         Text {
             text: control.text
-            color: control.variant === "primary" ? Theme.text : (control.variant === "danger" ? Theme.error : Theme.text)
+            color: {
+                if (!control.enabled) return Theme.textDisabled
+                if (control.variant === "primary") return "#FFFFFF"
+                if (control.variant === "danger") return "#FF7189"
+                if (control.variant === "outline") return "#B98AFF"
+                return "#E9E2F5"
+            }
             font.pixelSize: Theme.fontBody
             font.weight: Theme.weightDemi
             elide: Text.ElideRight

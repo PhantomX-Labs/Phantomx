@@ -1,4 +1,6 @@
 #include <QApplication>
+#include <QFont>
+#include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QTimer>
@@ -11,6 +13,14 @@ int main(int argc, char* argv[]) {
   QApplication app(argc, argv);
   app.setApplicationName("PhantomX Wallet");
   app.setOrganizationName("PhantomX");
+  app.setDesktopFileName(QStringLiteral("phantomx-wallet"));
+  QFont appFont(QStringLiteral("Inter"));
+  appFont.setFamilies({QStringLiteral("Inter"), QStringLiteral("Manrope"), QStringLiteral("Segoe UI"), QStringLiteral("sans-serif")});
+  appFont.setPixelSize(14);
+  app.setFont(appFont);
+  QIcon appIcon(QStringLiteral(":/PhantomXWallet/assets/PhantomX.png"));
+  appIcon = QIcon::fromTheme(QStringLiteral("phantomx-wallet"), appIcon);
+  if (!appIcon.isNull()) app.setWindowIcon(appIcon);
 
   SplashScreen splash;
   splash.show();

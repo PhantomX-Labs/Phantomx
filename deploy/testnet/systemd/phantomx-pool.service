@@ -1,5 +1,5 @@
 [Unit]
-Description=PhantomX POI Pool API (DRAFT - verify before public exposure)
+Description=PhantomX Pool Subsystem (DEPRECATED standalone binary; prefer unified phantomxd --pool)
 After=network-online.target phantomxd@node-a.service
 Wants=network-online.target
 
@@ -9,6 +9,9 @@ User=phantomx
 Group=phantomx
 EnvironmentFile=/etc/phantomx/pool.env
 WorkingDirectory=/opt/phantomx
+# Preferred migration path: enable pool subsystem in phantomxd config/flags:
+#   ExecStart=/opt/phantomx/build-ubuntu/bin/phantomxd --config /etc/phantomx/phantomx.conf --pool
+# Legacy standalone stub (transition only):
 ExecStart=/opt/phantomx/build-ubuntu/bin/phantomx-pool --listen ${PHANTOMX_POOL_LISTEN} --api-listen ${PHANTOMX_POOL_API_LISTEN}
 Restart=on-failure
 RestartSec=5

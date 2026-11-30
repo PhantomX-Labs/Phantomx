@@ -28,7 +28,9 @@
 #include "phantomx/consensus/checkpoint.hpp"
 #include "phantomx/network/chainparams.hpp"
 #include "phantomx/network/node.hpp"
+#include "phantomx/poi/service.hpp"
 #include "phantomx/pool/pool.hpp"
+#include "phantomx/pool/service.hpp"
 #include "phantomx/rpc/http_server.hpp"
 #include "phantomx/rpc/node_handlers.hpp"
 #include "phantomx/rpc/rpc.hpp"
@@ -68,6 +70,11 @@ int main(int argc, char* argv[]) {
   parser.add_option("--rpc-allowip", "Allowed RPC client IP (repeatable/comma-separated)");
   parser.add_option("--bft-signing-key-file", "Path to local BFT validator signing key hex file (operator key mode)");
   parser.add_option("--log-level", "Log level", "info");
+  parser.add_flag("--pool", "Enable embedded pool subsystem");
+  parser.add_flag("--verifier", "Enable embedded verifier/PoI subsystem");
+  parser.add_option("--pool-listen", "Pool listen address (when --pool enabled)", "0.0.0.0:8750");
+  parser.add_option("--pool-api-listen", "Pool API listen address (when --pool enabled)", "127.0.0.1:8751");
+  parser.add_option("--verifier-mode", "Verifier subsystem mode (verifier|contributor)", "verifier");
   parser.add_flag("--testnet", "Use testnet");
   parser.add_flag("--regtest", "Use regtest");
   parser.add_flag("--help", "Show help");
@@ -164,6 +171,52 @@ int main(int argc, char* argv[]) {
     logger.info("config_created", {{"path", config_path.string()}});
   }
   logger.info("network_selected", {{"network", std::string(phantomx::network_name(network))}, {"datadir", datadir.string()}, {"config", config_path.string()}});
+
+  auto cfg_bool = [&](std::string_view key, bool def) -> bool {
+    const auto v = cfg_or(key, def ? "1" : "0");
+    return v == "1" || v == "true" || v == "TRUE" || v == "yes" || v == "on";
+  };
+  const bool pool_enabled = has_flag("--pool") || cfg_bool("pool.enabled", false);
+  const bool verifier_enabled = has_flag("--verifier") || cfg_bool("verifier.enabled", false);
+  const std::string pool_listen = opt("--pool-listen").value_or(cfg_or("pool.listen", "0.0.0.0:8750"));
+  const std::string pool_api_listen = opt("--pool-api-listen").value_or(cfg_or("pool.api_listen", "127.0.0.1:8751"));
+  const std::string verifier_mode = opt("--verifier-mode").value_or(cfg_or("verifier.mode", "verifier"));
+  logger.info("subsystems", {
+      {"pool_enabled", pool_enabled ? "true" : "false"},
+      {"pool_listen", pool_listen},
+      {"pool_api_listen", pool_api_listen},
+      {"verifier_enabled", verifier_enabled ? "true" : "false"},
+      {"verifier_mode", verifier_mode},
+  });
+
+  phantomx::poi::VerifierServiceConfig embedded_verifier_cfg;
+  embedded_verifier_cfg.enabled = verifier_enabled;
+  embedded_verifier_cfg.mode = verifier_mode;
+  {
+    const auto rpc_client_host = (rpc_host == "0.0.0.0" || rpc_host.empty()) ? std::string("127.0.0.1") : rpc_host;
+    embedded_verifier_cfg.rpc_url = cfg_or("verifier.rpc", "http://" + rpc_client_host + ":" + rpc_port_s);
+  }
+  embedded_verifier_cfg.rpc_token = cfg_or("verifier.token", rpc_token);
+  embedded_verifier_cfg.reg_token = cfg_or("verifier.reg_token", "");
+  embedded_verifier_cfg.domain = cfg_or("verifier.domain", "");
+  embedded_verifier_cfg.bandwidth_mb = cfg_or("verifier.bandwidth_mb", "100");
+  try {
+    embedded_verifier_cfg.interval_seconds = static_cast<std::uint32_t>(std::max(2UL, std::stoul(cfg_or("verifier.interval_seconds", "10"))));
+  } catch (...) {
+    embedded_verifier_cfg.interval_seconds = 10;
+  }
+  embedded_verifier_cfg.verifier_id = cfg_or("verifier.id", "verifier-1");
+  embedded_verifier_cfg.owner = cfg_or("verifier.owner", "verifier-owner");
+  embedded_verifier_cfg.address = cfg_or("verifier.address", "");
+  embedded_verifier_cfg.endpoint = cfg_or("verifier.endpoint", "");
+  embedded_verifier_cfg.name = cfg_or("verifier.name", embedded_verifier_cfg.verifier_id);
+  embedded_verifier_cfg.key_file = cfg_or("verifier.key_file", (datadir / "verifier.key").string());
+  embedded_verifier_cfg.node_pubkey_hex = cfg_or("verifier.node_pubkey", "");
+  embedded_verifier_cfg.eligibility_utxo = cfg_or("verifier.eligibility_utxo", "");
+  embedded_verifier_cfg.auto_register = cfg_bool("verifier.auto_register", true);
+  embedded_verifier_cfg.auto_heartbeat = cfg_bool("verifier.auto_heartbeat", true);
+  phantomx::poi::VerifierService embedded_verifier_service;
+  phantomx::pool::PoolService embedded_pool_service;
 
   const bool bft_enabled = cfg_or("bft.enabled", cfg_or("consensus", "poi")) == "bft" || cfg_or("bft.enabled", "false") == "true";
   phantomx::consensus::BftConfig bft_cfg;
@@ -799,6 +852,70 @@ int main(int argc, char* argv[]) {
   rpc.set_rate_limit(1000, 60);
   registered = phantomx::rpc::register_node_rpc_handlers(rpc, chain, mempool, pool, aggregator, "", "", &p2p, bft.get(), &key.value(), handle_proposal, elected_proposer, network);
   if (!registered.ok()) return 1;
+
+  rpc.register_method("getsubsystems", [pool_enabled, pool_listen, pool_api_listen, verifier_enabled, verifier_mode, &embedded_verifier_service, &embedded_pool_service](const phantomx::rpc::RpcRequest& req) {
+    const auto vst = embedded_verifier_service.status();
+    const auto pst = embedded_pool_service.status();
+    phantomx::rpc::RpcResponse resp;
+    resp.id = req.id;
+    resp.ok = true;
+    resp.code = phantomx::rpc::RpcErrorCode::kOk;
+    resp.result["pool_enabled"] = pool_enabled ? "true" : "false";
+    resp.result["pool_listen"] = pool_listen;
+    resp.result["pool_api_listen"] = pool_api_listen;
+    resp.result["pool_running"] = pst.running ? "true" : "false";
+    resp.result["pool_status"] = pst.state.empty() ? (pool_enabled ? "enabled_skeleton" : "disabled") : pst.state;
+    resp.result["verifier_enabled"] = verifier_enabled ? "true" : "false";
+    resp.result["verifier_mode"] = verifier_mode;
+    resp.result["verifier_running"] = vst.running ? "true" : "false";
+    resp.result["verifier_registered"] = vst.registered ? "true" : "false";
+    resp.result["verifier_status"] = !verifier_enabled ? "disabled" : (vst.running ? "running" : "enabled_not_running");
+    resp.result["unified_daemon"] = "true";
+    return resp;
+  });
+  rpc.register_method("pool_service_status", [pool_enabled, pool_listen, pool_api_listen, &embedded_pool_service](const phantomx::rpc::RpcRequest& req) {
+    const auto pst = embedded_pool_service.status();
+    phantomx::rpc::RpcResponse resp;
+    resp.id = req.id;
+    resp.ok = true;
+    resp.code = phantomx::rpc::RpcErrorCode::kOk;
+    resp.result["enabled"] = pool_enabled ? "true" : "false";
+    resp.result["listen"] = pst.listen.empty() ? pool_listen : pst.listen;
+    resp.result["api_listen"] = pst.api_listen.empty() ? pool_api_listen : pst.api_listen;
+    resp.result["running"] = pst.running ? "true" : "false";
+    resp.result["status"] = pst.state.empty() ? (pool_enabled ? "enabled_skeleton" : "disabled") : pst.state;
+    resp.result["note"] = pst.note.empty()
+        ? (pool_enabled
+               ? "Pool subsystem enabled in unified daemon; full pool coordinator service implementation is pending."
+               : "Pool subsystem disabled. Enable with --pool or pool.enabled=1.")
+        : pst.note;
+    return resp;
+  });
+  rpc.register_method("verifier_service_status", [verifier_enabled, verifier_mode, &embedded_verifier_service](const phantomx::rpc::RpcRequest& req) {
+    const auto vst = embedded_verifier_service.status();
+    phantomx::rpc::RpcResponse resp;
+    resp.id = req.id;
+    resp.ok = true;
+    resp.code = phantomx::rpc::RpcErrorCode::kOk;
+    resp.result["enabled"] = verifier_enabled ? "true" : "false";
+    resp.result["mode"] = verifier_mode;
+    resp.result["running"] = vst.running ? "true" : "false";
+    resp.result["registered"] = vst.registered ? "true" : "false";
+    resp.result["pop_verified"] = vst.pop_verified ? "true" : "false";
+    resp.result["heartbeat_ok"] = vst.heartbeat_ok ? "true" : "false";
+    resp.result["heartbeats_ok"] = std::to_string(vst.heartbeats_ok);
+    resp.result["heartbeats_failed"] = std::to_string(vst.heartbeats_failed);
+    resp.result["pubkey_hex"] = vst.pubkey_hex;
+    resp.result["address"] = vst.address;
+    resp.result["last_error"] = vst.last_error;
+    resp.result["last_heartbeat_status"] = vst.last_heartbeat_status;
+    resp.result["status"] = !verifier_enabled ? "disabled" : (vst.running ? "running" : "enabled_not_running");
+    resp.result["note"] = verifier_enabled
+        ? "Embedded verifier service is managed by phantomxd."
+        : "Verifier subsystem disabled. Enable with --verifier or verifier.enabled=1.";
+    return resp;
+  });
+
   std::thread pending_worker([&]() {
     if (!bft) {
       while (!pending_stop.load()) std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -912,8 +1029,33 @@ int main(int argc, char* argv[]) {
     if (!result.ok()) logger.error("rpc_server_failed", {{"error", result.error().to_string()}});
   });
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+  if (pool_enabled) {
+    phantomx::pool::PoolServiceConfig psc;
+    psc.enabled = pool_enabled;
+    psc.listen = pool_listen;
+    psc.api_listen = pool_api_listen;
+    auto ps = embedded_pool_service.start(psc);
+    if (!ps.ok()) {
+      logger.error("embedded_pool_start_failed", {{"error", ps.error().to_string()}});
+    } else {
+      logger.info("embedded_pool_started", {{"listen", pool_listen}, {"api_listen", pool_api_listen}, {"state", embedded_pool_service.status().state}});
+    }
+  }
+
+  if (embedded_verifier_cfg.enabled) {
+    auto vs = embedded_verifier_service.start(embedded_verifier_cfg);
+    if (!vs.ok()) {
+      logger.error("embedded_verifier_start_failed", {{"error", vs.error().to_string()}});
+    } else {
+      logger.info("embedded_verifier_started", {{"mode", embedded_verifier_cfg.mode}, {"id", embedded_verifier_cfg.verifier_id}, {"rpc", embedded_verifier_cfg.rpc_url}});
+    }
+  }
+
   logger.info("ready", {{"mode", std::string(phantomx::network_name(network))}, {"rpc", rpc_host + ":" + rpc_port_s}, {"p2p", p2p_network.listen_host + ":" + std::to_string(p2p_network.listen_port)}, {"datadir", datadir.string()}});
   server.join();
+  embedded_pool_service.stop();
+  embedded_verifier_service.stop();
   pending_stop.store(true);
   pending_cv.notify_all();
   if (pending_worker.joinable()) pending_worker.join();

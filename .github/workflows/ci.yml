@@ -107,7 +107,7 @@ jobs:
           BIN_DIR="build/${{ matrix.preset }}/bin"
           if [ "${{ runner.os }}" = "Windows" ]; then
             # Windows core zip: executables only, no runtime DLLs or extra files.
-            for exe in phantomxd phantomx-cli phantomx-poi phantomx-wallet phantomx-pool; do
+            for exe in phantomxd phantomx-cli phantomx-wallet; do
               if [ -f "$BIN_DIR/$exe.exe" ]; then
                 cp "$BIN_DIR/$exe.exe" "$OUT/"
               fi
@@ -310,7 +310,7 @@ jobs:
             echo "| macos-intel-debug | \`macos-intel-debug\` |"
             echo "| macos-intel-release | \`macos-intel-release\` |"
             echo ""
-            echo "> Windows core zips contain executables only: \`phantomxd\`, \`phantomx-cli\`, \`phantomx-poi\`, \`phantomx-wallet\`, \`phantomx-pool\`."
+            echo "> Windows core zips contain executables only: \`phantomxd\`, \`phantomx-cli\`, \`phantomx-wallet\`."
             echo ""
             echo "### Qt builds"
             echo ""

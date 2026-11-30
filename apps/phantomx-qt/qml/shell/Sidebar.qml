@@ -1,11 +1,13 @@
 import QtQuick 2.15
+import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
+import QtQuick.Shapes 1.15
 import PhantomXWallet 1.0
 import "../components"
 
 Rectangle {
     id: root
-    color: Theme.overlay
+    color: Theme.sidebarBg
     border.width: 0
 
     property int currentIndex: 0
@@ -32,33 +34,86 @@ Rectangle {
         Repeater {
             model: root.navModel
             delegate: Rectangle {
+                id: navItem
                 Layout.fillWidth: true
-                Layout.preferredHeight: Theme.navItemHeight
-                radius: Theme.radiusMedium
-                color: root.currentIndex === index ? Theme.surfaceRaised : (mouse.containsMouse ? Theme.withAlpha(Theme.text, Theme.opacityHover) : "transparent")
+                Layout.preferredHeight: 44
+                radius: 8
+                color: root.currentIndex === index ? Theme.withAlpha(Theme.accent, 0.16) : (mouse.containsMouse ? Theme.surfaceRaised : "transparent")
+
+                property string iconName: modelData.icon || ""
+                property string iconColor: root.currentIndex === index ? "#C69AFF" : (mouse.containsMouse ? "#B98AFF" : "#91889F")
+                property string labelColor: root.currentIndex === index ? "#FFFFFF" : (mouse.containsMouse ? "#FFFFFF" : "#B5AEC2")
+
+                function iconPath(name) {
+                    switch (name) {
+                    case "overview": return "M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z";
+                    case "receive": return "M12 3v12m0 0 4-4m-4 4-4-4M5 21h14";
+                    case "send": return "M12 21V9m0 0 4 4m-4-4-4 4M5 3h14";
+                    case "transactions": return "M4 2h16v20l-2-1.5L16 22l-2-1.5L12 22l-2-1.5L8 22l-2-1.5L4 22zM8 7h8M8 11h8M8 15h5";
+                    case "poi": return "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zm0 0c2.5 0 4.5-4 4.5-9S14.5 3 12 3m0 18c-2.5 0-4.5-4-4.5-9S9.5 3 12 3M3.6 9h16.8M3.6 15h16.8";
+                    case "settings": return "M4 6h16M4 12h16M4 18h16M9 4v4m6 2v4m-8 2v4";
+                    default: return "";
+                    }
+                }
+                function iconFilled(name) { return name === "overview"; }
 
                 Rectangle {
                     visible: root.currentIndex === index
-                    width: Theme.navActiveMarkerWidth
-                    radius: Theme.radiusSmall
+                    width: 3
+                    radius: 2
                     anchors.left: parent.left
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
-                    anchors.margins: Theme.spacing4
+                    anchors.margins: 6
                     color: Theme.accent
                 }
 
-                Text {
+                Row {
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.left: parent.left
-                    anchors.leftMargin: Theme.spacing16
+                    anchors.leftMargin: 12
                     anchors.right: parent.right
-                    anchors.rightMargin: Theme.spacing12
-                    text: modelData.label
-                    color: root.currentIndex === index ? Theme.accent : Theme.text
-                    font.pixelSize: Theme.fontBody
-                    font.weight: Theme.weightDemi
-                    elide: Text.ElideRight
+                    anchors.rightMargin: 12
+                    spacing: 10
+
+                    Item {
+                        width: 28
+                        height: 28
+                        anchors.verticalCenter: parent.verticalCenter
+                        clip: false
+
+                        Shape {
+                            id: navIconShape
+                            width: 24
+                            height: 24
+                            anchors.centerIn: parent
+                            scale: 20 / 24
+                            transformOrigin: Item.Center
+                            antialiasing: true
+                            smooth: true
+                            layer.enabled: true
+                            layer.samples: 4
+
+                            ShapePath {
+                                strokeColor: navItem.iconColor
+                                strokeWidth: 1.8
+                                capStyle: ShapePath.RoundCap
+                                joinStyle: ShapePath.RoundJoin
+                                fillColor: navItem.iconFilled(navItem.iconName) ? Theme.withAlpha(navItem.iconColor, 0.12) : "transparent"
+                                PathSvg { path: navItem.iconPath(navItem.iconName) }
+                            }
+                        }
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - 38
+                        text: modelData.label
+                        color: navItem.labelColor
+                        font.pixelSize: 14
+                        font.weight: Theme.weightDemi
+                        elide: Text.ElideRight
+                    }
                 }
 
                 MouseArea {
@@ -68,21 +123,40 @@ Rectangle {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: root.navigate(index)
                 }
+
+                ToolTip.visible: mouse.containsMouse && !!modelData.tooltip
+                ToolTip.text: modelData.tooltip || ""
+                ToolTip.delay: 500
             }
         }
 
         Item { Layout.fillHeight: true }
 
         Item {
+            id: syncArea
             Layout.fillWidth: true
-            Layout.topMargin: -10
-            Layout.preferredHeight: syncDashboard.implicitHeight
-            Layout.maximumHeight: Math.max(130, root.height * 0.42 + 10)
+            Layout.preferredHeight: Math.min(syncDashboard.implicitHeight, Layout.maximumHeight)
+            Layout.maximumHeight: Math.max(140, root.height - 420)
             clip: true
 
-            SyncDashboard {
-                id: syncDashboard
+            Flickable {
+                id: syncFlick
                 anchors.fill: parent
+                contentWidth: width
+                contentHeight: syncDashboard.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                interactive: contentHeight > height
+                clip: true
+
+                SyncDashboard {
+                    id: syncDashboard
+                    width: syncFlick.width
+                }
+
+                ScrollBar.vertical: ScrollBar {
+                    policy: ScrollBar.AsNeeded
+                    width: 6
+                }
             }
         }
     }

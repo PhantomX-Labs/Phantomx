@@ -34,7 +34,7 @@ Current RPC methods used by verifier integrations:
 
 This section describes the practical operator flow: configure a node, run it, register a verifier identity, activate it, and keep it alive.
 
-> **Current implementation note:** The repository includes a `phantomx-poi` binary (`src/poi/main.cpp`, `--mode verifier`), but its built-in registration call is a legacy/demo flow and does not implement the current PoP challenge/signature registration required by `verifier_register`. Use the RPC flow below as the canonical procedure.
+> **Current implementation note:** PhantomX supports an embedded verifier subsystem in `phantomxd` (`--verifier` / `verifier.enabled=1`). Standalone `phantomx-poi` and `phantomx-pool` binaries have been removed; use `phantomxd` subsystems. For manual/debug flows, the RPC procedure below remains valid.
 
 ### 1. Build PhantomX
 
@@ -51,7 +51,7 @@ Useful binaries after build:
 |---|---|
 | `build/phantomxd` | PhantomX node daemon (RPC server, chain, PoI/finality logic) |
 | `build/phantomx-cli` | CLI for RPC interaction |
-| `build/phantomx-poi` | PoI service binary (foundation/demo; verifier mode registration is currently legacy) |
+| `build/phantomxd` | Also runs embedded verifier/pool subsystems when enabled |
 
 ### 2. Configure `phantomxd`
 
@@ -117,6 +117,34 @@ For regtest/testnet, use the appropriate network flag/config used by your deploy
 curl -s http://127.0.0.1:8332 \
   -H 'Content-Type: application/json' \
   -d '{"id":"1","method":"getblockchaininfo","token":"replace-with-rpc-token","params":{}}'
+```
+
+### 3b. Preferred: enable embedded verifier subsystem in `phantomxd`
+
+To run verifier as part of the unified daemon, enable it by flag or config:
+
+```bash
+./build/phantomxd --config /path/to/phantomx.conf --verifier
+```
+
+Or in config:
+
+```ini
+verifier.enabled=1
+verifier.mode=verifier
+verifier.id=verifier-01
+verifier.owner=<owner-or-operator-id>
+verifier.address=<phantomx-payout-address>
+verifier.endpoint=verifier.example.net:9000
+verifier.key_file=/path/to/verifier.key
+verifier.reg_token=<optional-reg-token>
+verifier.eligibility_utxo=<txid:vout>   # when I6 enforcement is active
+```
+
+The embedded service uses the PoP challenge/signature registration flow, stores/loads the Ed25519 key from `verifier.key_file`, and sends periodic heartbeats. Check status via RPC:
+
+```bash
+./build/phantomx-cli --rpc http://127.0.0.1:8332 --rpc-token <token> verifier_service_status
 ```
 
 ### 4. Generate a verifier Ed25519 keypair

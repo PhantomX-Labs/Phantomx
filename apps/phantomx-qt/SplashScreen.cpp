@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QFile>
+#include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
 #include <QScreen>
@@ -10,11 +11,6 @@
 SplashScreen::SplashScreen(QWidget* parent) : QWidget(parent) {
   setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::SplashScreen);
   setAttribute(Qt::WA_TranslucentBackground, false);
-  setFixedSize(520, 320);
-  if (auto* screen = QGuiApplication::primaryScreen()) {
-    const auto geo = screen->availableGeometry();
-    move(geo.center() - rect().center());
-  }
   const QStringList candidates = {
       QStringLiteral(":/PhantomXWallet/assets/logo.png"),
       QStringLiteral(":/qt/qml/PhantomXWallet/assets/logo.png"),
@@ -23,6 +19,15 @@ SplashScreen::SplashScreen(QWidget* parent) : QWidget(parent) {
   for (const auto& c : candidates) {
     QPixmap px(c);
     if (!px.isNull()) { logo_ = px; break; }
+  }
+  QSize target(720, 420);
+  if (!logo_.isNull()) {
+    target = logo_.size().scaled(960, 540, Qt::KeepAspectRatio);
+  }
+  setFixedSize(target);
+  if (auto* screen = QGuiApplication::primaryScreen()) {
+    const auto geo = screen->availableGeometry();
+    move(geo.center() - rect().center());
   }
   timer_ = new QTimer(this);
   timer_->setInterval(350);
@@ -41,23 +46,16 @@ void SplashScreen::paintEvent(QPaintEvent*) {
   p.setRenderHint(QPainter::Antialiasing, true);
   p.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
-  // Background
-  p.fillRect(rect(), QColor("#1b1b1b"));
-  p.setPen(QPen(QColor("#2a2a2a"), 1));
-  p.drawRect(rect().adjusted(0, 0, -1, -1));
-
-  // Logo: preserve the source aspect ratio and fill the dedicated splash area.
   if (!logo_.isNull()) {
-    const int logoWidth = width() - 120;
-    const int logoHeight = qRound(static_cast<double>(logoWidth) * logo_.height() / logo_.width());
-    const QSize target(logoWidth, logoHeight);
-    const QPixmap scaled = logo_.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    const int x = (width() - scaled.width()) / 2;
-    const int y = 14;
-    p.drawPixmap(x, y, scaled);
+    const QPixmap scaled = logo_.scaled(size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+    const int x = (scaled.width() - width()) / 2;
+    const int y = (scaled.height() - height()) / 2;
+    p.drawPixmap(0, 0, scaled, x, y, width(), height());
   } else {
-    // Fallback mark
-    const QRectF markRect(width() / 2.0 - 34, 72, 68, 68);
+    p.fillRect(rect(), QColor("#1b1b1b"));
+    p.setPen(QPen(QColor("#2a2a2a"), 1));
+    p.drawRect(rect().adjusted(0, 0, -1, -1));
+    const QRectF markRect(width() / 2.0 - 34, height() / 2.0 - 70, 68, 68);
     p.setPen(Qt::NoPen);
     p.setBrush(QColor("#F26822"));
     p.drawRoundedRect(markRect, 14, 14);
@@ -65,36 +63,26 @@ void SplashScreen::paintEvent(QPaintEvent*) {
     const QRectF xr = markRect.adjusted(18, 18, -18, -18);
     p.drawLine(xr.topLeft(), xr.bottomRight());
     p.drawLine(xr.topRight(), xr.bottomLeft());
+    QFont titleFont(font());
+    titleFont.setPixelSize(30);
+    titleFont.setBold(true);
+    titleFont.setLetterSpacing(QFont::AbsoluteSpacing, 2);
+    p.setFont(titleFont);
+    p.setPen(QColor("#f2f2f2"));
+    p.drawText(QRect(0, height() / 2 + 20, width(), 40), Qt::AlignCenter, "PHANTOMX");
   }
 
-  // Title
-  QFont titleFont(font());
-  titleFont.setPixelSize(30);
-  titleFont.setBold(true);
-  titleFont.setLetterSpacing(QFont::AbsoluteSpacing, 2);
-  p.setFont(titleFont);
-  p.setPen(QColor("#f2f2f2"));
-  p.drawText(QRect(0, 196, width(), 40), Qt::AlignCenter, "PHANTOMX");
+  const int overlayHeight = 72;
+  QLinearGradient overlay(0, height() - overlayHeight, 0, height());
+  overlay.setColorAt(0.0, QColor(0, 0, 0, 0));
+  overlay.setColorAt(1.0, QColor(0, 0, 0, 150));
+  p.fillRect(QRect(0, height() - overlayHeight, width(), overlayHeight), overlay);
 
-  QFont subFont(font());
-  subFont.setPixelSize(13);
-  subFont.setLetterSpacing(QFont::AbsoluteSpacing, 1);
-  p.setFont(subFont);
-  p.setPen(QColor("#b0b0b0"));
-  p.drawText(QRect(0, 232, width(), 24), Qt::AlignCenter, "DESKTOP WALLET");
-
-  // Loading
   QString dots = QString(".").repeated(dotCount_);
   QFont loadFont(font());
-  loadFont.setPixelSize(12);
+  loadFont.setPixelSize(13);
+  loadFont.setWeight(QFont::DemiBold);
   p.setFont(loadFont);
   p.setPen(QColor("#F26822"));
-  p.drawText(QRect(0, 264, width(), 24), Qt::AlignCenter, QString("Loading%1").arg(dots));
-
-  // Footer
-  p.setPen(QColor("#666666"));
-  QFont footFont(font());
-  footFont.setPixelSize(11);
-  p.setFont(footFont);
-  p.drawText(QRect(0, height() - 34, width(), 20), Qt::AlignCenter, "PhantomX  \xE2\x80\xA2  Secure Local Wallet");
+  p.drawText(QRect(0, height() - 42, width(), 24), Qt::AlignCenter, QString("Loading%1").arg(dots));
 }

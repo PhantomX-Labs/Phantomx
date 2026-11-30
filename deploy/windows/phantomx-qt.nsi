@@ -37,8 +37,8 @@ Section "PhantomX Wallet" SecMain
   File /r "${STAGE_DIR}\*.*"
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\PhantomX Wallet.lnk" "$INSTDIR\phantomx-qt.exe"
-  CreateShortcut "$DESKTOP\PhantomX Wallet.lnk" "$INSTDIR\phantomx-qt.exe"
+  CreateShortcut "$SMPROGRAMS\PhantomX Wallet.lnk" "$INSTDIR\phantomx-qt.exe" "" "$INSTDIR\phantomx-qt.exe" 0
+  CreateShortcut "$DESKTOP\PhantomX Wallet.lnk" "$INSTDIR\phantomx-qt.exe" "" "$INSTDIR\phantomx-qt.exe" 0
 
   WriteRegStr HKLM "Software\PhantomX\Wallet" "InstallDir" "$INSTDIR"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhantomXWallet" "DisplayName" "PhantomX Wallet"
