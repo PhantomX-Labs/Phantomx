@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -32,6 +33,17 @@ struct AntiSybilAssessment {
   bool allow_contribution = true;
 };
 
+struct AntiSybilAuditEvent {
+  std::uint64_t ts = 0;
+  std::string context;
+  std::string node_key;
+  std::string operator_key;
+  std::string endpoint;
+  std::uint32_t risk_score = 0;
+  std::string signals;
+  std::string decision;
+};
+
 struct AntiSybilConfig {
   std::size_t max_nodes_per_operator = 5;
   std::size_t max_nodes_per_endpoint_prefix = 10;
@@ -46,6 +58,7 @@ struct AntiSybilConfig {
   std::uint64_t max_contribution_per_window = 5000;
   std::uint64_t evidence_max_age_seconds = 3600;
   std::uint64_t identity_max_age_seconds = 86400 * 30;
+  std::size_t max_audit_events = 200;
   bool enforce_endpoint_cap = true;
   bool enforce_operator_cap = true;
   bool enforce_wallet_cap = true;
@@ -89,6 +102,9 @@ class AntiSybilRegistry {
   [[nodiscard]] Result<void> quarantine_key(const std::string& node_key, const std::string& reason);
   [[nodiscard]] Result<void> set_policy_state(const std::string& node_key, bool policy_ok, bool bond_or_stake_ok, const std::string& reason);
   [[nodiscard]] bool has_simple_key(const std::string& node_key) const;
+  void record_audit(const AntiSybilAuditEvent& ev);
+  [[nodiscard]] std::vector<AntiSybilAuditEvent> audit_events(std::size_t limit = 50) const;
+  [[nodiscard]] std::size_t audit_size() const;
   [[nodiscard]] std::string snapshot_json() const;
   [[nodiscard]] Result<void> restore_json(const std::string& json);
 
@@ -117,6 +133,7 @@ class AntiSybilRegistry {
   AntiSybilConfig cfg_;
   std::unordered_map<std::string, RegistrationRecord> records_; // key = node pubkey hex
   std::unordered_map<std::string, SimpleRecord> simple_records_;
+  std::deque<AntiSybilAuditEvent> audit_;
 };
 
 [[nodiscard]] bool evidence_fresh(std::uint64_t evidence_timestamp, std::uint64_t now, std::uint64_t max_age_seconds);

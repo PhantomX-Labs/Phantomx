@@ -407,6 +407,22 @@ bool AntiSybilRegistry::has_simple_key(const std::string& node_key) const {
   return simple_records_.find(node_key) != simple_records_.end();
 }
 
+void AntiSybilRegistry::record_audit(const AntiSybilAuditEvent& ev) {
+  audit_.push_back(ev);
+  while (audit_.size() > cfg_.max_audit_events) audit_.pop_front();
+}
+
+std::vector<AntiSybilAuditEvent> AntiSybilRegistry::audit_events(std::size_t limit) const {
+  std::vector<AntiSybilAuditEvent> out;
+  if (limit == 0) return out;
+  const std::size_t n = std::min(limit, audit_.size());
+  out.reserve(n);
+  for (std::size_t i = audit_.size() - n; i < audit_.size(); ++i) out.push_back(audit_[i]);
+  return out;
+}
+
+std::size_t AntiSybilRegistry::audit_size() const { return audit_.size(); }
+
 std::string AntiSybilRegistry::snapshot_json() const {
   json_t* root = json_object();
   json_t* arr = json_array();
@@ -431,8 +447,22 @@ std::string AntiSybilRegistry::snapshot_json() const {
     json_object_set_new(o, "identity_pubkey_hex", json_string(r.participant.identity_pubkey_hex.c_str()));
     json_array_append_new(arr, o);
   }
+  json_t* audit = json_array();
+  for (const auto& e : audit_) {
+    json_t* o = json_object();
+    json_object_set_new(o, "ts", json_integer(static_cast<json_int_t>(e.ts)));
+    json_object_set_new(o, "context", json_string(e.context.c_str()));
+    json_object_set_new(o, "node_key", json_string(e.node_key.c_str()));
+    json_object_set_new(o, "operator_key", json_string(e.operator_key.c_str()));
+    json_object_set_new(o, "endpoint", json_string(e.endpoint.c_str()));
+    json_object_set_new(o, "risk_score", json_integer(static_cast<json_int_t>(e.risk_score)));
+    json_object_set_new(o, "signals", json_string(e.signals.c_str()));
+    json_object_set_new(o, "decision", json_string(e.decision.c_str()));
+    json_array_append_new(audit, o);
+  }
   json_object_set_new(root, "version", json_integer(1));
   json_object_set_new(root, "simple_records", arr);
+  json_object_set_new(root, "audit", audit);
   char* text = json_dumps(root, JSON_COMPACT);
   std::string out = text ? text : "{}";
   if (text) free(text);
@@ -486,6 +516,35 @@ Result<void> AntiSybilRegistry::restore_json(const std::string& json_text) {
     if (!r.participant.node_key.empty()) restored[r.participant.node_key] = std::move(r);
   }
   simple_records_.swap(restored);
+
+  audit_.clear();
+  json_t* audit = json_object_get(root, "audit");
+  if (json_is_array(audit)) {
+    const size_t an = json_array_size(audit);
+    for (size_t i = 0; i < an; ++i) {
+      json_t* o = json_array_get(audit, i);
+      if (!json_is_object(o)) continue;
+      auto gs = [&](const char* k) -> std::string {
+        json_t* v = json_object_get(o, k);
+        return (v && json_is_string(v)) ? json_string_value(v) : "";
+      };
+      auto gi = [&](const char* k) -> std::uint64_t {
+        json_t* v = json_object_get(o, k);
+        return (v && json_is_integer(v)) ? static_cast<std::uint64_t>(json_integer_value(v)) : 0;
+      };
+      AntiSybilAuditEvent e;
+      e.ts = gi("ts");
+      e.context = gs("context");
+      e.node_key = gs("node_key");
+      e.operator_key = gs("operator_key");
+      e.endpoint = gs("endpoint");
+      e.risk_score = static_cast<std::uint32_t>(gi("risk_score"));
+      e.signals = gs("signals");
+      e.decision = gs("decision");
+      audit_.push_back(std::move(e));
+    }
+    while (audit_.size() > cfg_.max_audit_events) audit_.pop_front();
+  }
   json_decref(root);
   return Result<void>{};
 }

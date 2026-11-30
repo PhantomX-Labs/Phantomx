@@ -325,6 +325,7 @@ int main(int argc, char* argv[]) {
   try { anti_sybil_cfg.max_contribution_per_wallet = std::max<std::uint64_t>(1, std::stoull(cfg_or("anti_sybil.max_contribution_per_wallet", "50000"))); } catch (...) {}
   try { anti_sybil_cfg.contribution_window_seconds = std::max<std::uint64_t>(60, std::stoull(cfg_or("anti_sybil.contribution_window_seconds", "3600"))); } catch (...) {}
   try { anti_sybil_cfg.max_contribution_per_window = std::max<std::uint64_t>(1, std::stoull(cfg_or("anti_sybil.max_contribution_per_window", "5000"))); } catch (...) {}
+  try { anti_sybil_cfg.max_audit_events = std::max<std::size_t>(10, static_cast<std::size_t>(std::stoull(cfg_or("anti_sybil.max_audit_events", "200")))); } catch (...) {}
   anti_sybil_cfg.enforce_operator_cap = cfg_bool("anti_sybil.enforce_operator_cap", true);
   anti_sybil_cfg.enforce_endpoint_cap = cfg_bool("anti_sybil.enforce_endpoint_cap", true);
   anti_sybil_cfg.enforce_wallet_cap = cfg_bool("anti_sybil.enforce_wallet_cap", true);
