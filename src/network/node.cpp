@@ -135,9 +135,16 @@ void P2PNode::stop() {
   listen_fd_ = static_cast<std::intptr_t>(kInvalidSocket);
 
   std::vector<PeerPtr> to_close;
+  std::vector<std::thread> peer_threads;
   {
     std::scoped_lock lock(mu_);
-    for (auto& [_, p] : peers_) to_close.push_back(p);
+    for (auto& [_, p] : peers_) {
+      to_close.push_back(p);
+      // Take ownership of the thread object under the same lock that guards
+      // peers_. A peer loop removing itself can no longer move this same
+      // joinable thread into zombie_threads_ while stop() joins it.
+      if (p->thread.joinable()) peer_threads.push_back(std::move(p->thread));
+    }
   }
   for (auto& p : to_close) {
     p->alive = false;
@@ -165,7 +172,7 @@ void P2PNode::stop() {
   };
   safe_join(accept_thread_);
   safe_join(maintenance_thread_);
-  for (auto& p : to_close) safe_join(p->thread);
+  for (auto& t : peer_threads) safe_join(t);
   std::vector<std::thread> zombies;
   {
     std::scoped_lock lock(mu_);
@@ -1162,7 +1169,18 @@ void P2PNode::maintenance_loop() {
         std::scoped_lock lock(mu_);
         zombies.swap(zombie_threads_);
       }
-      for (auto& t : zombies) if (t.joinable()) t.join();
+      for (auto& t : zombies) {
+        if (!t.joinable()) continue;
+        try {
+          t.join();
+        } catch (...) {
+          // A peer loop may have been removed concurrently. Never let a
+          // shutdown-join failure escape the maintenance thread.
+          if (t.joinable()) {
+            try { t.detach(); } catch (...) {}
+          }
+        }
+      }
     }
 
     // Retry each configured target independently; reconnect attempts are bounded

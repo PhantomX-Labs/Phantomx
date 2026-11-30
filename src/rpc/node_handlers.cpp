@@ -4555,7 +4555,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   server.register_method("getverification", [](const RpcRequest& req) { return ok(req.id, {{"status","foundation"},{"id", req.params.count("id")?req.params.at("id"):""}}); });
   server.register_method("getverifierassignment", [](const RpcRequest& req) { return ok(req.id, {{"status","foundation"}}); });
 
-  // Aggregator (Prompt 08 wiring)
+  // Aggregator RPC wiring
   server.register_method("aggregator_register", [&aggregator, parse_id32](const RpcRequest& req) {
     auto pk=req.params.find("aggregator_pubkey"); auto op=req.params.find("operator_pubkey");
     if (pk==req.params.end()||op==req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing aggregator_pubkey/operator_pubkey");

@@ -124,6 +124,6 @@ UI additions must use live API data, never mocks:
 
 ## 10. Consensus and activation boundary
 
-Architecture A changes no consensus and needs no activation. Any future Architecture B/C change requires a separate design revision, exact transaction/block byte formats, regtest activation parameter, migration plan, tests, and `docs/PROGRESS.md` entry before implementation.
+Architecture A changes no consensus and needs no activation. Any future Architecture B/C change requires a separate design revision, exact transaction/block byte formats, regtest activation parameter, migration plan, tests, and `docs/CHANGELOG_ACTIONS.md` entry before implementation.
 
 No pool RPC implementation starts until P2P stabilization reaches Test A/B/C, full CTest, ASan/UBSan, and e2e 100/100, followed by liveness/multi-height gates.

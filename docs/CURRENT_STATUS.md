@@ -46,17 +46,17 @@ as history; they are superseded by the owner decision recorded in
 
 ## Observed at the latest check
 
-Snapshot: 2026-11-30 10:42 UTC. Values change with each accepted pool-observed
+Snapshot: 2026-11-30 11:11 UTC. Values change with each accepted pool-observed
 measurement; the important stable facts are `verified`, `active_workers=1`, and
 a live authorized Core pool session.
 
 - Pool `/api/status`: `mode=proof_of_internet`, `poi_measurement_status=verified`,
-  `poi_power_display=26.359 MiB/s` (recent accepted samples are 26 MiB/s),
+  `poi_power_display=26.424 MiB/s` (recent accepted samples are 26 MiB/s),
   `poi_active_workers=1` (gateway worker).
 - Gateway speedtest: `accepted`; the pool counts the bytes, and Core accepted the
   attestation when that sample was submitted.
 - Core `getpoiinfo`: `status=running`, `pool_session_authorized=true`,
-  `pool_session_epoch=2993392`, `poi_power_display=26.359 MiB/s`,
+  `pool_session_epoch=2993395`, `poi_power_display=26.424 MiB/s`,
   `measurement_status=pool_verified`. The pool-side Core session bridge keeps
   both pool and Core views fresh instead of letting the Core-side sample age out.
 - Pool-side Core bridge: `/api/poi/register` returned
@@ -69,8 +69,13 @@ a live authorized Core pool session.
   contract. The Getting Started link uses a plain anchor so it performs a real
   backend navigation instead of a Next.js client-side 404. JSON clients keep the
   unchanged `/api/docs` contract and can force it with `?format=json`.
+- Failed payouts: the local regtest wallet has zero spendable balance, so
+  `sendmany` is rejected with `insufficient funds`. The pool keeps those atoms
+  pending, records a real `failed` attempt with the RPC reason, and the Payments
+  page merges the audit row with its payment row instead of showing the same
+  attempt twice. No transaction id is invented for a failed batch.
 - Auto block producer: finalized blocks continue to be accepted (latest observed
-  height `177`) with two accepted attestations. The former evidence-mismatch
+  height `205`) with two accepted attestations. The former evidence-mismatch
   retries are gone after binding the heartbeat to the deterministic certificate
   share and recomputing Core's I5 canonical choice on every attempt.
 - Qt wallet proof run: `startpoi ok=true`, `pool_register`, pool speedtest

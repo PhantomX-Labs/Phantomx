@@ -59,4 +59,4 @@ Failing tests first:
 
 ## Risks
 
-Uncommitted proof state permits divergent pool views. Ambiguous measurement policy permits non-deterministic validation. Missing chain/epoch binding permits replay. Header/transaction changes require a separate activation and migration record in `docs/PROGRESS.md`.
+Uncommitted proof state permits divergent pool views. Ambiguous measurement policy permits non-deterministic validation. Missing chain/epoch binding permits replay. Header/transaction changes require a separate activation and migration record in `docs/CHANGELOG_ACTIONS.md`.

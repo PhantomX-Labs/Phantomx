@@ -1,10 +1,10 @@
 # PhantomX Roadmap
 
-> **NOTE (PoI+Verifier removed):** PhantomX consensus/finality has moved to **PoI + Verifier attestation**. Any remaining PoI+Verifier/verifier wording in this document is historical and must not be used to reintroduce PoI+Verifier.
+> **NOTE (retired standalone consensus path):** PhantomX block finality uses a BFT finalization stamp for pool-authorized candidates backed by verifier attestation. Older standalone PoI+Verifier wording in this document is historical and must not be used to reintroduce that path.
 
 
 ## Status
-Aligned to `prompt.txt` (Prompt 01-14). This roadmap tracks implementation phases. Items are not complete unless verified by build/tests and documented evidence.
+Phase sequencing follows the original 14-part implementation plan. This roadmap tracks implementation status; items are not complete unless verified by build/tests and documented evidence.
 
 ## Master Plan Amendment — Pool-Authorized PoI Production (2026-11-27)
 
@@ -118,68 +118,82 @@ metrics.min_share_interval_seconds=<configured>
 
 The two most important network signals are **Network Contribution Rate** and **Network Contribution Target**. They must be visible, recorded per epoch, and derived from every participating miner.
 
-## Phase 1 — Architecture & Audit (Prompt 01)
+## Phase 1 — Architecture & Audit
 - [x] Baseline build/test run recorded (12/12 PASS in build/dev at audit time).
 - [x] Storage code remnants removed/disabled (VerifierType storage/both, PoolRole storage, KeyRole storage, storage role mapping).
 - [x] Major storage-subsystem references removed/patched in code/docs; remaining historical diagram/text cleanup tracked.
 - [x] Tokenomics decision finalized: master plan is 90% PoI contributors / 10% verifiers, no pool subsidy category. Code/docs/config/tests reconciled.
-- [x] Created/refreshed: VERIFIER_PROTOCOL, AGGREGATOR_PROTOCOL, THREAT_MODEL, ROADMAP, PROMPT01_AUDIT_REPORT; updated ARCHITECTURE/CONSENSUS/PROOF_OF_INTERNET/TOKENOMICS/KNOWN_LIMITATIONS partially.
+- [x] Created/refreshed: VERIFIER_PROTOCOL, AGGREGATOR_PROTOCOL, THREAT_MODEL, ROADMAP, architecture audit report; updated ARCHITECTURE/CONSENSUS/PROOF_OF_INTERNET/TOKENOMICS/KNOWN_LIMITATIONS partially.
 
-## Phase 2 — Core Foundation (Prompt 02)
+## Phase 2 — Core Foundation
 - [x] Canonical serialization/types/amount/fixed-point/hash/crypto interfaces (existing + added `common/amount.hpp`, `common/chain_params.hpp`).
 - [x] Block/header/tx/outpoint/address/chain params/genesis/error/logging present.
 - [x] Deterministic hash/serialization tests passing (ctest 12/12).
 
-## Phase 3 — UTXO & Transactions (Prompt 03)
+## Phase 3 — UTXO & Transactions
 - [x] UTXO/mempool/tx validation/tx_builder/p2pk ed25519 signing present; regtest_e2e + unit tests pass.
 - [ ] Dust rule and full tx-size/fee policy documentation still need explicit final spec.
 
-## Phase 4 — Chainstate DB (Prompt 04)
+## Phase 4 — Chainstate DB
 - [x] SQLite chain DB with TransactionGuard atomic apply/disconnect, undo, recovery, snapshot/verify present.
+- [x] AssumeUTXO-style checkpoints are compiled into chain parameters, loaded automatically, and verified by nine unit tests covering replay, tampering, pending validation, resync, built-in descriptors, disabled descriptors, and network mismatch.
 - [ ] Full PoI+Verifier finality-aware reorg prevention and deeper crash-consistency/property tests still needed.
 
-## Phase 5 — P2P & Sync (Prompt 05)
+## Phase 5 — P2P & Sync
 - [x] Network/P2P modules and genesis/mainnet/testnet/regtest params exist; network tests pass.
+- [x] Built-in seed nodes and bounded peer discovery from ADDR messages are compiled into chain parameters; six chain-parameter tests cover seed normalization, ports, and invalid ports.
+- [x] P2P shutdown race fixed: peer threads are joined under the same lock that owns them, and zombie joins cannot escape the maintenance thread; network tests pass 20/20 consecutive runs.
 - [ ] Full multi-node regtest sync, hardened peer scoring/ban/rate-limit/malformed-message protection need deeper adversarial tests.
 
-## Phase 6 — PoI Engine (Prompt 06)
+## Phase 6 — PoI Engine
 - [x] PoI modules exist (identity/measurement/challenge/evidence/scoring/anti_sybil/simulator); unit/anti-sybil tests pass.
-- [ ] Live network probing, production verifier quorum policy, and stronger anti-Sybil/collusion defenses remain.
+- [x] Verified PoI Power comes only from fresh pool-observed/Core-attested measurements; declared capacity remains configuration-only across Qt, pool, gateway, and browser views.
+- [x] Token-free v2 worker protocol and pool-side Core session bridge are live; workers never receive Core RPC credentials and the pool heartbeats Core only after certificate verification.
+- [ ] Stronger anti-Sybil/collusion defenses remain; PoI measurement is not Sybil-resistant by itself.
 
-## Phase 7 — Verifier Network (Prompt 07)
+## Phase 7 — Verifier Network
 - [x] Verifier registry/assignment/service foundation exists; verifier tests pass.
-- [ ] Authenticated delivery, signed registration/heartbeat hardening, dispute/slashing, full rotation/failure recovery remain.
+- [x] D14 evidence covers PoP-verified registration, signed attestation, 20,000 PHX eligibility from height 8000 with one bootstrap verifier before activation, one-node identity binding, and quorum derivation.
+- [ ] Authenticated worker delivery, production dispute/slashing governance, and full rotation/failure-recovery operations remain outside the local harness.
 
-## Phase 8 — Aggregator Engine (Prompt 08)
+## Phase 8 — Aggregator Engine
 - [x] Aggregator module: attestation collection, duplicate/conflict/quorum checks, certificate build/sign/verify, certificate store/lookup, dispute open/resolve, assignment register/get/rotate.
 - [x] Persistence: file state + SQLite DB index (`aggregator.db`, cert_hash PK, assignment/subject indexes, full cert+attestations). Daemon loads/saves.
 - [x] RPC wiring: aggregator_register/list/set_status, submitattestation, buildcertificate, getaggregation, getcertificate, verifycertificate (stored cert full verify + signature-only fallback), dispute/assignment RPCs.
 - [x] Unit tests including SQLite roundtrip (`tests/unit/test_aggregator.cpp`).
-- [ ] Deep integration of verifier attestations and aggregator certificates into the pool-authorized finality/reward path (WS-5, WS-3); production arbitration/slashing governance (BLOCKED on governance/design).
+- [x] D14 live evidence covers canonical certificate selection, conflicting/tampered/fake certificate rejection, pool-side full certificate verification, and deterministic I5 best-per-pool recheck before each Core heartbeat.
+- [ ] Production arbitration/slashing governance remains blocked on governance/design.
 
-## Phase 9 — PoI+Verifier Consensus & Finality (Prompt 09)
+## Phase 9 — PoI+Verifier Consensus & Finality
 - [x] PoI+Verifier foundation: vote/QC verify, equivocation detection, finalize, timeout/view change, verifier rotation.
 - [x] Hardening: lock/unlock by view, precommit-vs-lock rejection, finalize lock/locked_view, save/load persistence including equivocations+votes, durable_path auto-persist, pacemaker hooks (backoff timeout/tick).
 - [x] Fuzz/chaos unit tests: invalid vote fuzz, timeout/view chaos (executed in ctest).
-- [ ] Remaining: full pacemaker network round sync, crash-safe WAL vote/QC store, unbiased production randomness, slashing/governance enforcement, BftEngine<->P2PNode daemon wiring, full Byzantine/partition/long-running cluster suite. BFT must be finalization-only for pool-authorized candidates (WS-1).
+- [x] BFT is finalization-only for pool-authorized candidates; `bft_propose` rejects self-proposal, and D14 live evidence binds each block to snapshot, certificate, QC, attested reward address, and finalized tuple.
+- [x] Vote/QC WAL append and best-effort replay are present, with checkpoint resync covered by unit tests.
+- [ ] Remaining: full pacemaker network round sync, crash-safe WAL replay as the primary recovery source (snapshot remains primary), unbiased production randomness, complete slashing/governance enforcement, full BftEngine<->P2PNode daemon wiring, and full Byzantine/partition/long-running cluster suite.
 
-## Phase 10 — Rewards & Epoch Settlement (Prompt 10)
+## Phase 10 — Rewards & Epoch Settlement
 - [x] Reward split aligned to 90/10 (no pool) in code/config/tests; deterministic overflow-safe integer math, halving, claim Merkle/ClaimRegistry present.
-- [ ] Full on-chain epoch settlement, persistent claim nullifiers, duplicate payout prevention across restarts, complete accounting audit remain. Rewards must be snapshot-based and contribution-weighted (WS-4).
+- [x] Snapshot-based contribution-weighted settlement is implemented with deterministic integer atoms, duplicate-payout prevention across restarts, and honest failed-payout accounting that keeps atoms pending without inventing a txid.
+- [ ] Full on-chain epoch settlement and persistent claim nullifiers remain; worker payouts are pool-ledger accounting and require a funded wallet controlling the pool reward address.
 
-## Phase 11 — RPC & CLI (Prompt 11)
+## Phase 11 — RPC & CLI
 - [x] `phantomxd`/`phantomx-cli` exist; RPC server, auth token, basic rate limit, node handlers present; smoke tests pass.
-- [ ] Full required RPC method coverage, RBAC, stronger authz, complete RPC docs, safe shutdown hardening pending.
+- [x] RPC token generation, RBAC roles/allowlists, per-method audit log, request/time limits, and safe P2P shutdown hardening are present and covered by smoke/network tests.
+- [ ] Full required RPC method coverage and stronger production authorization policy remain; RPC documentation covers current method groups but not every proposed method.
 
-## Phase 12 — Wallet/Pool (Prompt 12)
+## Phase 12 — Wallet/Pool
 - [x] Wallet/Qt/pool foundations exist in repo.
-- [ ] Full secure key handling, mobile light wallet production flows, pool accounting transparency, and monitoring/finality visibility completeness pending, including MiningPool verification enablement (WS-5), explorer honesty (WS-6), coinbase script decoding (WS-7), live contribution rate (WS-9), and network aggregate rate/target (WS-10).
+- [x] WS-5 through WS-10 are implemented in the local harness: pool-side Core bridge, explorer honesty, coinbase script decoding, live contribution rate, and network aggregate rate/target.
+- [ ] Full secure key handling and mobile light wallet production flows remain. Owner correction, verbatim: android dan ios bisa hanya saja belum di impelementasikan, kalau android tidak ada wallet masih bisa lewat terminal.
 
-## Phase 13 — Regtest Multi-node (Prompt 13)
+## Phase 13 — Regtest Multi-node
 - [x] Regtest config and E2E integration test exist; basic regtest flow passes.
 - [x] Added foundation scripts: `scripts/start-regtest.sh`, `stop-regtest.sh`, `reset-regtest.sh`, `check-regtest.sh`, `create-regtest-wallet.sh`, `send-regtest-transaction.sh` (syntax checked).
-- [ ] Full 4-verifier multi-node orchestration, contributor/verifier/aggregator/pool services, and documented E2E acceptance evidence pending. Propagation and finality acceptance must follow WS-3 and WS-8.
+- [x] D14 live regtest evidence records two pools (2 vs 4 workers), four PoP-verified verifiers, two aggregators, four BFT operators, six attested blocks, deterministic cross-pool allocation, correct coinbase binding, and no PHX spent for verification.
+- [x] Propagation and finality acceptance is documented through height 2000 with compiled checkpoints, finalized indexer display, and owner-confirmed testnet READY; public exposure remains a separate deployment gate.
 
-## Phase 14 — Security & Testnet Release (Prompt 14)
+## Phase 14 — Security & Testnet Release
 - [x] Initial security/threat docs created (`THREAT_MODEL.md`, `SECURITY.md`); test baseline passing.
-- [ ] Independent audit, fuzz/property/chaos/partition/Byzantine/collusion tests, operator guides, release packaging, and long-running testnet evidence pending. No mainnet claim.
+- [x] Executed testnet evidence, operator guides, monitoring, fuzz/chaos unit tests, CI build/test fixes, and owner-confirmed TESTNET GO / VPS UNFROZEN / READY are recorded in `docs/reports/` and `docs/CHANGELOG_ACTIONS.md`.
+- [ ] External independent audit, full partition/Byzantine/collusion cluster tests, release packaging, and long-running public testnet evidence remain. Mainnet remains NO-GO.

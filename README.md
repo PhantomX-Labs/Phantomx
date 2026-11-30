@@ -2,48 +2,57 @@
 
 > BFT is a finalization stamp only: PoI work is measured and attested, then BFT marks the result final. Do not add independent validator consensus or block production.
 
-Independent Layer 1 blockchain where pool-authorized Proof of Internet (PoI) work is measured by the pool, attested by independent verifiers, stamped final by BFT, and settled through deterministic contribution-weighted rewards. The repository includes the Core node, MiningPool, Qt wallet, and a factual block explorer.
+PhantomX is an independent Layer 1 blockchain with a transparent UTXO ledger, bech32m addresses, deterministic contribution-weighted rewards, and a BFT finalization stamp over Proof of Internet (PoI) attestations. This README describes the blockchain protocol only; operational services and dashboards are documented separately and are not part of this protocol overview.
+
+Repository: [github.com/luna2maxy/Phantomx](https://github.com/luna2maxy/Phantomx).
 
 ## Summary
 
-PhantomX (PHX) is a C++20 Layer 1 blockchain with a transparent UTXO ledger, 60-second target blocks, bech32m addresses, 8-decimal PHX accounting, zero premine, and a 105,000,000 PHX maximum supply. Production block creation is fail-closed: a block is produced only from a live, authorized pool session with verified contribution evidence, verifier attestations, an aggregator certificate, and a BFT finalization stamp. Local and daemon-only production paths are disabled.
+PhantomX (PHX) is a C++20 Layer 1 blockchain with a 60-second target block time, 8-decimal accounting, zero premine, and a 105,000,000 PHX maximum theoretical supply. Block production is fail-closed: a block is canonical only with PoI evidence, independent verifier attestations, an aggregator certificate, and a BFT finalization stamp.
 
-PoI measurement is pool-observed and MAC-authenticated. Work submissions and heartbeats may run every 60 seconds, but verified pool-observed samples refresh every 150 seconds and are treated as fresh for 180 seconds. Live PoI Power is the sum of `min(download, upload)` across online workers with fresh verified samples, displayed in binary units. Declared capacity is configuration-only and is never live throughput or PoI Power; `PoI Threshold` is `not_available`, and cumulative counters remain internal/Qt accounting rather than public live speed. Workers unseen for more than five minutes disappear from public rosters and counts, but they remain in accounting for already-earned rewards.
+The protocol separates contribution measurement, verification, aggregation, finalization, settlement, and wallet operations. PoI affects contribution scoring and participation eligibility. PoI alone is **not** Sybil-resistant and does **not** decide verifier admission or quorum policy.
 
-Rewards are 90% to PoI contributors and 10% to verifiers, with no pool subsidy. The verifier share is paid directly by the Core coinbase; the pool broadcasts one batched `sendmany` per 10-minute cycle for matured contributor rewards after 100 confirmations. Fee targets 2/4/6 change broadcast priority only. Payment history distinguishes successful on-chain payments from failed audit attempts; malformed reward addresses never enter a batch.
+Block subsidy is split **90% to PoI contributors** and **10% to verifier operators**. There is no operator subsidy category in the block subsidy. Rewards are defined at the protocol level as coinbase outputs and deterministic epoch settlement commitments.
 
-The explorer reads only official Core RPC and the indexer DB derived from it. It renders Core-verified PoI/latency fields, finality binding, observable transaction attribution, and explicit `not_available` reasons instead of fabricated values. All natural-language documentation and UI text are English-only. The owner-confirmed testnet deployment is **READY**. Public production/mainnet rollout still requires host/proxy repair, public service endpoints, production secrets, and replacement of development verifier/aggregator keys. Public exposure is a separate deployment gate; see `docs/CURRENT_STATUS.md`.
+On mainnet, verifier eligibility requires a **20,000 PHX** threshold from block height **8000**. Before that height, exactly one bootstrap verifier address is used and needs no threshold. The 20,000 PHX is an **eligibility condition, not a verification fee**: no PHX is transferred, burned, or spent to attest, aggregate, or finalize. Any outgoing PHX from a verifier eligibility address revokes eligibility.
+
+All natural-language documentation and UI text are English-only. The owner-confirmed testnet deployment is **READY**; mainnet remains **NO-GO**. See `docs/CURRENT_STATUS.md`.
 
 ## Core Features
 
-- Independent Layer 1 blockchain
-- Fail-closed, pool-authorized production block creation
-- Pool-observed Proof of Internet (PoI) measurement and attestation
-- Verifier and Aggregator protocol
-- BFT finalization-only stamp over PoI + Verifier attested blocks
-- Transparent UTXO transaction model
-- Native C++20 node and CLI foundation
-- Qt desktop wallet foundation
-- JSON-RPC and P2P networking
-- SQLite-backed chain and wallet data
+- Independent Layer 1 blockchain with transparent UTXO accounting
+- Fail-closed block production from PoI evidence and verifier attestations
+- Proof of Internet (PoI) contribution scoring and participation eligibility
+- Independent verifier attestation and aggregator certificate protocol
+- BFT finalization-only stamp over attested blocks (strictly more than 2/3 voting power)
+- Deterministic 90/10 contribution-weighted reward settlement
+- Mainnet verifier eligibility threshold: **20,000 PHX from height 8000** (not a fee)
+- Zero premine; 105,000,000 PHX maximum theoretical supply; 8 decimals
+- Initial block reward 25 PHX; halving interval 2,100,000 blocks
 - Bech32m address format
-- PHX token: 8 decimals, zero premine, 105,000,000 PHX maximum theoretical supply
-- Contribution-weighted 90/10 rewards with batched contributor payouts
-- Factual explorer with Core-verified PoI overlay and indexer-backed data
+- JSON-RPC and P2P networking
+- C++20 Core node, CLI, and wallet/keystore foundation
+- SQLite-backed chain and wallet data
 - No storage mining, storage marketplace, bridge, or smart-contract VM in the initial scope
 
 ## Architecture
 
-PhantomX separates contribution measurement, verification, aggregation, consensus, settlement, and wallet operations. PoI affects contribution scoring and participation eligibility; it does not independently provide Sybil resistance or determine verifier attestation/quorum policy.
+PhantomX separates contribution measurement, verification, aggregation, finalization, settlement, and wallet operations. PoI affects contribution scoring and participation eligibility; it does not independently provide Sybil resistance or determine verifier attestation/quorum policy.
 
-Reward distribution (master plan):
+Reward distribution (block subsidy):
 
-- 90% PoI Contributor
-- 10% Verifier
+- 90% PoI contributors
+- 10% verifier operators
 
-There is no pool operator subsidy category. Pools may charge workers a separate off-chain fee out of the PoI contributor share.
+Mainnet verifier eligibility:
 
-Initial block reward: 25 PHX. Halving interval: 2,100,000 blocks.
+- Activation height: `8000`.
+- Threshold: `20,000 PHX` per verifier identity.
+- Before height `8000`: one bootstrap verifier address, no PHX threshold, and zero outgoing PHX from that address.
+- From height `8000`: the open verifier registry requires the threshold and one node identity per verifier.
+- The threshold is not spent for verification; it only gates eligibility. Aggregators and BFT operators have no PHX requirement.
+
+Initial block reward: 25 PHX. Halving interval: 2,100,000 blocks. Target mainnet block time: 60 seconds.
 
 ## Build
 
@@ -59,7 +68,7 @@ See `docs/BUILDING.md` for platform-specific instructions.
 
 ## Project Status
 
-Active development. Owner-confirmed status is TESTNET **GO / READY**, VPS **UNFROZEN**, deployment **READY**; mainnet remains **NO-GO**. Local Core, MiningPool, explorer, and Qt builds/tests and end-to-end checks are green in the current working tree. Public production/mainnet deployment is not complete: the target host still needs proxy repair, public Core/pool endpoints, production secrets and independent verifier keys, plus completed audits and adversarial testing before any security claim. See `docs/CURRENT_STATUS.md`.
+Active development. Owner quote: `testnet sudah go vps sudah tidak frozen dan sudah ready`. TESTNET **GO / READY**, VPS **UNFROZEN**, deployment **READY**; mainnet remains **NO-GO**. Local Core builds/tests and end-to-end checks are green in the current working tree. Public production/mainnet deployment is not complete: the target host still needs proxy repair, public Core endpoints, production secrets and independent verifier keys, plus completed audits and adversarial testing before any security claim. Public exposure is a separate deployment gate. See `docs/CURRENT_STATUS.md`.
 
 ## Documentation
 
@@ -70,7 +79,7 @@ All documentation is written in **English**. Keep new and updated docs in Englis
 - `docs/PROOF_OF_INTERNET.md` — PoI model
 - `docs/VERIFIER_PROTOCOL.md` — verifier protocol
 - `docs/AGGREGATOR_PROTOCOL.md` — aggregator protocol
-- `docs/TOKENOMICS.md` — supply and rewards
+- `docs/TOKENOMICS.md` — supply, rewards, and eligibility threshold
 - `docs/THREAT_MODEL.md` — threat model
 - `docs/ROADMAP.md` — development roadmap
 

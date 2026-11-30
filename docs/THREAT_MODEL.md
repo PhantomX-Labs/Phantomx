@@ -1,10 +1,10 @@
 # PhantomX Threat Model
 
-> **NOTE (PoI+Verifier removed):** PhantomX consensus/finality has moved to **PoI + Verifier attestation**. Any remaining PoI+Verifier/verifier wording in this document is historical and must not be used to reintroduce PoI+Verifier.
+> **NOTE (retired standalone consensus path):** PhantomX block finality uses a BFT finalization stamp for pool-authorized candidates backed by verifier attestation. Older standalone PoI+Verifier wording in this document is historical and must not be used to reintroduce that path.
 
 
 ## Status
-Living document (Prompt 01). This is a foundation threat model; it is not a claim of security.
+Living document from the initial specification. This is a foundation threat model; it is not a claim of security.
 
 ## Assets
 - Chain integrity: block headers, transactions, UTXO set, chainstate DB.

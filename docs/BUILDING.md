@@ -54,7 +54,7 @@ ctest --preset linux-gcc-debug
 
 ## Windows (MSVC x64)
 
-Use a Developer Command Prompt / PowerShell with MSVC environment loaded, or let CI use `ilammy/msvc-dev-cmd`.
+Use a Visual Studio MSVC developer shell or PowerShell with the MSVC environment loaded, or let CI use `ilammy/msvc-dev-cmd`.
 
 ```powershell
 cmake --preset windows-msvc-debug
@@ -158,6 +158,6 @@ ctest --test-dir build/custom --output-on-failure
 
 - **CMake not found:** install CMake 3.20+ and ensure it is on PATH.
 - **Ninja not found:** install Ninja or change generator.
-- **MSVC not found:** run from Visual Studio Developer prompt or use `vcvarsall.bat`.
+- **MSVC not found:** run from a Visual Studio developer shell or use `vcvarsall.bat`.
 - **No compiler found:** install platform toolchain (Visual Studio Build Tools, build-essential, or Xcode CLT).
 - **Tests not discovered:** configure with `PHANTOMX_BUILD_TESTS=ON` and run `ctest --output-on-failure`.

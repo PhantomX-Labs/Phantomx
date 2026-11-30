@@ -1,7 +1,7 @@
 # PhantomX Aggregator Protocol
 
 ## Status
-Target protocol draft for Prompt 01. **Not fully implemented** as a dedicated module; current code has verifier/pool foundations but no complete `src/aggregator` certificate pipeline. This document is the implementation target.
+Target protocol draft from the initial specification. **Not fully implemented** as a dedicated module; current code has verifier/pool foundations but no complete `src/aggregator` certificate pipeline. This document is the implementation target.
 
 ## Purpose
 Aggregators collect valid signed verifier attestations, detect duplicates/conflicts, evaluate quorum, and produce a **Verification Certificate** that any full node can verify without trusting the aggregator. Aggregators never finalize blocks and never replace verifiers.

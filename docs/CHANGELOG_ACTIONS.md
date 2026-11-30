@@ -3,7 +3,7 @@
 
 # PhantomX — Action / Change Log
 
-> **NOTE (PoI+Verifier removed):** PhantomX consensus/finality has moved to **PoI + Verifier attestation**. Any remaining PoI+Verifier/verifier wording in this document is historical and must not be used to reintroduce PoI+Verifier.
+> **NOTE (retired standalone consensus path):** PhantomX block finality uses a BFT finalization stamp for pool-authorized candidates backed by verifier attestation. Older standalone PoI+Verifier wording in this document is historical and must not be used to reintroduce that path.
 
 
 This document records every action/change made in the workspace.  
@@ -15,6 +15,89 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 - **Reason/Request**
 - **Files changed**
 - **Verification**
+
+---
+
+## 2026-11-30 — Documentation cleanup: removed stale files and old plan wording
+
+- **Time (UTC):** 2026-11-30T12:18:38Z
+- **Action:**
+  - Deleted superseded duplicate roadmaps, progress/handoff notes, upload boilerplate, release drafts, deprecated view-change documents, obsolete guide stubs, stale investigation reports, a zero-byte report, a tracked Python bytecode artifact, and other unreferenced scratch documents from `docs/`.
+  - Removed old plan-number wording from current protocol/status documents, historical action-log entries, and one live RPC source comment; kept only ordinary UI/build wording where the word has its normal meaning.
+  - Clarified the repeated consensus status banner: the retired path is standalone PoI+Verifier consensus; current finality is a BFT stamp over pool-authorized, verifier-attested blocks.
+  - Removed references to deleted files from `docs/GENESIS.md`, `docs/TESTNET_GUIDE.md`, `docs/design/*`, `docs/operations/PRIVATE_TESTNET_RUNBOOK.md`, and this log.
+  - Kept `docs/CURRENT_STATUS.md`, `docs/ROADMAP.md`, README-linked protocol docs, live evidence reproducers, and referenced testnet-readiness evidence.
+  - Restored the canonical clickable repository link in `README.md`.
+- **Reason/Request:** User asked to remove unused or unrelated documentation and wording that made the blockchain project look AI-generated or misleading.
+- **Files changed:** 59 stale files deleted from `docs/` (57 tracked Markdown files, one tracked bytecode artifact, and one ignored local backlog note); wording/reference/status-banner cleanup in `README.md`, `SECURITY.md`, `docs/ARCHITECTURE.md`, `docs/ARCHITECTURE_DIAGRAM.md`, `docs/ANTI_SYBIL.md`, `docs/BFT_SECURITY.md`, `docs/BUILDING.md`, `docs/CONSENSUS.md`, `docs/CHANGELOG_ACTIONS.md`, `docs/DATABASE.md`, `docs/GENESIS.md`, `docs/KNOWN_LIMITATIONS.md`, `docs/NETWORK_PROTOCOL.md`, `docs/P2P.md`, `docs/PROOF_OF_INTERNET.md`, `docs/ROADMAP.md`, `docs/TECHNICAL_DECISIONS.md`, `docs/TESTNET_GUIDE.md`, `docs/THREAT_MODEL.md`, `docs/VERIFIER_PROTOCOL.md`, `docs/AGGREGATOR_PROTOCOL.md`, `docs/design/pool.md`, `docs/design/poi-proof-commitment.md`, `docs/design/pool-audit.md`, `docs/design/mining-path-consensus-change-plan.md`, `docs/operations/PRIVATE_TESTNET_RUNBOOK.md`, and `src/rpc/node_handlers.cpp`.
+- **Verification:** Case-insensitive scan returns no AI-scaffolding plan labels in active docs or source; the one remaining match is ordinary UI wording ("prompts for label"). Deleted-file references in active docs are annotated as historical or removed; `git diff --check` clean; staged count 0; no commits or pushes were made.
+
+---
+
+## 2026-11-30 — Roadmap checklist refreshed from completed work
+
+- **Time (UTC):** 2026-11-30T11:52:12Z
+- **Action:**
+  - Added checked roadmap items only where evidence already exists: compiled checkpoints and seed discovery, P2P shutdown hardening, verified PoI Power semantics and token-free pool flow, verifier eligibility/quorum evidence, canonical certificate checks, finalization-only BFT and WAL replay, snapshot-based contribution-weighted settlement, RPC/RBAC/shutdown hardening, WS-5 through WS-10, D14 multi-node regtest evidence, and executed testnet evidence.
+  - Narrowed the remaining unchecked items to what is genuinely still open: deeper adversarial/crash tests, stronger anti-Sybil defenses, production governance, full on-chain settlement, full RPC coverage, mobile wallet implementation, full cluster/partition tests, external audit, and public exposure. Mainnet stays NO-GO.
+  - Preserved the owner's Android/iOS/terminal correction verbatim in the Phase 12 residual item.
+- **Reason/Request:** User asked to refresh the phase checklist for work that has already been carried out.
+- **Files changed:** `docs/ROADMAP.md`, `docs/CHANGELOG_ACTIONS.md`. No source code was changed.
+- **Verification:** Reviewed against `docs/CURRENT_STATUS.md`, `docs/evidence/live/README.md`, and the action log. `git diff --check` clean; staged count 0; no commits or pushes were made.
+
+---
+
+## 2026-11-30 — Roadmap wording cleanup
+
+- **Time (UTC):** 2026-11-30T11:47:32Z
+- **Action:**
+  - Removed old plan-file references and numbered task suffixes from `docs/ROADMAP.md`; stale phase suffixes became plain phase names and the stale audit-report reference became `architecture audit report`.
+  - No phase status, checklist item, ordering, or technical content was changed.
+- **Reason/Request:** User asked for plain phase labels in the roadmap.
+- **Files changed:** `docs/ROADMAP.md`, `docs/CHANGELOG_ACTIONS.md`. No source code was changed.
+- **Verification:** A case-insensitive scan of the roadmap files for old plan labels returned no matches; `git diff --check` clean; staged count 0; no commits or pushes were made.
+
+---
+
+## 2026-11-30 — CI failure fixes (targeted)
+
+- **Time (UTC):** 2026-11-30T11:44:57Z
+- **Action:**
+  - Fixed the Windows release/debug/Qt build error in `tests/unit/test_d14_regtest.cpp`: MSVC had `setenv` but no `unsetenv`. Added the same `_putenv_s(name, "")` wrapper already used by `test_poi.cpp`.
+  - Fixed the Linux ARM64 `phantomx.network` subprocess abort in `src/network/node.cpp`. `stop()` now moves peer thread objects into local ownership under `mu_` before joining, so a peer loop removing itself cannot move the same joinable thread into `zombie_threads_` while it is being joined. Zombie joins in `maintenance_loop()` can no longer let a `std::system_error` escape the thread.
+  - Left the macOS artifact upload timeout unchanged: it is a GitHub Actions artifact-service request timeout, not a source/build/test defect.
+  - Left all files under untracked `ci_failed/` untouched as supplied evidence.
+- **Reason/Request:** User provided `ci_failed/` logs and asked to fix only the problems that actually exist, without unrelated changes.
+- **Files changed:** `tests/unit/test_d14_regtest.cpp`, `src/network/node.cpp`, `docs/CHANGELOG_ACTIONS.md`. No consensus, chain, validation, mining, reward, or PoI rule was changed; this is transport shutdown robustness plus a Windows test portability shim.
+- **Verification:** Rebuilt `phantomx_network_tests` and `phantomx_unit_tests`; network test passed 20/20 consecutive runs; unit tests `186 passed, 0 failed`; full `ctest --test-dir build/linux-gcc-debug` `11/11 PASS`. `git diff --check` clean; staged count 0; no commits or pushes were made.
+
+---
+
+## 2026-11-30 — Blockchain-only README update
+
+- **Time (UTC):** 2026-11-30T11:31:17Z
+- **Action:**
+  - Rewrote `README.md` so it describes the Layer 1 blockchain only. Removed operational pool, payout batching, `sendmany`, confirmation-cycle, fee-priority, worker-roster, and payment-history details.
+  - Added the clickable repository link `[github.com/luna2maxy/Phantomx](https://github.com/luna2maxy/Phantomx)`.
+  - Documented the mainnet verifier eligibility rule: `20,000 PHX` from height `8000`, with one bootstrap verifier before activation. Clarified that the threshold is an eligibility condition, not a verification fee, and that no PHX is spent for attestation, aggregation, or finalization.
+  - Preserved the owner status quote verbatim and kept the NO-GO mainnet / separate public-exposure gate wording.
+- **Reason/Request:** User reported that the README mixed blockchain protocol with pool payment implementation and wanted the mainnet verifier threshold and a clickable GitHub link included.
+- **Files changed:** `Phantomx/README.md`, `Phantomx/docs/CHANGELOG_ACTIONS.md`. No consensus, chain, validation, mining, or Core source was changed; no pool files were changed.
+- **Verification:** `git diff --check -- README.md` clean; grep confirmed no pool/payout/payment/worker terms remain in `README.md`, the GitHub URL is present, and `20,000 PHX` appears three times. Staged count 0; no commits or pushes were made.
+
+---
+
+## 2026-11-30 — Honest failed-payout reporting
+
+- **Time (UTC):** 2026-11-30T11:11:59Z
+- **Action:**
+  - Changed the payout engine so a rejected `sendmany` returns `failed` with the real RPC reason instead of the accounting-only `pending` label. The atoms remain in `pending_balances` for a later cycle; no transaction id is invented.
+  - Updated the Payments page to merge the audit attempt with its payment row by address, amount, and cycle minute. One failed attempt is no longer displayed twice as both `pending` and `failed`, and the actual RPC error is shown inline.
+  - Mirrored the engine, test, UI, and API documentation changes in `poi-pool`.
+- **Reason/Request:** User pasted repeated Payments rows with `failed` and `not_available` and needed the real cause and an honest display instead of duplicated or unexplained rows.
+- **Files changed:** `MiningPool/lib/payout.js`, `MiningPool/test/poi-payout.test.js`, `MiningPool/web/app/payments/page.tsx`, `MiningPool/docs/API.md`; mirrored in `poi-pool`; `Phantomx/docs/CURRENT_STATUS.md`, `Phantomx/docs/CHANGELOG_ACTIONS.md`, `Phantomx/docs/UPDATE_SUMMARY.md` and `Phantomx/docs/GITHUB_UPLOAD_TEXT.md` (both removed in the 2026-11-30 documentation cleanup). No Phantomx consensus, chain, validation, mining, or Core source was changed.
+- **Verification:** `npm test` and `next build` passed in both `MiningPool` and `poi-pool`. After restarting the live pool, `/api/payout/status` returned `status=failed` with `RPC sendmany: ... insufficient funds: balance=0 need=53563077854`. `git diff --check` clean; staged count 0; no commits or pushes were made.
+- **Root cause:** The local regtest Core wallet has zero spendable balance. Matured pool rewards are accounted as owed, but the pool cannot broadcast `sendmany` until the wallet controlling the pool reward address is funded in this harness.
 
 ---
 
@@ -39,7 +122,7 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 - **Action:**
   - Added section Y.1 to `PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` with the owner's verbatim 2026-11-30 confirmation and a note that no separate signed artifact was supplied.
   - Added the standard current-status banner to seven legacy `TV_*`/private-testnet security reports and to the mining-path consensus plan.
-  - Reconciled `RELEASE_CHECKLIST.md`, `PHANTOMX_PROTOCOL_SECURITY_SPEC.md`, `TESTNET_GUIDE.md`, the root README, monitoring README, and decision packages so owner-confirmed testnet READY, separate public exposure, and mainnet NO-GO are distinct statements.
+  - Reconciled `RELEASE_CHECKLIST.md` (removed in the 2026-11-30 documentation cleanup), `PHANTOMX_PROTOCOL_SECURITY_SPEC.md`, `TESTNET_GUIDE.md`, the root README, monitoring README, and decision packages so owner-confirmed testnet READY, separate public exposure, and mainnet NO-GO are distinct statements.
   - Clarified PoI Power semantics: verified pool-observed `min(download, upload)` only; declared capacity is configuration-only; 150-second refresh inside a 180-second TTL; Current Effort only from finalized pool blocks.
   - Corrected pool docs to describe the local regtest harness, read-only PoI RPC validation, environment-variable credentials/config paths, and local-only `allow_private_clients: true`.
   - Preserved the verbatim Android/iOS/terminal correction in `docs/TECHNICAL_DECISIONS.md` and `ESP32-Miner/SUMMARY.md`.
@@ -743,11 +826,11 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 
 ---
 
-## 2026-11-23 — Prompt 01 (Roadmap prompt.txt) Audit & storage-remnant cleanup
+## 2026-11-23 — Initial architecture audit and storage-remnant cleanup
 
 - **Time (UTC):** 2026-11-23
-- **User request:** "Run all tasks in prompt.txt from task 1 through task 14 step by step and continuously, and record every action and input in docs/*.md."
-- **Scope executed:** Started **Prompt 01 — Audit and Complete Architecture Revision** (prompt.txt). Did not claim Prompt 02-14 complete.
+- **Recorded request:** Execute the initial 14-part implementation specification step by step and continuously, recording every action and input in docs/*.md.
+- **Scope executed:** Started **Phase 01 — Audit and Complete Architecture Revision**. Later phases were not claimed complete.
 
 ### Baseline verification (actual)
 - `ctest --test-dir build/dev --output-on-failure -j4` — **12/12 PASS** (30.27s, includes regtest_e2e, network, unit, smoke, verifier, poi.anti_sybil).
@@ -756,9 +839,9 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 ### Audit findings (repository)
 - **Project:** PhantomX L1 foundation, C++20, CMake, libsodium, SQLite3, jansson, CURL; optional Qt6. Binaries: `phantomxd`, `phantomx-cli`, `phantomx-wallet`, `phantomx-poi`, `phantomx-pool`, optional `phantomx-qt`.
 - **Storage status:** Storage subsystem code/directories already removed from `src/` and `include/phantomx/` (git status shows D `src/storage/*`, D `include/phantomx/storage/*`, D storage docs/tests). No storage build targets in CMake. Remaining **code remnants** found and cleaned in this pass: `VerifierType::{kStorage,kBoth}`, `PoolRole::{kStorageProvider,kStorageClient}`, `KeyRole::kStorageProviderIdentity`, node_handlers role mapping `"storage"`, keystore parsing for `storage_provider_identity`.
-- **Storage refs still present in docs** (need doc pass): `ARCHITECTURE.md`, `ARCHITECTURE_DIAGRAM.md`, `KNOWN_LIMITATIONS.md`, `VERIFIER_NETWORK.md`, `CRYPTOGRAPHY.md`, `POOL_PROTOCOL.md`, `TOKENOMICS.md` inconsistency notes, historical frontend references, etc. Prompt 01 requires removing/disabling storage refs in docs/build/RPC/config/reward.
-- **Tokenomics inconsistency:** prompt.txt requires 70% Contributor, 20% Verifier, 10% Pool Operator (total 100%). Current code/docs implement 90/10 coinbase auto-split (PoI/miner-pool 90%, verifier 10%) with pool fee configured separately by MiningPool (`rewards.hpp`, config/*.json, REWARD_DISTRIBUTION.md). This is a deliberate documented deviation; Prompt 01/10 requires decision + doc/code alignment.
-- **Architecture gap vs prompt.txt:** prompt requires Verifier Engine, Aggregator Engine, Verification Certificate, Verification Committee, Verification Assignment; separate contributor/verifier/aggregator/verifier identities and clear PoI+Verifier finality model. Current code has verifier module, pool ledger, PoI, consensus/PoI+Verifier foundation, but no dedicated `src/aggregator` module and aggregator certificate flow not fully implemented as specified.
+- **Storage refs still present in docs** (need doc pass): `ARCHITECTURE.md`, `ARCHITECTURE_DIAGRAM.md`, `KNOWN_LIMITATIONS.md`, `VERIFIER_NETWORK.md`, `CRYPTOGRAPHY.md`, `POOL_PROTOCOL.md`, `TOKENOMICS.md` inconsistency notes, historical frontend references, etc. The initial architecture audit required removing/disabling storage refs in docs/build/RPC/config/reward.
+- **Tokenomics inconsistency:** The initial specification required 70% Contributor, 20% Verifier, 10% Pool Operator (total 100%). Current code/docs implement 90/10 coinbase auto-split (PoI/miner-pool 90%, verifier 10%) with pool fee configured separately by MiningPool (`rewards.hpp`, config/*.json, REWARD_DISTRIBUTION.md). This is a deliberate documented deviation; the initial audit and reward phase required a decision and doc/code alignment.
+- **Architecture gap vs initial specification:** The specification required Verifier Engine, Aggregator Engine, Verification Certificate, Verification Committee, Verification Assignment; separate contributor/verifier/aggregator/verifier identities and clear PoI+Verifier finality model. Current code has verifier module, pool ledger, PoI, consensus/PoI+Verifier foundation, but no dedicated `src/aggregator` module and aggregator certificate flow not fully implemented as specified.
 
 ### Files changed (this pass)
 - `include/phantomx/verifier/registry.hpp` — removed `VerifierType::kStorage,kBoth`; PoI-only verifier type.
@@ -773,11 +856,11 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 ### Files deleted
 - None in this pass (storage files already deleted in prior worktree state).
 
-### Risks / open issues (Prompt 01)
-- **Tokenomics decision required:** prompt.txt specifies 70/20/10 (Contributor/Verifier/Pool Operator). Current implementation is 90/10 + pool fee separate. Must be reconciled before Prompt 10 implementation; affects consensus/reward accounting.
+### Risks / open issues (initial audit)
+- **Tokenomics decision required:** The initial specification specified 70/20/10 (Contributor/Verifier/Pool Operator). Current implementation is 90/10 + pool fee separate. It must be reconciled before Phase 10 implementation; affects consensus/reward accounting.
 - **Storage docs still widespread:** docs and some frontend references still describe storage; requires systematic doc update.
-- **Aggregator not implemented as module:** required by prompt (attestation collection, quorum, certificate builder/verifier, rotation/failure recovery). Current verifier/pool code is foundation only.
-- **Consensus/PoI+Verifier is foundation:** simplified timeout/view-change, no persistent vote/QC store, no full pacemaker, randomness/proposer selection needs hardening; finality rules and reorg/finality guard need completion (Prompt 04/09).
+- **Aggregator not implemented as module:** required by the specification (attestation collection, quorum, certificate builder/verifier, rotation/failure recovery). Current verifier/pool code is foundation only.
+- **Consensus/PoI+Verifier is foundation:** simplified timeout/view-change, no persistent vote/QC store, no full pacemaker, randomness/proposer selection needs hardening; finality rules and reorg/finality guard need completion (Phases 04/09).
 - **RPC security/hardening:** auth token exists; role-based authz, TLS, full method coverage, and hardening incomplete.
 - **Do not claim mainnet/testnet readiness.**
 
@@ -789,18 +872,18 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 - **Qt6** (optional) — desktop GUI (LGPL/commercial; build option `PHANTOMX_BUILD_QT`). Optional.
 - License compatibility: appears permissive/LGPL-optional; full third-party license inventory and vulnerability scan still required for release.
 
-### Next steps (Prompt 01 continuation)
+### Next steps (initial audit continuation)
 1. Update docs to remove storage and align with PoI+Verifier+Aggregator+PoI+Verifier model: ARCHITECTURE.md, CONSENSUS.md, PROOF_OF_INTERNET.md, TOKENOMICS.md, KNOWN_LIMITATIONS.md, VERIFIER_NETWORK/PROTOCOL docs, diagrams.
-2. Create missing required docs: `docs/VERIFIER_PROTOCOL.md`, `docs/AGGREGATOR_PROTOCOL.md`, `docs/THREAT_MODEL.md`, `docs/ROADMAP.md` (or align with existing PHANTOMX_ROADMAP.md).
+2. Create missing required docs: `docs/VERIFIER_PROTOCOL.md`, `docs/AGGREGATOR_PROTOCOL.md`, `docs/THREAT_MODEL.md`, and `docs/ROADMAP.md`.
 3. Resolve tokenomics 70/20/10 vs 90/10 decision and update code/docs/config/tests consistently.
 4. Run build+tests after each doc/code batch and record results.
 
 ---
 
-## 2026-11-23 — Prompt 02 Core Blockchain Foundation (baseline complete)
+## 2026-11-23 — Phase 02 Core Blockchain Foundation (baseline complete)
 
 - **Time (UTC):** 2026-11-23
-- **Scope:** Prompt 02 audit/confirmation; existing foundation already largely present.
+- **Scope:** Phase 02 audit/confirmation; existing foundation already largely present.
 - **Actions:**
   - Verified core modules exist: common types/error/logging/serialization/config/crypto, primitives hash/merkle/bech32m/transaction/block, genesis/chain params, UTXO/chain DB.
   - Added explicit foundation headers: `include/phantomx/common/amount.hpp` (AmountAtoms, fixed-point helpers, overflow checks), `include/phantomx/common/chain_params.hpp` (mainnet/testnet/regtest params).
@@ -809,21 +892,21 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 - **Verification:**
   - Header compile check: `g++ -std=c++20 -Iinclude -c /tmp/check_phx.cpp` PASS.
   - `ctest --test-dir build/dev --output-on-failure -j4` — **12/12 PASS**.
-- **Notes:** Prompt 02 acceptance criteria satisfied by existing implementation + checks; deeper canonical serialization/address/chain-param hardening continues in later prompts.
+- **Notes:** Phase 02 acceptance criteria satisfied by existing implementation + checks; deeper canonical serialization/address/chain-param hardening continues in later phases.
 
 ---
 
-## 2026-11-23 — Prompt 03 UTXO & Transaction Engine (audit pass)
+## 2026-11-23 — Phase 03 UTXO & Transaction Engine (audit pass)
 
 - **Time (UTC):** 2026-11-23
-- **Scope:** Prompt 03 audit/verification.
+- **Scope:** Phase 03 audit/verification.
 - **Findings:** Transaction/OutPoint/TxIn/TxOut/UTXO/mempool/validation/tx_builder/sighash/p2pk ed25519 address/fee checks exist. Coinbase maturity, max tx size, canonical script_pubkey checks present in validation.
 - **Verification:** `ctest --test-dir build/dev -R "utxo|wallet|mempool|regtest_e2e|unit" --output-on-failure -j4` → **4/4 PASS**.
-- **Gaps:** Explicit dust rule/policy doc, broader adversarial tx fuzz/property tests, full signature scheme spec doc alignment remain for later prompts.
+- **Gaps:** Explicit dust rule/policy doc, broader adversarial tx fuzz/property tests, full signature scheme spec doc alignment remain for later phases.
 
 ---
 
-## 2026-11-23 — Prompt 04 Chainstate DB (audit pass)
+## 2026-11-23 — Phase 04 Chainstate DB (audit pass)
 
 - **Time (UTC):** 2026-11-23
 - **Findings:** `ChainDatabase` uses SQLite + `TransactionGuard` with rollback on errors; supports block store/index/apply/disconnect/undo/recovery/snapshot/verify. Reorg/finality guard is limited.
@@ -832,20 +915,20 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 
 ---
 
-## 2026-11-23 — Prompt 01-14 gradual execution pass (audit, alignment, gap tracking)
+## 2026-11-23 — Initial 14-part implementation pass (audit, alignment, gap tracking)
 
 - **Time (UTC):** 2026-11-23
-- **User request:** Execute prompt.txt Prompt 01-14 gradually/continuously; record actions in docs.
+- **Recorded request:** Execute the initial 14-part implementation specification gradually/continuously; record actions in docs.
 - **Actions completed (real):**
-  - **Prompt 01:** Repo audit; removed storage code remnants (VerifierType storage/both, PoolRole storage, KeyRole storage provider, storage pool-role mapping); updated/created architecture docs (`ARCHITECTURE.md`, `VERIFIER_PROTOCOL.md`, `AGGREGATOR_PROTOCOL.md`, `THREAT_MODEL.md`, `ROADMAP.md`, `PROMPT01_AUDIT_REPORT.md`, `KNOWN_LIMITATIONS.md`, `TOKENOMICS.md`, etc.).
-  - **Prompt 02:** Verified core foundation; added `common/amount.hpp`, `common/chain_params.hpp`; header compile check PASS.
-  - **Prompt 03:** Audited UTXO/tx/mempool/validation/tx builder; targeted tests PASS.
-  - **Prompt 04:** Audited chain DB atomic apply/disconnect/recovery/snapshot; targeted tests PASS.
-  - **Prompt 05-07,09,11-13:** Audited existing modules/tests; recorded gaps (full PoI+Verifier hardening, full P2P hardening, authenticated verifier delivery, full RPC/RBAC/multi-node scripts, etc.).
-  - **Prompt 08:** Aggregator protocol doc created; dedicated aggregator module implementation still pending (gap recorded).
-  - **Prompt 10:** Aligned reward split to prompt.txt 70/20/10 in `rewards.hpp`, `rewards.cpp`, `node_handlers.cpp` coinbase/template split, `tests/unit/test_rewards.cpp`, config files, `REWARD_DISTRIBUTION.md`, `TOKENOMICS.md`.
-  - **Prompt 14:** Created foundation security/operator guide docs (`SECURITY.md`, node/verifier/contributor/verifier/aggregator/wallet guides, `RELEASE_NOTES.md`); no mainnet claim.
-- **Files created:** `docs/VERIFIER_PROTOCOL.md`, `docs/AGGREGATOR_PROTOCOL.md`, `docs/THREAT_MODEL.md`, `docs/ROADMAP.md`, `docs/PROMPT01_AUDIT_REPORT.md`, `docs/NODE_OPERATOR_GUIDE.md`, `docs/VALIDATOR_GUIDE.md`, `docs/CONTRIBUTOR_GUIDE.md`, `docs/VERIFIER_GUIDE.md`, `docs/AGGREGATOR_GUIDE.md`, `docs/WALLET_GUIDE.md`, `docs/RELEASE_NOTES.md`, `SECURITY.md`, `include/phantomx/common/amount.hpp`, `include/phantomx/common/chain_params.hpp`.
+  - **Phase 01:** Repo audit; removed storage code remnants (VerifierType storage/both, PoolRole storage, KeyRole storage provider, storage pool-role mapping); updated/created architecture docs (`ARCHITECTURE.md`, `VERIFIER_PROTOCOL.md`, `AGGREGATOR_PROTOCOL.md`, `THREAT_MODEL.md`, `ROADMAP.md`, architecture audit report, `KNOWN_LIMITATIONS.md`, `TOKENOMICS.md`, etc.).
+  - **Phase 02:** Verified core foundation; added `common/amount.hpp`, `common/chain_params.hpp`; header compile check PASS.
+  - **Phase 03:** Audited UTXO/tx/mempool/validation/tx builder; targeted tests PASS.
+  - **Phase 04:** Audited chain DB atomic apply/disconnect/recovery/snapshot; targeted tests PASS.
+  - **Phases 05-07, 09, 11-13:** Audited existing modules/tests; recorded gaps (full PoI+Verifier hardening, full P2P hardening, authenticated verifier delivery, full RPC/RBAC/multi-node scripts, etc.).
+  - **Phase 08:** Aggregator protocol doc created; dedicated aggregator module implementation still pending (gap recorded).
+  - **Phase 10:** Aligned reward split to the initial specification's 70/20/10 in `rewards.hpp`, `rewards.cpp`, `node_handlers.cpp` coinbase/template split, `tests/unit/test_rewards.cpp`, config files, `REWARD_DISTRIBUTION.md`, `TOKENOMICS.md`.
+  - **Phase 14:** Created foundation security/operator guide docs (`SECURITY.md`, node/verifier/contributor/verifier/aggregator/wallet guides, `RELEASE_NOTES.md`); no mainnet claim.
+- **Files created at that time:** `docs/VERIFIER_PROTOCOL.md`, `docs/AGGREGATOR_PROTOCOL.md`, `docs/THREAT_MODEL.md`, `docs/ROADMAP.md`, architecture audit report, `docs/NODE_OPERATOR_GUIDE.md`, `docs/VALIDATOR_GUIDE.md`, `docs/CONTRIBUTOR_GUIDE.md`, `docs/VERIFIER_GUIDE.md`, `docs/AGGREGATOR_GUIDE.md`, `docs/WALLET_GUIDE.md`, `docs/RELEASE_NOTES.md`, `SECURITY.md`, `include/phantomx/common/amount.hpp`, `include/phantomx/common/chain_params.hpp`. Several superseded files were removed in the 2026-11-30 documentation cleanup.
 - **Key files modified:** `include/phantomx/rewards/rewards.hpp`, `src/rewards/rewards.cpp`, `src/rpc/node_handlers.cpp`, `tests/unit/test_rewards.cpp`, `config/mainnet.json`, `config/testnet.json`, `config/regtest.json`, `docs/*` (see git diff).
 - **Verification (actual):**
   - `ctest --test-dir build/dev --output-on-failure -j4` → **12/12 PASS** after cleanup and after 70/20/10 alignment.
@@ -858,10 +941,10 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 
 ---
 
-## 2026-11-23 — Prompt 08 Aggregator module foundation
+## 2026-11-23 — Phase 08 Aggregator module foundation
 
 - **Time (UTC):** 2026-11-23
-- **Scope:** Prompt 08 gap - implement aggregator engine foundation.
+- **Scope:** Phase 08 gap - implement aggregator engine foundation.
 - **Actions:**
   - Added `include/phantomx/aggregator/aggregator.hpp`, `src/aggregator/aggregator.cpp`.
   - Implemented: VerifierAttestation serialization/hash/signature verify, AggregationEngine submit_attestation (duplicate/conflict/expiry/signature checks), quorum evaluation, VerificationCertificate build/sign/verify (ordered unique verifier set, attestation hash alignment, aggregator signature).
@@ -874,7 +957,7 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 
 ---
 
-## 2026-11-23 — Prompt 13 regtest scripts foundation
+## 2026-11-23 — Phase 13 regtest scripts foundation
 
 - **Time (UTC):** 2026-11-23
 - **Actions:**
@@ -885,18 +968,18 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 
 ---
 
-## 2026-11-23 — Prompt 11 RPC coverage + RBAC foundation
+## 2026-11-23 — Phase 11 RPC coverage + RBAC foundation
 
 - **Time (UTC):** 2026-11-23
 - **Actions:**
-  - Added Prompt 11 RPC methods in `src/rpc/node_handlers.cpp`: `getblockchaininfo`, `getchaintips`, `gettxout`, `getrawtransaction` (foundation), `addnode`/`disconnectnode` (honest not-implemented), PoI info/score/participant, verifier info/register/verification/assignment, aggregator info/aggregation/certificate/verifycertificate (foundation), consensus/verifier/finality/quorum certificate info (foundation), `getblockreward`, `getrewardinfo`, `getepochrewards`.
+  - Added Phase 11 RPC methods in `src/rpc/node_handlers.cpp`: `getblockchaininfo`, `getchaintips`, `gettxout`, `getrawtransaction` (foundation), `addnode`/`disconnectnode` (honest not-implemented), PoI info/score/participant, verifier info/register/verification/assignment, aggregator info/aggregation/certificate/verifycertificate (foundation), consensus/verifier/finality/quorum certificate info (foundation), `getblockreward`, `getrewardinfo`, `getepochrewards`.
   - RBAC foundation already present in `RpcServer` (`RpcUser.allowed_methods`, auth token, rate limit, audit log).
 - **Verification:** `cmake --build build/dev --parallel 4` **PASS**; `ctest --test-dir build/dev --output-on-failure -j4` **12/12 PASS**.
 - **Gaps:** Many methods are foundation/informational; full P2P node control, full chain tx index, aggregator certificate storage/verification wiring, PoI+Verifier verifier/QC/finality real data, and complete RBAC policy config remain.
 
 ---
 
-## 2026-11-23 — Prompt 08 aggregator RPC wiring
+## 2026-11-23 — Phase 08 aggregator RPC wiring
 
 - **Time (UTC):** 2026-11-23
 - **Actions:**
@@ -907,7 +990,7 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 
 ---
 
-## 2026-11-23 — Prompt 08 completion pass (store/registry/dispute/assignment/RPC)
+## 2026-11-23 — Phase 08 completion pass (store/registry/dispute/assignment/RPC)
 
 - **Time (UTC):** 2026-11-23
 - **Actions:**
@@ -919,7 +1002,7 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 
 ---
 
-## 2026-11-23 — Prompt 09 PoI+Verifier hardening pass
+## 2026-11-23 — Phase 09 PoI+Verifier hardening pass
 
 - **Time (UTC):** 2026-11-23
 - **Actions:**
@@ -930,7 +1013,7 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 
 ---
 
-## 2026-11-23 — Prompt 09 gap-closure pass
+## 2026-11-23 — Phase 09 gap-closure pass
 
 - **Time (UTC):** 2026-11-23
 - **Actions:**
@@ -940,7 +1023,7 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 
 ---
 
-## 2026-11-23 — Prompt 11 RBAC/docs gap pass
+## 2026-11-23 — Phase 11 RBAC/docs gap pass
 
 - **Time (UTC):** 2026-11-23
 - **Actions:**
@@ -951,7 +1034,7 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 
 ---
 
-## 2026-11-23 — Prompt 14 small property test pass
+## 2026-11-23 — Phase 14 small property test pass
 
 - **Time (UTC):** 2026-11-23
 - **Actions:** Added `tests/unit/test_property.cpp` with real randomized property checks (serialization roundtrip, reward invariant total <= subsidy). Wired into unit tests.
@@ -960,7 +1043,7 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 
 ---
 
-## 2026-11-23 — Prompt 08 cert persistence (file-based)
+## 2026-11-23 — Phase 08 cert persistence (file-based)
 
 - **Time (UTC):** 2026-11-23
 - **Actions:** Added `AggregationEngine::save_state/load_state` (file-based cert persistence including attestations). Daemon loads aggregator state on start and passes state path; `buildcertificate` saves after success.
@@ -969,7 +1052,7 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 
 ---
 
-## 2026-11-23 — Prompt 11 audit log persistence
+## 2026-11-23 — Phase 11 audit log persistence
 
 - **Time (UTC):** 2026-11-23
 - **Actions:** Added `RpcServer::set_audit_log_path`; RPC calls appended to `rpc_audit.log` with simple hash chain (`prev_hash`/`hash`) for tamper-evidence foundation. Daemon sets `<datadir>/rpc_audit.log`.
@@ -982,10 +1065,10 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 
 - **Time (UTC):** 2026-11-23
 - **Actions:**
-  - **Prompt 08 (SQLite cert index):** Added `AggregationEngine::save_state_db/load_state_db` using SQLite (`certificates` table, PK `cert_hash`, indexes `assignment_id`,`subject_id`, stores full cert+attestations). Daemon loads `aggregator.db` on start (fallback to txt) and saves DB+txt on `buildcertificate`. Added unit test `aggregator_sqlite_persistence_roundtrip`.
-  - **Prompt 11 (RPC semantics):** `getrawtransaction` returns mempool fee when found; handlers remain honest for unimplemented P2P/chain-index features. RPC audit hash-chain log already active. RBAC role/allowlist active.
-  - **Prompt 13 (regtest orchestration):** `start-regtest.sh` waits for RPC readiness, 4 nodes with separate datadir/port/token; `check-regtest.sh` reports summary; added `chaos-regtest.sh` (process kill/restart). **Limitation:** PoI+Verifier P2P peer wiring/true multi-node consensus not wired - nodes run as independent processes.
-  - **Prompt 14 (test harness):** Added `tests/unit/test_fuzz_chaos.cpp` (serialization u64 fuzz, bytes roundtrip, aggregator invalid-signature fuzz, consensus invalid-vote fuzz, chaos timeout/view advance) wired into unit tests; executed in ctest.
+  - **Phase 08 (SQLite cert index):** Added `AggregationEngine::save_state_db/load_state_db` using SQLite (`certificates` table, PK `cert_hash`, indexes `assignment_id`,`subject_id`, stores full cert+attestations). Daemon loads `aggregator.db` on start (fallback to txt) and saves DB+txt on `buildcertificate`. Added unit test `aggregator_sqlite_persistence_roundtrip`.
+  - **Phase 11 (RPC semantics):** `getrawtransaction` returns mempool fee when found; handlers remain honest for unimplemented P2P/chain-index features. RPC audit hash-chain log already active. RBAC role/allowlist active.
+  - **Phase 13 (regtest orchestration):** `start-regtest.sh` waits for RPC readiness, 4 nodes with separate datadir/port/token; `check-regtest.sh` reports summary; added `chaos-regtest.sh` (process kill/restart). **Limitation:** PoI+Verifier P2P peer wiring/true multi-node consensus not wired - nodes run as independent processes.
+  - **Phase 14 (test harness):** Added `tests/unit/test_fuzz_chaos.cpp` (serialization u64 fuzz, bytes roundtrip, aggregator invalid-signature fuzz, consensus invalid-vote fuzz, chaos timeout/view advance) wired into unit tests; executed in ctest.
 - **Verification:** `cmake --build build/dev --parallel 4` **PASS**; `ctest --test-dir build/dev --output-on-failure -j4` **12/12 PASS**.
 - **External/blocked (honest):** Independent security audit; long-running public testnet; full P2P PoI+Verifier 4-verifier consensus orchestration; production TLS/reverse-proxy deployment; libFuzzer/cluster Byzantine/partition chaos infrastructure; on-chain slashing governance.
 

@@ -1,6 +1,6 @@
 # PhantomX PoI+Verifier Security
 
-> **DEPRECATED (PoI+Verifier removed):** PhantomX has moved to **PoI + Verifier attestation** consensus/finality. This document is retained for history only and must not be used to reintroduce PoI+Verifier/verifier consensus.
+> **DEPRECATED (retired standalone consensus path):** PhantomX block finality uses a BFT finalization stamp for pool-authorized candidates backed by verifier attestation. This document is retained for history only and must not be used to reintroduce the standalone PoI+Verifier path.
 
 
 ## Security Model

@@ -38,7 +38,7 @@
 - Local autoproduce, daemon-only production state, RPC block generation, BFT self-proposal, genesis/seed retry as production authority, and wallet-derived reward fallback are prohibited.
 - Reward binding is `90% PoI contributors / 10% verifiers`, no pool subsidy, derived from verified contribution — not block count.
 - Finality evidence binds `(block_hash, height, epoch, snapshot_id, session_id)`; propagation/indexer evidence is required before a block is displayed as final.
-- `docs/CONSENSUS.md` and `docs/design/view-change.md` contain deprecated PoI+Verifier wording. They are historical only and must not be used as a basis for this change.
+- `docs/CONSENSUS.md` contains deprecated PoI+Verifier wording. It is historical only and must not be used as a basis for this change.
 - Controlling reference: `docs/ROADMAP.md` → `Master Plan Amendment — Pool-Authorized PoI Production (2026-11-27)`, invariants 1–14 and workstreams WS-0..WS-11.
 
 ## Owner Requirements Recorded (2026-11-29)

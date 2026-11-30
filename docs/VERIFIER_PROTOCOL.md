@@ -1,10 +1,10 @@
 # PhantomX Verifier Protocol
 
-> **NOTE (PoI+Verifier removed):** PhantomX consensus/finality has moved to **PoI + Verifier attestation**. Any remaining PoI+Verifier/verifier wording in this document is historical and must not be used to reintroduce PoI+Verifier.
+> **NOTE (retired standalone consensus path):** PhantomX block finality uses a BFT finalization stamp for pool-authorized candidates backed by verifier attestation. Older standalone PoI+Verifier wording in this document is historical and must not be used to reintroduce that path.
 
 
 ## Status
-Foundation draft for Prompt 01. Implementation is partial in `src/verifier/`, `src/poi/`, and RPC handlers. This document defines the target protocol; gaps are listed in Known Gaps.
+Foundation draft from the initial specification. Implementation is partial in `src/verifier/`, `src/poi/`, and RPC handlers. This document defines the target protocol; gaps are listed in Known Gaps.
 
 ## Purpose
 Verifiers independently validate PoI evidence, transaction/block data as assigned, and produce signed attestations. Aggregators collect attestations into verifiable certificates; verifiers/PoI+Verifier finalize blocks. Verifiers do **not** finalize blocks.
