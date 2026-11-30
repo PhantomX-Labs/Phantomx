@@ -712,7 +712,7 @@ PHX_TEST(ptm005_stoppoi_participant_scope_requires_owner) {
   PHX_EXPECT(!stop_bad.ok);
 
   // Stop with valid proof should succeed.
-  const auto ts2 = static_cast<std::uint64_t>(std::time(nullptr));
+  const auto ts2 = ts + 1;
   const std::string msg2 = "PHX/poi/identity/v1|ownerS|mS|pS|" + std::to_string(ts2);
   auto sig2 = phantomx::crypto::sign(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(msg2.data()), msg2.size()), kp.value().sec);
   PHX_EXPECT(sig2.ok()); if(!sig2.ok()) { phantomx::rpc::g_rpc_remote_ip.clear(); { std::error_code _ec; fs::remove_all(tmp, _ec); } return; }
@@ -1605,8 +1605,9 @@ PHX_TEST(rpc_bandwidth_change_updates_active_poi_score) {
 
   auto kp = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kNodeIdentity);
   PHX_EXPECT(kp.ok()); if (!kp.ok()) return;
+  int call_n = 0;
   auto startWith = [&](const std::string& bytes) {
-    const auto ts = static_cast<std::uint64_t>(std::time(nullptr));
+    const auto ts = static_cast<std::uint64_t>(std::time(nullptr)) + static_cast<std::uint64_t>(call_n++);
     phantomx::rpc::RpcRequest req;
     req.id = "1"; req.method = "startpoi"; req.auth_token = "t";
     req.params["participant"] = "bwowner";

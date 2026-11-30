@@ -8,6 +8,7 @@
 #include "phantomx/poi/challenge/challenge.hpp"
 #include "phantomx/poi/evidence/evidence.hpp"
 #include "phantomx/poi/identity/identity.hpp"
+#include "phantomx/primitives/hash.hpp"
 
 namespace {
 
@@ -114,6 +115,116 @@ PHX_TEST(anti_sybil_compromised_identity_rotation) {
 PHX_TEST(anti_sybil_evidence_freshness) {
   PHX_EXPECT(phantomx::poi::evidence_fresh(100, 150, 60));
   PHX_EXPECT(!phantomx::poi::evidence_fresh(100, 200, 60)); // stale
+}
+
+PHX_TEST(anti_sybil_full_identity_required_remote) {
+  phantomx::poi::AntiSybilConfig cfg;
+  cfg.require_full_signed_identity_remote = true;
+  phantomx::poi::AntiSybilRegistry reg(cfg);
+  phantomx::poi::SimpleParticipant sp;
+  sp.node_key = "worker1";
+  sp.operator_key = "op1";
+  sp.wallet_address = "PhantomX1w";
+  sp.network_endpoint = "1.2.3.4:1000";
+  sp.registered_at = 100;
+  auto r = reg.register_simple(sp, 100, true);
+  PHX_EXPECT(!r.ok()); // no full signed NodeIdentity in records_
+  auto a = reg.assess_simple(sp, 100);
+  PHX_EXPECT(!a.allow_contribution);
+}
+
+PHX_TEST(anti_sybil_full_identity_allows_registered) {
+  phantomx::poi::AntiSybilConfig cfg;
+  cfg.require_full_signed_identity_remote = true;
+  phantomx::poi::AntiSybilRegistry reg(cfg);
+  auto node = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kNodeIdentity);
+  auto op = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kNodeIdentity);
+  PHX_EXPECT(node.ok() && op.ok());
+  auto id = make_identity(node.value(), op.value(), "PhantomX1w", "1.2.3.4:1000", 100);
+  PHX_EXPECT(reg.register_identity(id, 100).ok());
+  phantomx::poi::SimpleParticipant sp;
+  sp.node_key = "worker1";
+  sp.operator_key = "op1";
+  sp.wallet_address = "PhantomX1w";
+  sp.network_endpoint = "1.2.3.4:1000";
+  sp.registered_at = 100;
+  sp.verified = true;
+  sp.identity_pubkey_hex = phantomx::to_hex(std::span<const std::uint8_t>(id.node_pubkey.data(), id.node_pubkey.size()));
+  auto r = reg.register_simple(sp, 100, true);
+  PHX_EXPECT(r.ok());
+  auto a = reg.assess_simple(sp, 100);
+  PHX_EXPECT(a.allow_contribution);
+}
+
+PHX_TEST(anti_sybil_collusion_enforcement_blocks) {
+  phantomx::poi::AntiSybilConfig cfg;
+  cfg.enforce_collusion_signals = true;
+  cfg.collusion_operator_cluster_max = 2;
+  phantomx::poi::AntiSybilRegistry reg(cfg);
+  for (int i = 0; i < 2; ++i) {
+    phantomx::poi::SimpleParticipant sp;
+    sp.node_key = "n" + std::to_string(i);
+    sp.operator_key = "op_same";
+    sp.wallet_address = "w" + std::to_string(i);
+    sp.network_endpoint = "10.0.0." + std::to_string(i+1) + ":1000";
+    sp.registered_at = 100;
+    PHX_EXPECT(reg.register_simple(sp, 100, false).ok());
+  }
+  phantomx::poi::SimpleParticipant bad;
+  bad.node_key = "n2";
+  bad.operator_key = "op_same";
+  bad.wallet_address = "w2";
+  bad.network_endpoint = "10.0.0.3:1000";
+  bad.registered_at = 100;
+  auto a = reg.assess_simple(bad, 100);
+  PHX_EXPECT(!a.allow_contribution);
+}
+
+PHX_TEST(anti_sybil_audit_ring_buffer) {
+  phantomx::poi::AntiSybilConfig cfg;
+  cfg.max_audit_events = 2;
+  phantomx::poi::AntiSybilRegistry reg(cfg);
+  for (int i = 0; i < 3; ++i) {
+    phantomx::poi::AntiSybilAuditEvent ev;
+    ev.ts = 100 + i;
+    ev.context = "test";
+    ev.node_key = "n" + std::to_string(i);
+    ev.decision = "reject";
+    reg.record_audit(ev);
+  }
+  PHX_EXPECT(reg.audit_size() == 2);
+  auto evs = reg.audit_events(10);
+  PHX_EXPECT(evs.size() == 2);
+  PHX_EXPECT(evs[0].node_key == "n1");
+  PHX_EXPECT(evs[1].node_key == "n2");
+}
+
+PHX_TEST(anti_sybil_revoke_suspend_blocks) {
+  phantomx::poi::AntiSybilRegistry reg;
+  phantomx::poi::SimpleParticipant sp;
+  sp.node_key = "worker1"; sp.operator_key = "op1"; sp.wallet_address = "w1"; sp.network_endpoint = "1.2.3.4:1"; sp.registered_at = 100;
+  PHX_EXPECT(reg.register_simple(sp, 100, false).ok());
+  PHX_EXPECT(reg.suspend_key("worker1", "revoked").ok());
+  auto a = reg.assess_simple(sp, 101);
+  PHX_EXPECT(!a.allow_contribution);
+}
+
+PHX_TEST(anti_sybil_stake_attestation_not_authoritative) {
+  phantomx::poi::AntiSybilConfig cfg;
+  cfg.require_bond_or_stake = true;
+  cfg.stake_verifier_mode = "attestation"; // explicitly non-authoritative
+  phantomx::poi::AntiSybilRegistry reg(cfg);
+  phantomx::poi::SimpleParticipant sp;
+  sp.node_key = "worker1"; sp.operator_key = "op1"; sp.wallet_address = "w1"; sp.network_endpoint = "1.2.3.4:1"; sp.registered_at = 100;
+  PHX_EXPECT(reg.register_simple(sp, 100, false).ok());
+  phantomx::poi::StakeVerificationRecord rec;
+  rec.node_key = "worker1"; rec.owner = "op1"; rec.asset = "PHX"; rec.amount_atoms = 1000;
+  rec.locked_until = 200; rec.expires_at = 300; rec.tx_ref = "tx1"; rec.finality_confirmed = true;
+  rec.source = "attestation"; rec.verified_at = 100;
+  PHX_EXPECT(reg.set_stake_record(rec).ok());
+  PHX_EXPECT(!reg.has_valid_stake("worker1", 150, 0));
+  auto a = reg.assess_simple(sp, 150);
+  PHX_EXPECT(!a.allow_contribution);
 }
 
 int main() { return phantomx::test::run_all(); }

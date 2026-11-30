@@ -175,6 +175,7 @@ int main(int argc, char* argv[]) {
   }
   logger.info("network_selected", {{"network", std::string(phantomx::network_name(network))}, {"datadir", datadir.string()}, {"config", config_path.string()}});
 
+  auto cfg_has = [&](std::string_view key) -> bool { return cfg.has(key); };
   auto cfg_bool = [&](std::string_view key, bool def) -> bool {
     const auto v = cfg_or(key, def ? "1" : "0");
     return v == "1" || v == "true" || v == "TRUE" || v == "yes" || v == "on";
@@ -337,11 +338,25 @@ int main(int argc, char* argv[]) {
   anti_sybil_cfg.enforce_endpoint_window_cap = cfg_bool("anti_sybil.enforce_endpoint_window_cap", true);
   anti_sybil_cfg.enforce_contribution_caps = cfg_bool("anti_sybil.enforce_contribution_caps", true);
   anti_sybil_cfg.enforce_contribution_window = cfg_bool("anti_sybil.enforce_contribution_window", true);
+  const bool production_network = (network == phantomx::Network::kMainnet || network == phantomx::Network::kTestnet);
   anti_sybil_cfg.enforce_collusion_signals = cfg_bool("anti_sybil.enforce_collusion_signals", true);
-  anti_sybil_cfg.require_verified_identity_remote = cfg_bool("anti_sybil.require_verified_identity_remote", false);
-  anti_sybil_cfg.require_full_signed_identity_remote = cfg_bool("anti_sybil.require_full_signed_identity_remote", false);
+  anti_sybil_cfg.require_verified_identity_remote = cfg_bool("anti_sybil.require_verified_identity_remote", production_network);
+  anti_sybil_cfg.require_full_signed_identity_remote = cfg_bool("anti_sybil.require_full_signed_identity_remote", production_network);
+  anti_sybil_cfg.require_challenge_response = cfg_bool("anti_sybil.require_challenge_response", false);
   anti_sybil_cfg.require_operator_policy = cfg_bool("anti_sybil.require_operator_policy", false);
   anti_sybil_cfg.require_bond_or_stake = cfg_bool("anti_sybil.require_bond_or_stake", false);
+  anti_sybil_cfg.stake_verifier_mode = cfg_or("anti_sybil.stake_verifier_mode", "none");
+  if (production_network) {
+    if (!anti_sybil_cfg.require_verified_identity_remote || !anti_sybil_cfg.require_full_signed_identity_remote) {
+      logger.error("security_config_rejected", {{"reason", "production requires anti_sybil.require_verified_identity_remote=true and anti_sybil.require_full_signed_identity_remote=true"}});
+      return 1;
+    }
+    const char* admin_env = std::getenv("PHANTOMX_ADMIN_TOKEN");
+    const std::string admin_cfg = cfg_or("rpc.admin_token", "");
+    if ((!admin_env || !*admin_env) && admin_cfg.empty()) {
+      logger.warn("security_config_warning", {{"reason", "no admin token configured; admin RPCs will be denied"}});
+    }
+  }
   phantomx::poi::AntiSybilRegistry anti_sybil_registry(anti_sybil_cfg);
   std::mutex anti_sybil_mu;
   const std::string anti_sybil_path = (datadir / "anti_sybil.json").string();

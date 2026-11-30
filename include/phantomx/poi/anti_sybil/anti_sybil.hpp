@@ -34,6 +34,7 @@ struct AntiSybilAssessment {
 };
 
 struct AntiSybilAuditEvent {
+  std::uint64_t seq = 0;
   std::uint64_t ts = 0;
   std::string context;
   std::string node_key;
@@ -42,6 +43,23 @@ struct AntiSybilAuditEvent {
   std::uint32_t risk_score = 0;
   std::string signals;
   std::string decision;
+  std::string prev_hash;
+  std::string event_hash;
+};
+
+struct StakeVerificationRecord {
+  std::string node_key;
+  std::string owner;
+  std::string asset = "PHX";
+  std::uint64_t amount_atoms = 0;
+  std::uint64_t locked_until = 0;
+  std::uint64_t expires_at = 0;
+  std::string tx_ref;
+  bool finality_confirmed = false;
+  bool withdrawn = false;
+  bool slashed = false;
+  std::string source; // attestation|rpc|chain
+  std::uint64_t verified_at = 0;
 };
 
 struct AntiSybilConfig {
@@ -73,8 +91,10 @@ struct AntiSybilConfig {
   bool enforce_collusion_signals = true;
   bool require_verified_identity_remote = false;
   bool require_full_signed_identity_remote = false;
+  bool require_challenge_response = false;
   bool require_operator_policy = false;
   bool require_bond_or_stake = false;
+  std::string stake_verifier_mode = "none"; // none|attestation|rpc (rpc requires external integration)
 };
 
 struct SimpleParticipant {
@@ -108,6 +128,8 @@ class AntiSybilRegistry {
   [[nodiscard]] Result<void> unsuspend_key(const std::string& node_key);
   [[nodiscard]] Result<void> quarantine_key(const std::string& node_key, const std::string& reason);
   [[nodiscard]] Result<void> set_policy_state(const std::string& node_key, bool policy_ok, bool bond_or_stake_ok, const std::string& reason);
+  [[nodiscard]] Result<void> set_stake_record(const StakeVerificationRecord& rec);
+  [[nodiscard]] bool has_valid_stake(const std::string& node_key, std::uint64_t now, std::uint64_t min_amount_atoms = 0) const;
   [[nodiscard]] bool has_simple_key(const std::string& node_key) const;
   [[nodiscard]] bool has_full_identity(const std::string& node_pubkey_hex) const;
   void record_audit(const AntiSybilAuditEvent& ev);
@@ -141,6 +163,7 @@ class AntiSybilRegistry {
   AntiSybilConfig cfg_;
   std::unordered_map<std::string, RegistrationRecord> records_; // key = node pubkey hex
   std::unordered_map<std::string, SimpleRecord> simple_records_;
+  std::unordered_map<std::string, StakeVerificationRecord> stake_records_; // key = node_key
   std::deque<AntiSybilAuditEvent> audit_;
 };
 

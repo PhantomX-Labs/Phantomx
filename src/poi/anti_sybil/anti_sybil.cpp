@@ -193,7 +193,7 @@ Result<void> AntiSybilRegistry::register_simple(const SimpleParticipant& p, std:
     if (rec.suspended) return MakeError(ErrorCode::kForbidden, "participant suspended");
     if (rec.quarantined) return MakeError(ErrorCode::kForbidden, "participant quarantined");
     if (cfg_.require_operator_policy && !rec.policy_ok) return MakeError(ErrorCode::kForbidden, "operator policy not satisfied");
-    if (cfg_.require_bond_or_stake && !rec.bond_or_stake_ok) return MakeError(ErrorCode::kForbidden, "bond or stake required");
+    if (cfg_.require_bond_or_stake && !rec.bond_or_stake_ok && !has_valid_stake(p.node_key, now, 0)) return MakeError(ErrorCode::kForbidden, "bond or stake required");
     const bool was_verified = rec.participant.verified;
     const std::string prev_pk = rec.participant.identity_pubkey_hex;
     const std::string prev_ep = rec.participant.network_endpoint;
@@ -326,10 +326,10 @@ AntiSybilAssessment AntiSybilRegistry::assess_simple(const SimpleParticipant& p,
   auto it = simple_records_.find(p.node_key);
   if (it != simple_records_.end()) {
     const auto& r = it->second;
-    if (r.suspended) a.signals.push_back({"suspended", "participant suspended: " + r.status_reason, 100});
-    if (r.quarantined) a.signals.push_back({"quarantined", "participant quarantined: " + r.status_reason, 100});
+    if (r.suspended) a.signals.push_back({"suspended", "participant suspended: " + r.status_reason, 150});
+    if (r.quarantined) a.signals.push_back({"quarantined", "participant quarantined: " + r.status_reason, 150});
     if (cfg_.require_operator_policy && !r.policy_ok) a.signals.push_back({"operator_policy", "operator policy not satisfied", 90});
-    if (cfg_.require_bond_or_stake && !r.bond_or_stake_ok) a.signals.push_back({"bond_or_stake", "bond or stake required", 90});
+    if (cfg_.require_bond_or_stake && !r.bond_or_stake_ok && !has_valid_stake(p.node_key, now, 0)) a.signals.push_back({"bond_or_stake", "bond or stake required", 150});
     if (cfg_.enforce_contribution_caps && r.contribution_units > cfg_.max_contribution_per_node) {
       a.signals.push_back({"contribution_cap_node", "node contribution cap exceeded", 60});
     }
@@ -361,7 +361,7 @@ Result<void> AntiSybilRegistry::record_contribution_by_key(const std::string& no
   if (r.suspended) return MakeError(ErrorCode::kForbidden, "participant suspended");
   if (r.quarantined) return MakeError(ErrorCode::kForbidden, "participant quarantined");
   if (cfg_.require_operator_policy && !r.policy_ok) return MakeError(ErrorCode::kForbidden, "operator policy not satisfied");
-  if (cfg_.require_bond_or_stake && !r.bond_or_stake_ok) return MakeError(ErrorCode::kForbidden, "bond or stake required");
+  if (cfg_.require_bond_or_stake && !r.bond_or_stake_ok && !has_valid_stake(node_key, now, 0)) return MakeError(ErrorCode::kForbidden, "bond or stake required");
 
   if (cfg_.enforce_contribution_window && cfg_.contribution_window_seconds > 0) {
     if (now == 0) now = static_cast<std::uint64_t>(std::time(nullptr));
@@ -436,6 +436,48 @@ Result<void> AntiSybilRegistry::set_policy_state(const std::string& node_key, bo
   return Result<void>{};
 }
 
+Result<void> AntiSybilRegistry::set_stake_record(const StakeVerificationRecord& rec) {
+  if (rec.node_key.empty()) return MakeError(ErrorCode::kInvalidArgument, "node_key required");
+  if (rec.amount_atoms == 0) return MakeError(ErrorCode::kInvalidArgument, "amount_atoms required");
+  if (rec.source.empty()) return MakeError(ErrorCode::kInvalidArgument, "source required");
+  if (rec.tx_ref.empty()) return MakeError(ErrorCode::kInvalidArgument, "tx_ref required for authoritative stake record");
+  if (rec.asset.empty()) return MakeError(ErrorCode::kInvalidArgument, "asset required");
+  if (rec.locked_until == 0) return MakeError(ErrorCode::kInvalidArgument, "locked_until required");
+  if (rec.expires_at == 0) return MakeError(ErrorCode::kInvalidArgument, "expires_at required");
+  // Prevent duplicate stake tx_ref reuse across different node keys.
+  for (const auto& [k, existing] : stake_records_) {
+    if (k != rec.node_key && !existing.tx_ref.empty() && existing.tx_ref == rec.tx_ref && !existing.withdrawn && !existing.slashed) {
+      return MakeError(ErrorCode::kInvalidArgument, "stake tx_ref already used by another node");
+    }
+  }
+  stake_records_[rec.node_key] = rec;
+  auto it = simple_records_.find(rec.node_key);
+  if (it != simple_records_.end()) {
+    const auto now = rec.verified_at;
+    const bool ok = has_valid_stake(rec.node_key, now ? now : rec.verified_at, 0);
+    it->second.bond_or_stake_ok = ok;
+    if (!ok && it->second.status_reason.empty()) it->second.status_reason = "stake_invalid";
+  }
+  return Result<void>{};
+}
+
+bool AntiSybilRegistry::has_valid_stake(const std::string& node_key, std::uint64_t now, std::uint64_t min_amount_atoms) const {
+  auto it = stake_records_.find(node_key);
+  if (it == stake_records_.end()) return false;
+  const auto& r = it->second;
+  if (r.withdrawn || r.slashed) return false;
+  if (!r.finality_confirmed) return false;
+  if (r.amount_atoms < min_amount_atoms) return false;
+  if (r.expires_at != 0 && now > r.expires_at) return false;
+  if (r.locked_until != 0 && now > r.locked_until) return false; // lock expired means no longer bonded
+  // Admin/operator attestation is not authoritative stake proof.
+  if (r.source == "attestation") return false;
+  if (cfg_.stake_verifier_mode == "none" || cfg_.stake_verifier_mode == "attestation") return false;
+  // Only accept records produced by the configured authoritative verifier mode.
+  if (r.source != cfg_.stake_verifier_mode) return false;
+  return true;
+}
+
 bool AntiSybilRegistry::has_simple_key(const std::string& node_key) const {
   return simple_records_.find(node_key) != simple_records_.end();
 }
@@ -445,7 +487,13 @@ bool AntiSybilRegistry::has_full_identity(const std::string& node_pubkey_hex) co
 }
 
 void AntiSybilRegistry::record_audit(const AntiSybilAuditEvent& ev) {
-  audit_.push_back(ev);
+  AntiSybilAuditEvent e = ev;
+  e.seq = audit_.empty() ? 1 : (audit_.back().seq + 1);
+  e.prev_hash = audit_.empty() ? std::string(64, '0') : audit_.back().event_hash;
+  const std::string material = std::to_string(e.seq) + "|" + std::to_string(e.ts) + "|" + e.context + "|" + e.node_key + "|" + e.operator_key + "|" + e.endpoint + "|" + std::to_string(e.risk_score) + "|" + e.signals + "|" + e.decision + "|" + e.prev_hash;
+  const auto h = sha256d(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(material.data()), material.size()));
+  e.event_hash = to_hex(std::span<const std::uint8_t>(h.data(), h.size()));
+  audit_.push_back(std::move(e));
   while (audit_.size() > cfg_.max_audit_events) audit_.pop_front();
 }
 
@@ -487,6 +535,7 @@ std::string AntiSybilRegistry::snapshot_json() const {
   json_t* audit = json_array();
   for (const auto& e : audit_) {
     json_t* o = json_object();
+    json_object_set_new(o, "seq", json_integer(static_cast<json_int_t>(e.seq)));
     json_object_set_new(o, "ts", json_integer(static_cast<json_int_t>(e.ts)));
     json_object_set_new(o, "context", json_string(e.context.c_str()));
     json_object_set_new(o, "node_key", json_string(e.node_key.c_str()));
@@ -495,11 +544,31 @@ std::string AntiSybilRegistry::snapshot_json() const {
     json_object_set_new(o, "risk_score", json_integer(static_cast<json_int_t>(e.risk_score)));
     json_object_set_new(o, "signals", json_string(e.signals.c_str()));
     json_object_set_new(o, "decision", json_string(e.decision.c_str()));
+    json_object_set_new(o, "prev_hash", json_string(e.prev_hash.c_str()));
+    json_object_set_new(o, "event_hash", json_string(e.event_hash.c_str()));
     json_array_append_new(audit, o);
   }
-  json_object_set_new(root, "version", json_integer(1));
+  json_t* stake = json_array();
+  for (const auto& [k, r] : stake_records_) {
+    json_t* o = json_object();
+    json_object_set_new(o, "node_key", json_string(r.node_key.c_str()));
+    json_object_set_new(o, "owner", json_string(r.owner.c_str()));
+    json_object_set_new(o, "asset", json_string(r.asset.c_str()));
+    json_object_set_new(o, "amount_atoms", json_integer(static_cast<json_int_t>(r.amount_atoms)));
+    json_object_set_new(o, "locked_until", json_integer(static_cast<json_int_t>(r.locked_until)));
+    json_object_set_new(o, "expires_at", json_integer(static_cast<json_int_t>(r.expires_at)));
+    json_object_set_new(o, "tx_ref", json_string(r.tx_ref.c_str()));
+    json_object_set_new(o, "finality_confirmed", r.finality_confirmed ? json_true() : json_false());
+    json_object_set_new(o, "withdrawn", r.withdrawn ? json_true() : json_false());
+    json_object_set_new(o, "slashed", r.slashed ? json_true() : json_false());
+    json_object_set_new(o, "source", json_string(r.source.c_str()));
+    json_object_set_new(o, "verified_at", json_integer(static_cast<json_int_t>(r.verified_at)));
+    json_array_append_new(stake, o);
+  }
+  json_object_set_new(root, "version", json_integer(2));
   json_object_set_new(root, "simple_records", arr);
   json_object_set_new(root, "audit", audit);
+  json_object_set_new(root, "stake_records", stake);
   char* text = json_dumps(root, JSON_COMPACT);
   std::string out = text ? text : "{}";
   if (text) free(text);
@@ -570,6 +639,7 @@ Result<void> AntiSybilRegistry::restore_json(const std::string& json_text) {
         return (v && json_is_integer(v)) ? static_cast<std::uint64_t>(json_integer_value(v)) : 0;
       };
       AntiSybilAuditEvent e;
+      e.seq = gi("seq");
       e.ts = gi("ts");
       e.context = gs("context");
       e.node_key = gs("node_key");
@@ -578,9 +648,38 @@ Result<void> AntiSybilRegistry::restore_json(const std::string& json_text) {
       e.risk_score = static_cast<std::uint32_t>(gi("risk_score"));
       e.signals = gs("signals");
       e.decision = gs("decision");
+      e.prev_hash = gs("prev_hash");
+      e.event_hash = gs("event_hash");
       audit_.push_back(std::move(e));
     }
     while (audit_.size() > cfg_.max_audit_events) audit_.pop_front();
+  }
+
+  stake_records_.clear();
+  json_t* stake = json_object_get(root, "stake_records");
+  if (json_is_array(stake)) {
+    const size_t sn = json_array_size(stake);
+    for (size_t i = 0; i < sn; ++i) {
+      json_t* o = json_array_get(stake, i);
+      if (!json_is_object(o)) continue;
+      auto gs = [&](const char* k) -> std::string { json_t* v=json_object_get(o,k); return (v&&json_is_string(v))?json_string_value(v):""; };
+      auto gi = [&](const char* k) -> std::uint64_t { json_t* v=json_object_get(o,k); return (v&&json_is_integer(v))?static_cast<std::uint64_t>(json_integer_value(v)):0; };
+      auto gb = [&](const char* k) -> bool { json_t* v=json_object_get(o,k); return v && json_is_true(v); };
+      StakeVerificationRecord r;
+      r.node_key = gs("node_key");
+      r.owner = gs("owner");
+      r.asset = gs("asset");
+      r.amount_atoms = gi("amount_atoms");
+      r.locked_until = gi("locked_until");
+      r.expires_at = gi("expires_at");
+      r.tx_ref = gs("tx_ref");
+      r.finality_confirmed = gb("finality_confirmed");
+      r.withdrawn = gb("withdrawn");
+      r.slashed = gb("slashed");
+      r.source = gs("source");
+      r.verified_at = gi("verified_at");
+      if (!r.node_key.empty()) stake_records_[r.node_key] = std::move(r);
+    }
   }
   json_decref(root);
   return Result<void>{};
