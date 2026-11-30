@@ -1259,7 +1259,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     {
       std::unique_lock<std::mutex> lk;
       if (anti_sybil_mu) lk = std::unique_lock<std::mutex>(*anti_sybil_mu);
-      (void)anti_sybil->register_simple(sp, now);
+      (void)anti_sybil->register_simple(sp, now, !source_ip.empty());
     }
     save_anti_sybil();
   };
@@ -3574,7 +3574,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         auto a = anti_sybil->assess_simple(sp, now);
         reject = anti_sybil_reject(req, a, "pool_register_worker");
         if (!reject) {
-          auto rr = anti_sybil->register_simple(sp, now);
+          auto rr = anti_sybil->register_simple(sp, now, !g_rpc_remote_ip.empty());
           if (!rr.ok()) reject = err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: " + rr.error().to_string());
         }
       }
@@ -3619,7 +3619,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
           if (!rc.ok()) {
             // unknown key: register minimally, then record
             sp.operator_key = req.params.count("operator_id") ? req.params.at("operator_id") : wit->second;
-            (void)anti_sybil->register_simple(sp, now);
+            (void)anti_sybil->register_simple(sp, now, !g_rpc_remote_ip.empty());
             (void)anti_sybil->record_contribution_by_key(wit->second, s.units);
           }
         }
@@ -3740,11 +3740,18 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       {"records", std::to_string(anti_sybil->size())},
       {"max_nodes_per_operator", std::to_string(cfg.max_nodes_per_operator)},
       {"max_nodes_per_endpoint_prefix", std::to_string(cfg.max_nodes_per_endpoint_prefix)},
+      {"max_nodes_per_wallet", std::to_string(cfg.max_nodes_per_wallet)},
+      {"max_registrations_per_endpoint_prefix_window", std::to_string(cfg.max_registrations_per_endpoint_prefix_window)},
+      {"endpoint_window_seconds", std::to_string(cfg.endpoint_window_seconds)},
+      {"max_endpoint_changes_per_node", std::to_string(cfg.max_endpoint_changes_per_node)},
       {"max_contribution_per_node", std::to_string(cfg.max_contribution_per_node)},
       {"max_contribution_per_operator", std::to_string(cfg.max_contribution_per_operator)},
       {"enforce_operator_cap", cfg.enforce_operator_cap ? "true" : "false"},
       {"enforce_endpoint_cap", cfg.enforce_endpoint_cap ? "true" : "false"},
+      {"enforce_wallet_cap", cfg.enforce_wallet_cap ? "true" : "false"},
+      {"enforce_endpoint_window_cap", cfg.enforce_endpoint_window_cap ? "true" : "false"},
       {"enforce_contribution_caps", cfg.enforce_contribution_caps ? "true" : "false"},
+      {"require_verified_identity_remote", cfg.require_verified_identity_remote ? "true" : "false"},
     });
   });
 
@@ -3836,7 +3843,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         auto a = anti_sybil->assess_simple(sp, now);
         reject = anti_sybil_reject(req, a, "submitpoievidence");
         if (!reject) {
-          (void)anti_sybil->register_simple(sp, now);
+          (void)anti_sybil->register_simple(sp, now, !g_rpc_remote_ip.empty());
           (void)anti_sybil->record_contribution_by_key(wit->second, s.units);
         }
       }
@@ -4387,7 +4394,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         auto a = anti_sybil->assess_simple(sp, now);
         reject = anti_sybil_reject(req, a, "poi_session_heartbeat");
         if (!reject) {
-          (void)anti_sybil->register_simple(sp, now);
+          (void)anti_sybil->register_simple(sp, now, !g_rpc_remote_ip.empty());
           const std::uint64_t unit_int = units > 0.0 ? static_cast<std::uint64_t>(units) : 0ULL;
           if (unit_int > 0) (void)anti_sybil->record_contribution_by_key(workerId, unit_int);
         }
@@ -4492,7 +4499,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         if (anti_sybil_mu) lk = std::unique_lock<std::mutex>(*anti_sybil_mu);
         auto a = anti_sybil->assess_simple(sp, now);
         reject = anti_sybil_reject(req, a, "poi_measurement_attest");
-        if (!reject) (void)anti_sybil->register_simple(sp, now);
+        if (!reject) (void)anti_sybil->register_simple(sp, now, !g_rpc_remote_ip.empty());
       }
       if (reject) return *reject;
       save_anti_sybil();
@@ -4584,7 +4591,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         auto a = anti_sybil->assess_simple(sp, now);
         reject = anti_sybil_reject(req, a, "startpoi");
         if (!reject) {
-          auto rr = anti_sybil->register_simple(sp, now);
+          auto rr = anti_sybil->register_simple(sp, now, !g_rpc_remote_ip.empty());
           if (!rr.ok()) reject = err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: " + rr.error().to_string());
         }
       }

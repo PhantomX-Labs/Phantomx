@@ -164,16 +164,30 @@ std::vector<SuspicionSignal> detect_collusion_signals(const std::vector<NodeIden
   return signals;
 }
 
-Result<void> AntiSybilRegistry::register_simple(const SimpleParticipant& p, std::uint64_t now) {
+Result<void> AntiSybilRegistry::register_simple(const SimpleParticipant& p, std::uint64_t now, bool remote) {
   if (p.node_key.empty()) return MakeError(ErrorCode::kInvalidArgument, "node_key required");
   if (p.operator_key.empty()) return MakeError(ErrorCode::kInvalidArgument, "operator_key required");
-  if (simple_records_.find(p.node_key) != simple_records_.end()) {
-    auto& rec = simple_records_[p.node_key];
+  if (cfg_.require_verified_identity_remote && remote && !p.verified) {
+    return MakeError(ErrorCode::kUnauthorized, "verified identity required for remote participant");
+  }
+
+  if (auto it = simple_records_.find(p.node_key); it != simple_records_.end()) {
+    auto& rec = it->second;
     const bool was_verified = rec.participant.verified;
     const std::string prev_pk = rec.participant.identity_pubkey_hex;
+    const std::string prev_ep = rec.participant.network_endpoint;
     rec.participant = p;
     if (was_verified) rec.participant.verified = true;
     if (rec.participant.identity_pubkey_hex.empty()) rec.participant.identity_pubkey_hex = prev_pk;
+    if (!prev_ep.empty() && !p.network_endpoint.empty() && endpoint_prefix(prev_ep) != endpoint_prefix(p.network_endpoint)) {
+      rec.endpoint_changes++;
+      if (rec.endpoint_changes > cfg_.max_endpoint_changes_per_node) {
+        rec.participant = it->second.participant; // keep old? no, better reject change
+      }
+    }
+    if (rec.endpoint_changes > cfg_.max_endpoint_changes_per_node) {
+      return MakeError(ErrorCode::kForbidden, "endpoint churn limit exceeded");
+    }
     rec.last_seen = now;
     return Result<void>{};
   }
@@ -199,6 +213,29 @@ Result<void> AntiSybilRegistry::register_simple(const SimpleParticipant& p, std:
     }
   }
 
+  if (cfg_.enforce_wallet_cap && !p.wallet_address.empty()) {
+    std::size_t wallet_count = 0;
+    for (const auto& [_, r] : simple_records_) {
+      if (!r.participant.wallet_address.empty() && r.participant.wallet_address == p.wallet_address) ++wallet_count;
+    }
+    if (wallet_count >= cfg_.max_nodes_per_wallet) {
+      return MakeError(ErrorCode::kInvalidArgument, "wallet node cap exceeded");
+    }
+  }
+
+  if (cfg_.enforce_endpoint_window_cap && !p.network_endpoint.empty() && cfg_.endpoint_window_seconds > 0) {
+    const auto prefix = endpoint_prefix(p.network_endpoint);
+    std::size_t recent = 0;
+    for (const auto& [_, r] : simple_records_) {
+      if (r.participant.network_endpoint.empty()) continue;
+      if (endpoint_prefix(r.participant.network_endpoint) != prefix) continue;
+      if (now >= r.participant.registered_at && (now - r.participant.registered_at) <= cfg_.endpoint_window_seconds) ++recent;
+    }
+    if (recent >= cfg_.max_registrations_per_endpoint_prefix_window) {
+      return MakeError(ErrorCode::kForbidden, "endpoint registration window cap exceeded");
+    }
+  }
+
   SimpleRecord rec;
   rec.participant = p;
   rec.participant.registered_at = p.registered_at ? p.registered_at : now;
@@ -214,11 +251,17 @@ AntiSybilAssessment AntiSybilRegistry::assess_simple(const SimpleParticipant& p,
   std::size_t same_operator = 0;
   std::size_t same_endpoint_prefix = 0;
   std::size_t same_wallet = 0;
+  std::size_t recent_endpoint_regs = 0;
   const auto prefix = endpoint_prefix(p.network_endpoint);
   for (const auto& [k, r] : simple_records_) {
     if (k == p.node_key) continue;
     if (!p.operator_key.empty() && r.participant.operator_key == p.operator_key) ++same_operator;
-    if (!prefix.empty() && !r.participant.network_endpoint.empty() && endpoint_prefix(r.participant.network_endpoint) == prefix) ++same_endpoint_prefix;
+    if (!prefix.empty() && !r.participant.network_endpoint.empty() && endpoint_prefix(r.participant.network_endpoint) == prefix) {
+      ++same_endpoint_prefix;
+      if (cfg_.endpoint_window_seconds > 0 && now >= r.participant.registered_at && (now - r.participant.registered_at) <= cfg_.endpoint_window_seconds) {
+        ++recent_endpoint_regs;
+      }
+    }
     if (!p.wallet_address.empty() && !r.participant.wallet_address.empty() && r.participant.wallet_address == p.wallet_address) ++same_wallet;
   }
   if (cfg_.enforce_operator_cap && same_operator + 1 > cfg_.max_nodes_per_operator) {
@@ -227,8 +270,16 @@ AntiSybilAssessment AntiSybilRegistry::assess_simple(const SimpleParticipant& p,
   if (cfg_.enforce_endpoint_cap && !prefix.empty() && same_endpoint_prefix + 1 > cfg_.max_nodes_per_endpoint_prefix) {
     a.signals.push_back({"endpoint_diversity", "too many nodes from same endpoint prefix", 60});
   }
-  if (same_wallet > 0) {
+  if (cfg_.enforce_endpoint_window_cap && !prefix.empty() && recent_endpoint_regs + 1 > cfg_.max_registrations_per_endpoint_prefix_window) {
+    a.signals.push_back({"endpoint_window_cap", "too many registrations from endpoint prefix in time window", 70});
+  }
+  if (cfg_.enforce_wallet_cap && !p.wallet_address.empty() && same_wallet + 1 > cfg_.max_nodes_per_wallet) {
+    a.signals.push_back({"wallet_cap", "too many nodes for wallet address", 75});
+  } else if (same_wallet > 0) {
     a.signals.push_back({"wallet_reuse", "wallet address reused across nodes (signal)", 35});
+  }
+  if (cfg_.require_verified_identity_remote && !p.verified) {
+    a.signals.push_back({"unverified_identity", "remote participant identity is not cryptographically verified", 70});
   }
 
   std::uint64_t op_units = 0;
@@ -240,6 +291,9 @@ AntiSybilAssessment AntiSybilRegistry::assess_simple(const SimpleParticipant& p,
     if (cfg_.enforce_contribution_caps && it->second.contribution_units > cfg_.max_contribution_per_node) {
       a.signals.push_back({"contribution_cap_node", "node contribution cap exceeded", 60});
     }
+    if (it->second.endpoint_changes > cfg_.max_endpoint_changes_per_node) {
+      a.signals.push_back({"endpoint_churn", "node changed endpoint prefix too many times", 70});
+    }
   }
   if (cfg_.enforce_contribution_caps && op_units > cfg_.max_contribution_per_operator) {
     a.signals.push_back({"contribution_cap_operator", "operator contribution cap exceeded", 65});
@@ -249,7 +303,6 @@ AntiSybilAssessment AntiSybilRegistry::assess_simple(const SimpleParticipant& p,
   for (const auto& s : a.signals) risk = std::min<std::uint32_t>(100, risk + s.severity / 2);
   a.risk_score = risk;
   a.allow_contribution = risk < 70;
-  (void)now;
   return a;
 }
 
@@ -276,6 +329,7 @@ std::string AntiSybilRegistry::snapshot_json() const {
     json_object_set_new(o, "registered_at", json_integer(static_cast<json_int_t>(r.participant.registered_at)));
     json_object_set_new(o, "last_seen", json_integer(static_cast<json_int_t>(r.last_seen)));
     json_object_set_new(o, "contribution_units", json_integer(static_cast<json_int_t>(r.contribution_units)));
+    json_object_set_new(o, "endpoint_changes", json_integer(static_cast<json_int_t>(r.endpoint_changes)));
     json_object_set_new(o, "suspended", r.suspended ? json_true() : json_false());
     json_object_set_new(o, "verified", r.participant.verified ? json_true() : json_false());
     json_object_set_new(o, "identity_pubkey_hex", json_string(r.participant.identity_pubkey_hex.c_str()));
@@ -318,6 +372,7 @@ Result<void> AntiSybilRegistry::restore_json(const std::string& json_text) {
     r.participant.registered_at = gi("registered_at");
     r.last_seen = gi("last_seen");
     r.contribution_units = gi("contribution_units");
+    r.endpoint_changes = static_cast<std::uint32_t>(gi("endpoint_changes"));
     json_t* sus = json_object_get(o, "suspended");
     r.suspended = sus && json_is_true(sus);
     json_t* ver = json_object_get(o, "verified");

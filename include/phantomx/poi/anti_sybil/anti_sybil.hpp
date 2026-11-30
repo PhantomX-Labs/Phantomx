@@ -35,13 +35,20 @@ struct AntiSybilAssessment {
 struct AntiSybilConfig {
   std::size_t max_nodes_per_operator = 5;
   std::size_t max_nodes_per_endpoint_prefix = 10;
+  std::size_t max_nodes_per_wallet = 3;
+  std::size_t max_registrations_per_endpoint_prefix_window = 10;
+  std::uint64_t endpoint_window_seconds = 3600;
+  std::uint32_t max_endpoint_changes_per_node = 5;
   std::uint64_t max_contribution_per_operator = 100000;
   std::uint64_t max_contribution_per_node = 25000;
   std::uint64_t evidence_max_age_seconds = 3600;
   std::uint64_t identity_max_age_seconds = 86400 * 30;
   bool enforce_endpoint_cap = true;
   bool enforce_operator_cap = true;
+  bool enforce_wallet_cap = true;
+  bool enforce_endpoint_window_cap = true;
   bool enforce_contribution_caps = true;
+  bool require_verified_identity_remote = false;
 };
 
 struct SimpleParticipant {
@@ -68,7 +75,7 @@ class AntiSybilRegistry {
 
   // Lightweight enforcement for RPC/pool paths where full NodeIdentity
   // signatures are not available. Keys are stable string identifiers.
-  [[nodiscard]] Result<void> register_simple(const SimpleParticipant& p, std::uint64_t now);
+  [[nodiscard]] Result<void> register_simple(const SimpleParticipant& p, std::uint64_t now, bool remote = false);
   [[nodiscard]] AntiSybilAssessment assess_simple(const SimpleParticipant& p, std::uint64_t now) const;
   [[nodiscard]] Result<void> record_contribution_by_key(const std::string& node_key, std::uint64_t units);
   [[nodiscard]] bool has_simple_key(const std::string& node_key) const;
@@ -85,6 +92,7 @@ class AntiSybilRegistry {
     SimpleParticipant participant;
     std::uint64_t last_seen = 0;
     std::uint64_t contribution_units = 0;
+    std::uint32_t endpoint_changes = 0;
     bool suspended = false;
   };
 

@@ -316,11 +316,18 @@ int main(int argc, char* argv[]) {
   phantomx::poi::AntiSybilConfig anti_sybil_cfg;
   try { anti_sybil_cfg.max_nodes_per_operator = std::max<std::size_t>(1, static_cast<std::size_t>(std::stoull(cfg_or("anti_sybil.max_nodes_per_operator", "5")))); } catch (...) {}
   try { anti_sybil_cfg.max_nodes_per_endpoint_prefix = std::max<std::size_t>(1, static_cast<std::size_t>(std::stoull(cfg_or("anti_sybil.max_nodes_per_endpoint_prefix", "10")))); } catch (...) {}
+  try { anti_sybil_cfg.max_nodes_per_wallet = std::max<std::size_t>(1, static_cast<std::size_t>(std::stoull(cfg_or("anti_sybil.max_nodes_per_wallet", "3")))); } catch (...) {}
+  try { anti_sybil_cfg.max_registrations_per_endpoint_prefix_window = std::max<std::size_t>(1, static_cast<std::size_t>(std::stoull(cfg_or("anti_sybil.max_registrations_per_endpoint_prefix_window", "10")))); } catch (...) {}
+  try { anti_sybil_cfg.endpoint_window_seconds = std::max<std::uint64_t>(60, std::stoull(cfg_or("anti_sybil.endpoint_window_seconds", "3600"))); } catch (...) {}
+  try { anti_sybil_cfg.max_endpoint_changes_per_node = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::stoul(cfg_or("anti_sybil.max_endpoint_changes_per_node", "5")))); } catch (...) {}
   try { anti_sybil_cfg.max_contribution_per_node = std::max<std::uint64_t>(1, std::stoull(cfg_or("anti_sybil.max_contribution_per_node", "25000"))); } catch (...) {}
   try { anti_sybil_cfg.max_contribution_per_operator = std::max<std::uint64_t>(1, std::stoull(cfg_or("anti_sybil.max_contribution_per_operator", "100000"))); } catch (...) {}
   anti_sybil_cfg.enforce_operator_cap = cfg_bool("anti_sybil.enforce_operator_cap", true);
   anti_sybil_cfg.enforce_endpoint_cap = cfg_bool("anti_sybil.enforce_endpoint_cap", true);
+  anti_sybil_cfg.enforce_wallet_cap = cfg_bool("anti_sybil.enforce_wallet_cap", true);
+  anti_sybil_cfg.enforce_endpoint_window_cap = cfg_bool("anti_sybil.enforce_endpoint_window_cap", true);
   anti_sybil_cfg.enforce_contribution_caps = cfg_bool("anti_sybil.enforce_contribution_caps", true);
+  anti_sybil_cfg.require_verified_identity_remote = cfg_bool("anti_sybil.require_verified_identity_remote", false);
   phantomx::poi::AntiSybilRegistry anti_sybil_registry(anti_sybil_cfg);
   std::mutex anti_sybil_mu;
   const std::string anti_sybil_path = (datadir / "anti_sybil.json").string();
