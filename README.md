@@ -8,11 +8,11 @@ Independent Layer 1 blockchain where pool-authorized Proof of Internet (PoI) wor
 
 PhantomX (PHX) is a C++20 Layer 1 blockchain with a transparent UTXO ledger, 60-second target blocks, bech32m addresses, 8-decimal PHX accounting, zero premine, and a 105,000,000 PHX maximum supply. Production block creation is fail-closed: a block is produced only from a live, authorized pool session with verified contribution evidence, verifier attestations, an aggregator certificate, and a BFT finalization stamp. Local and daemon-only production paths are disabled.
 
-PoI measurement is pool-observed, MAC-authenticated, sampled every 60 seconds, and treated as fresh for 180 seconds. Live PoI Power is the sum of `min(download, upload)` across online workers with fresh verified samples, displayed in binary units. Declared capacity is configuration/scoring evidence only, `PoI Threshold` is `not_available`, and cumulative counters remain internal/Qt accounting rather than public live speed. Workers unseen for more than five minutes disappear from public rosters and counts, but they remain in accounting for already-earned rewards.
+PoI measurement is pool-observed and MAC-authenticated. Work submissions and heartbeats may run every 60 seconds, but verified pool-observed samples refresh every 150 seconds and are treated as fresh for 180 seconds. Live PoI Power is the sum of `min(download, upload)` across online workers with fresh verified samples, displayed in binary units. Declared capacity is configuration-only and is never live throughput or PoI Power; `PoI Threshold` is `not_available`, and cumulative counters remain internal/Qt accounting rather than public live speed. Workers unseen for more than five minutes disappear from public rosters and counts, but they remain in accounting for already-earned rewards.
 
 Rewards are 90% to PoI contributors and 10% to verifiers, with no pool subsidy. The verifier share is paid directly by the Core coinbase; the pool broadcasts one batched `sendmany` per 10-minute cycle for matured contributor rewards after 100 confirmations. Fee targets 2/4/6 change broadcast priority only. Payment history distinguishes successful on-chain payments from failed audit attempts; malformed reward addresses never enter a batch.
 
-The explorer reads only official Core RPC and the indexer DB derived from it. It renders Core-verified PoI/latency fields, finality binding, observable transaction attribution, and explicit `not_available` reasons instead of fabricated values. All natural-language documentation and UI text are English-only. The deployment target is `https://explorer.phantomx.biz.id/`; public rollout still requires host/proxy repair, public service endpoints, production secrets, and replacement of development verifier/aggregator keys.
+The explorer reads only official Core RPC and the indexer DB derived from it. It renders Core-verified PoI/latency fields, finality binding, observable transaction attribution, and explicit `not_available` reasons instead of fabricated values. All natural-language documentation and UI text are English-only. The owner-confirmed testnet deployment is **READY**. Public production/mainnet rollout still requires host/proxy repair, public service endpoints, production secrets, and replacement of development verifier/aggregator keys. Public exposure is a separate deployment gate; see `docs/CURRENT_STATUS.md`.
 
 ## Core Features
 
@@ -59,7 +59,7 @@ See `docs/BUILDING.md` for platform-specific instructions.
 
 ## Project Status
 
-Active development. Local Core, MiningPool, explorer, and Qt builds/tests and end-to-end checks are green in the current working tree. Public/mainnet deployment is not complete: the target host still needs proxy repair, public Core/pool endpoints, production secrets and independent verifier keys, plus completed audits and adversarial testing before any security claim.
+Active development. Owner-confirmed status is TESTNET **GO / READY**, VPS **UNFROZEN**, deployment **READY**; mainnet remains **NO-GO**. Local Core, MiningPool, explorer, and Qt builds/tests and end-to-end checks are green in the current working tree. Public production/mainnet deployment is not complete: the target host still needs proxy repair, public Core/pool endpoints, production secrets and independent verifier keys, plus completed audits and adversarial testing before any security claim. See `docs/CURRENT_STATUS.md`.
 
 ## Documentation
 

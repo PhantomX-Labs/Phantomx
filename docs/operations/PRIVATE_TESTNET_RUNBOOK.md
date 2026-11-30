@@ -7,6 +7,15 @@
 **Scope:** Isolated private testnet, 4 validators, single-site, localhost RPC.  
 **Status:** VPS UNFROZEN / READY — runbook validation evidence recorded.
 
+## Current PoI verification harness
+
+The isolated VPS runbook above is separate from the local PoI verification harness described in `docs/CURRENT_STATUS.md`:
+
+- PhantomX Core regtest RPC: `http://127.0.0.1:18740`, started with `PHANTOMX_POI_MASTER_CONF=$POI_MASTER_CONF`.
+- MiningPool: dashboard at `http://127.0.0.1:3000`, started with `POOL_CONFIG=$POOL_CONFIG`.
+- Gateway dashboard: `http://127.0.0.1:8080/`.
+- `speedtest.allow_private_clients: true` is local-harness only. Public pools must keep it `false`.
+
 ## Prerequisites
 - Build: `cmake --build build-ubuntu -j6` (EXIT=0).
 - Binary SHA256: `ddf86a22156a728e2cad3937aea40e01fefa64e9e9f64457ccbc26f7b17a1e2a`.
@@ -91,6 +100,6 @@ pkill -f phantomxd  # or kill individual PIDs
 
 ## Limitations
 - VPS deployment is authorized and recorded as UNFROZEN / READY; owner status is TESTNET GO.
-- Pool out of scope.
+- Pool out of scope for the initial isolated VPS testnet; see `docs/CURRENT_STATUS.md` for the separate local regtest pool/gateway verification harness.
 - Single-site failure not tolerated (accepted limitation).
 - OS-level isolation not proven.

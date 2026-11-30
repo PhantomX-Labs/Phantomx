@@ -1,3 +1,6 @@
+<!-- CURRENT-STATUS-2026-11-30 -->
+> **CURRENT STATUS (2026-11-30):** TESTNET **GO**, VPS **UNFROZEN**, and deployment **READY** (owner-confirmed). Older "NO-GO / FROZEN / NOT READY" text below is historical evidence and superseded. Mainnet remains **NO-GO**. Public exposure is a separate deployment gate. See `docs/CURRENT_STATUS.md`.
+
 # PhantomX — Action / Change Log
 
 > **NOTE (PoI+Verifier removed):** PhantomX consensus/finality has moved to **PoI + Verifier attestation**. Any remaining PoI+Verifier/verifier wording in this document is historical and must not be used to reintroduce PoI+Verifier.
@@ -12,6 +15,70 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 - **Reason/Request**
 - **Files changed**
 - **Verification**
+
+---
+
+## 2026-11-30 — Working API Explorer and rendered contract template
+
+- **Time (UTC):** 2026-11-30T10:40:23Z
+- **Action:**
+  - Added a server-rendered API Explorer at `GET /api/explorer`, generated directly from the running pool's `/api/docs` OpenAPI object. It lists every method, path, summary, parameter, and response code with a local filter; no endpoint is mocked or hardcoded separately.
+  - Browser requests for `/api/docs` that accept HTML now receive the same rendered template, while API clients keep the JSON contract. `GET /api/docs?format=json` forces JSON regardless of `Accept`.
+  - Replaced the Next.js `<Link>` on the Getting Started "API Reference" card with a plain anchor and pointed it to `/api/explorer`, plus a separate JSON link. This removes the client-side router fallback that produced the 404 the user reported.
+  - Mirrored the backend route, contract entries, test expectations, and dashboard links in `poi-pool`.
+  - Added a static Explorer API template at `explorer/frontend/public/api-explorer.html` and changed the Explorer nav "API" item to open it. It prefers the live `/api/docs` contract and falls back to a bundled snapshot generated from the same backend source, so the template still renders when the live endpoint is unavailable. The legacy `#/api` SPA route now performs the same redirect instead of attempting a client fetch that could 404.
+- **Reason/Request:** User reported that clicking the API explorer still returned 404 and asked for a real redirect plus a genuine rendered template.
+- **Files changed:** `MiningPool/lib/api-explorer.js` (new), `MiningPool/lib/dashboard.js`, `MiningPool/lib/api-docs.js`, `MiningPool/test/api-docs.test.js`, `MiningPool/web/app/getting-started/page.tsx`, `MiningPool/docs/API.md`; mirrored changes in `poi-pool`; `explorer/frontend/public/api-explorer.html` (new), `explorer/frontend/public/api-snapshot.json` (new), `explorer/frontend/public/index.html`, `explorer/docs/EXPLORER_FRONTEND.md`; `Phantomx/docs/CURRENT_STATUS.md` and `Phantomx/docs/CHANGELOG_ACTIONS.md`. No Phantomx blockchain consensus, chain, validation, mining, or core source was changed.
+- **Verification:** `npm test` passed in both `MiningPool` and `poi-pool`, including the updated API-docs contract test. `next build` passed for both web apps; the Explorer frontend build produced `api-explorer.html` and `api-snapshot.json`. Live HTTP checks: `/api/explorer` and HTML-accepting `/api/docs` returned `200 text/html` with the rendered endpoint table; default `/api/docs` and `/api/docs?format=json` returned `200 application/json`; `/getting-started` contained plain anchors for both API links. The static Explorer page and snapshot returned 200 from the built dist. Gateway stayed `registered` with verified PoI Power; auto producer continued through finalized block 177 with two accepted attestations. No commits or pushes were made.
+
+---
+
+## 2026-11-30 — Docs sweep and owner-confirmation provenance
+
+- **Time (UTC):** 2026-11-30T09:41:30Z
+- **Action:**
+  - Added section Y.1 to `PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` with the owner's verbatim 2026-11-30 confirmation and a note that no separate signed artifact was supplied.
+  - Added the standard current-status banner to seven legacy `TV_*`/private-testnet security reports and to the mining-path consensus plan.
+  - Reconciled `RELEASE_CHECKLIST.md`, `PHANTOMX_PROTOCOL_SECURITY_SPEC.md`, `TESTNET_GUIDE.md`, the root README, monitoring README, and decision packages so owner-confirmed testnet READY, separate public exposure, and mainnet NO-GO are distinct statements.
+  - Clarified PoI Power semantics: verified pool-observed `min(download, upload)` only; declared capacity is configuration-only; 150-second refresh inside a 180-second TTL; Current Effort only from finalized pool blocks.
+  - Corrected pool docs to describe the local regtest harness, read-only PoI RPC validation, environment-variable credentials/config paths, and local-only `allow_private_clients: true`.
+  - Preserved the verbatim Android/iOS/terminal correction in `docs/TECHNICAL_DECISIONS.md` and `ESP32-Miner/SUMMARY.md`.
+  - Added the local PoI harness section to the private testnet runbook and fixed the broken cross-repo POOL_PROTOCOL link.
+- **Reason/Request:** User requested a docs sweep and provenance after the remaining-gap audit.
+- **Files changed:** Phantomx documentation plus `MiningPool/docs`, `poi-pool/docs`, and `ESP32-Miner` documentation. No blockchain consensus, chain, validation, or mining source was changed.
+- **Verification:** `git diff --check` clean in all four repositories; `git diff --name-only -- src consensus chain validation mining include` empty in Phantomx; cross-repo link target confirmed present.
+
+---
+
+## 2026-11-30 — Dashboard honesty, harness secrets, and producer backoff
+
+- **Time (UTC):** 2026-11-30T09:56:24Z
+- **Action:**
+  - Gateway `/api/gateway/status` now mirrors only pool/Core-authoritative `poi_power_display`, `poi_measurement_status`, `poi_measurement_ts`, and `current_effort` from `/api/status`; it never computes local PoI Power or effort.
+  - Browser dashboard shows `PoI Power` only for a verified fresh pool/Core sample and `Current Effort` only from finalized pool blocks; both otherwise read `Not Available`. Local download/upload estimates remain labeled as local estimates.
+  - Local producer harness now binds the heartbeat to the accepted share whose deterministic `subject_id` and `worker_contribution_root` match the canonical certificate. It pre-verifies the certificate and recomputes Core's I5 best-per-pool choice (verifier votes, certificate id, hash) on every attempt instead of reusing a stale live session certificate. It no longer probes wrong evidence; a failed Core heartbeat calls `clear_poi_session()` and wipes valid measurements.
+  - Auto producer logs a compact failure summary, suppresses duplicate tracebacks, and backs off repeated identical failures.
+  - Core harness was restarted with `PHANTOMX_ADMIN_TOKEN` so pool admin-token calls are accepted; the RPC token was removed from the process command line because `core.conf` already supplies it.
+  - Stopped the stale 99.6% CPU orphan `python3 -` process and restricted harness configs, keys, scripts, and logs to mode `600`/directories to `700`.
+  - Added gitignore rules for pool runtime state, generated dashboard snapshots, local logs, and editor settings, and confirmed nothing is staged in any repository.
+- **Reason/Request:** User requested dashboard honesty, commit hygiene, secrets, and runtime harness bug follow-up after the audit.
+- **Files changed:** `ESP32-Miner/gateway/poi_gateway.py`, `ESP32-Miner/browser/index.html`, `ESP32-Miner/gateway/README.md`, `ESP32-Miner/browser/README.md`, `MiningPool/.gitignore`, `poi-pool/.gitignore`, and temporary `/tmp/opencode/phx-live-poi` harness scripts/configs. No Phantomx blockchain consensus, chain, validation, mining, or core source was changed.
+- **Verification:** `py_compile` passed for gateway, terminal client, producer, and auto producer; extracted browser JavaScript passed `node --check`. Live gateway status returned `poi_power_display=26.294 MiB/s`, `poi_measurement_status=verified`, and finalized-block `current_effort`. Manual producer heartbeat returned `authorized` and produced/finalized blocks 133 and 135; the restarted auto producer produced blocks 134 and 136-137 with both attestations accepted and no repeated failure after the I5 fix. No new commits or pushes were made.
+
+---
+
+## 2026-11-30 — Pool-side Core session bridge and public-bind guard
+
+- **Time (UTC):** 2026-11-30T10:12:02Z
+- **Action:**
+  - MiningPool now owns the Core liveness/session bridge: `/api/poi/register` refreshes a Core participant and `/api/poi/submit` calls `startpoi` then `poi_session_heartbeat` only after its own certificate verification succeeds. Submit responses expose `core_participant` and `core_session`. ESP32, CLI, browser, and gateway clients still know only `POOL_DOMAIN`.
+  - Added optional `verification.core_identity_seed_hex` / `PHX_CORE_IDENTITY_SEED_HEX` for a real Ed25519 Core identity bound to the pool reward address. The isolated harness instead uses Core's explicit `PHANTOMX_POI_ALLOW_UNSIGNED_IDENTITY=1` switch; public deployments must not enable it.
+  - Added config-load guards in `MiningPool` and `poi-pool`: `speedtest.allow_private_clients` (or `PHX_SPEEDTEST_ALLOW_PRIVATE=true`) is rejected when `dashboard.host` or `stratum.host` is not loopback.
+  - Removed the live gateway's `POOL_TLS_VERIFY=False` override; loopback uses HTTP while the source default for non-loopback pools remains TLS verification enabled.
+  - Documented the authoritative `pool_session_epoch` versus legacy `getpoiinfo.epoch="1"` semantics, the unchanged global `clear_poi_session()` residual risk, and the harness-only verifier eligibility setting in `docs/CURRENT_STATUS.md`.
+- **Reason/Request:** User listed the remaining runtime gaps after the dashboard/harness fix and asked for them to be resolved or explicitly scoped.
+- **Files changed:** `MiningPool/lib/dashboard.js`, `MiningPool/lib/config.js`, `MiningPool/README.md`, `MiningPool/docs/API.md`, `MiningPool/.env.example`, `poi-pool/lib/config.js`, `poi-pool/docs/API.md`, `poi-pool/.env.example`, `ESP32-Miner/SUMMARY.md`, `Phantomx/docs/CURRENT_STATUS.md`, `Phantomx/docs/CHANGELOG_ACTIONS.md`, and temporary `/tmp/opencode` harness launchers/configs. No Phantomx blockchain consensus, chain, validation, mining, or core source was changed.
+- **Verification:** `node --check` passed for all changed pool files; `py_compile` passed for the gateway launcher, producer, and auto producer. `npm test` passed in both `MiningPool` and `poi-pool`. The guard accepted the loopback harness config and rejected a synthetic public-bind config. Live `/api/poi/register` returned `core_participant.status=running`; live `/api/poi/submit` returned `verification.status=verified`, `core_participant.status=running`, and `core_session.status=authorized`. Core `getpoiinfo` showed `pool_session_authorized=true`, `pool_session_epoch=2993389`, `poi_power_display=26.337 MiB/s`, and `measurement_status=pool_verified`. Auto producer continued with finalized blocks 146-148, each with two accepted attestations. `git diff --check` is clean in all four repositories and the Phantomx core source diff is empty. No commits or pushes were made.
 
 ---
 
@@ -73,7 +140,7 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 
 - **Time (UTC):** 2026-11-27T14:22:47Z
 - **Action:**
-  - Updated `deploy/testnet/README.md` from `DRAFT / NOT VERIFIED` to `DEPLOYED AND TESTNET GO AUTHORIZED (owner, 2026-11-27)`, with the executed-evidence summary and owner-accepted residual gaps from `docs/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` section Y. Public exposure remains NOT AUTHORIZED.
+  - Updated `deploy/testnet/README.md` from `DRAFT / NOT VERIFIED` to `DEPLOYED AND TESTNET GO AUTHORIZED (owner, 2026-11-27)`, with the executed-evidence summary and owner-accepted residual gaps from `docs/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` section Y. Public exposure is a separate deployment gate; the current owner confirmation is recorded in section Y.1.
   - Updated `deploy/testnet/monitoring/README.md` from draft to `ACTIVE`, recording 56 samples with 0 critical and 0 warning alerts.
   - Translated the remaining Indonesian user-facing Qt strings into English:
     - PoI status section headers: `Connection`, `Performance`, `Configuration`. The matching `rowsFor()` keys were changed to the same English group names already emitted by `WalletBridge`, so these sections now display their existing rows.

@@ -8,7 +8,7 @@
 **Baseline:** HEAD `d094596549a53eb0695527df06729eca41e737e9`, branch `encryption`, dirty 115.  
 **Post-fix binary (exec7b):** SHA256 `489a1bcdb403d0aa94aa1100b1980ca191e61fa63563c22b93c5aa6298379293`.  
 **Historical plan verdict (2026-11-26):** TESTNET NO-GO. VPS FROZEN. TB-001 OPEN/BLOCKED.
-**Current status:** TESTNET GO AUTHORIZED by owner on 2026-11-27. See `PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` section Y and `deploy/testnet/README.md`. Public exposure remains NOT AUTHORIZED; mainnet remains NO-GO.
+**Current status (2026-11-30):** TESTNET **GO / READY**, VPS **UNFROZEN**, deployment **READY** (owner-confirmed in `PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` §Y.1). Public exposure is a separate deployment gate; mainnet remains **NO-GO**.
 
 ---
 

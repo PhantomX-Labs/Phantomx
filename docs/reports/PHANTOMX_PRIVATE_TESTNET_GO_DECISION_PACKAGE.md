@@ -12,7 +12,7 @@
 
 ## 1. Executive summary
 
-PHANTOMX has completed significant technical remediation (Alternative F SQLite fix, P2P dedup, network identity wiring, RPC validation, partition isolation proof, PoI relay verification). TB-023 is CLOSED. At the 2026-11-26 plan date, multiple gates remained PARTIAL or OPEN and several owner decisions were outstanding. **Historical recommendation: PRIVATE TESTNET GO NOT recommended at that time.** Current status: owner authorized TESTNET GO on 2026-11-27 with documented residual gaps; public exposure remains NOT AUTHORIZED.
+PHANTOMX has completed significant technical remediation (Alternative F SQLite fix, P2P dedup, network identity wiring, RPC validation, partition isolation proof, PoI relay verification). TB-023 is CLOSED. At the 2026-11-26 plan date, multiple gates remained PARTIAL or OPEN and several owner decisions were outstanding. **Historical recommendation: PRIVATE TESTNET GO NOT recommended at that time.** Current status (2026-11-30): TESTNET GO / READY, VPS UNFROZEN, deployment READY with documented residual gaps (owner confirmation in `PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` §Y.1). Public exposure is a separate deployment gate; mainnet remains NO-GO.
 
 ## 2. Trusted baseline and Git incident
 

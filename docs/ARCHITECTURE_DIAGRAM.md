@@ -23,7 +23,7 @@ flowchart TB
     subgraph Clients["Clients"]
         CLI["Native CLI"]
         QT["Qt Desktop"]
-        MOB["Mobile Wallet"]
+        MOB["Mobile Wallet (planned/skeleton)"]
     end
 
     subgraph Interfaces["Interfaces"]

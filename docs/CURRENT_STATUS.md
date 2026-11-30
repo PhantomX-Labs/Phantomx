@@ -4,7 +4,7 @@ This is the authoritative status summary for the current PhantomX PoI worker
 verification. Older reports that say `TESTNET NO-GO`, `VPS FROZEN`, or
 `NOT READY` are point-in-time evidence from before 2026-11-27 and are retained
 as history; they are superseded by the owner decision recorded in
-`docs/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` section Y.
+`docs/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` section Y.1.
 
 ## Release decisions
 
@@ -19,6 +19,10 @@ as history; they are superseded by the owner decision recorded in
 
 - PhantomX Core regtest RPC: `http://127.0.0.1:18740`. Core must be started with
   `PHANTOMX_POI_MASTER_CONF=/tmp/opencode/phx-live-poi/poi-master.conf`.
+  The isolated harness additionally sets `PHANTOMX_ADMIN_TOKEN` and
+  `PHANTOMX_POI_ALLOW_UNSIGNED_IDENTITY=1` so the pool can refresh a Core
+  participant without a wallet private key. Neither variable is a public
+  deployment setting.
 - MiningPool: `node /home/ubuntu/Documents/GitHub/MiningPool/bin/pool.js start --foreground`
   with `POOL_CONFIG=/tmp/opencode/phx-live-poi/pool.yaml`, dashboard at
   `http://127.0.0.1:3000`.
@@ -29,26 +33,46 @@ as history; they are superseded by the owner decision recorded in
   chain every 150000 ms, paced over 1.2 s with 64 × 1 MiB uploads, inside Core's
   180-second sample TTL.
 
+## Runtime gates and residual scope
+
+| Item | Current handling |
+|---|---|
+| Worker-side `poi_session_heartbeat` | Not used. ESP32, CLI, browser, and gateway clients know only `POOL_DOMAIN`. MiningPool refreshes the Core participant on `/api/poi/register` and sends `poi_session_heartbeat` on `/api/poi/submit` only after `ensureCertificate()` succeeds. Submit responses expose `core_participant`/`core_session` status. |
+| Core `clear_poi_session()` on a failed heartbeat | Core source is unchanged. The pool never probes unverified evidence; a non-running participant or failed liveness refresh prevents the heartbeat call entirely. The global-clear behavior remains a Core-level residual risk for any future invalid heartbeat. |
+| `verifier.eligibility_enforcement=false` | Present only in the local `poi-master.conf`. Public testnet and public pools must enable verifier eligibility enforcement; it is not a readiness waiver. |
+| `POOL_TLS_VERIFY=False` | Removed from the live gateway launcher. Gateway source keeps `POOL_TLS_VERIFY = True`; loopback `127.0.0.1:3000` uses HTTP, while non-loopback pools use HTTPS with verification. Disabling verification is never a public setting. |
+| `getpoiinfo.epoch="1"` vs wall-clock session epoch | `epoch` is a legacy display field. Authoritative values are `pool_session_epoch` and the certificate/share epoch (currently wall-clock-derived). Dashboards must use those fields; they must not use `epoch` for freshness or reward logic. |
+| Private `allow_private_clients: true` | Local harness only. MiningPool config loading now refuses to start when that flag is combined with a non-loopback `dashboard.host` or `stratum.host`. Public pools must keep it `false`. |
+
 ## Observed at the latest check
 
-Snapshot: 2026-11-30 08:58 UTC. Values change with each accepted pool-observed
-measurement; the important stable facts are `verified` and `active_workers=1`.
+Snapshot: 2026-11-30 10:42 UTC. Values change with each accepted pool-observed
+measurement; the important stable facts are `verified`, `active_workers=1`, and
+a live authorized Core pool session.
 
 - Pool `/api/status`: `mode=proof_of_internet`, `poi_measurement_status=verified`,
-  `poi_power_display=26.251 MiB/s` (recent accepted samples were 25–26 MiB/s),
+  `poi_power_display=26.359 MiB/s` (recent accepted samples are 26 MiB/s),
   `poi_active_workers=1` (gateway worker).
 - Gateway speedtest: `accepted`; the pool counts the bytes, and Core accepted the
   attestation when that sample was submitted.
-- Core `getpoiinfo`: `status=running`, but the Core-side session/sample has aged
-  out in this snapshot: `pool_session_authorized=false`,
-  `measurement_status=not_available`,
-  `measurement_reason="No active worker has a fresh pool-verified throughput sample."`
-  The pool-side measurement stays fresh; an active worker session must refresh
-  the Core-side attestation before `getpoiinfo` reports a fresh value again.
+- Core `getpoiinfo`: `status=running`, `pool_session_authorized=true`,
+  `pool_session_epoch=2993392`, `poi_power_display=26.359 MiB/s`,
+  `measurement_status=pool_verified`. The pool-side Core session bridge keeps
+  both pool and Core views fresh instead of letting the Core-side sample age out.
+- Pool-side Core bridge: `/api/poi/register` returned
+  `core_participant.status=running`; `/api/poi/submit` returned
+  `verification.status=verified`, `core_participant.status=running`, and
+  `core_session.status=authorized`. The participant identity mode is explicitly
+  `unsigned_local_harness` and is not a public deployment setting.
+- API Explorer: `GET /api/explorer` and browser requests to `GET /api/docs` now
+  return a self-contained rendered HTML template built from the running pool's
+  contract. The Getting Started link uses a plain anchor so it performs a real
+  backend navigation instead of a Next.js client-side 404. JSON clients keep the
+  unchanged `/api/docs` contract and can force it with `?format=json`.
 - Auto block producer: finalized blocks continue to be accepted (latest observed
-  height `115`) with two accepted attestations. Occasional retries occur with
-  `aggregator certificate evidence does not match pool session evidence` or
-  canonical candidate mismatches before a successful attempt.
+  height `177`) with two accepted attestations. The former evidence-mismatch
+  retries are gone after binding the heartbeat to the deterministic certificate
+  share and recomputing Core's I5 canonical choice on every attempt.
 - Qt wallet proof run: `startpoi ok=true`, `pool_register`, pool speedtest
   `matched`, `poi_session_heartbeat ok=true`, `pool_session_authorized`, with
   8 shares / 253 units at the last full check. The run was stopped after
@@ -77,11 +101,11 @@ measurement; the important stable facts are `verified` and `active_workers=1`.
   - `/home/ubuntu/.phantomx/regtest/qt-wallet.ini` is absent.
 - `MiningPool` and `poi-pool` changes are pool-side API, dashboard/speedtest, and
   documentation changes. They are not PhantomX consensus code.
-- Nothing has been committed or pushed.
+- Git state: HEAD `0b009f9` matches the local tracking ref `origin/encryption`; the PoI worker/docs changes were committed there. Other repositories remain uncommitted where noted.
 
 ## Related documents
 
-- Owner testnet GO: `docs/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` §Y
+- Owner testnet GO: `docs/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` §Y and owner confirmation §Y.1
 - Deployment status: `deploy/testnet/README.md`
 - Worker/PoI operational notes: `ESP32-Miner/docs/TROUBLESHOOTING.md`,
   `MiningPool/README.md`, `poi-pool/README.md`

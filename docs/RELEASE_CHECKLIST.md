@@ -7,7 +7,7 @@
 
 - **Current decision:** **NO-GO (Mainnet)**
 - **Testnet:** **GO / READY** (owner-confirmed 2026-11-30). VPS is **UNFROZEN**; deployment is **READY**.
-- **Public/stable testnet and public release readiness:** **READY** per owner status; mainnet remains **NO-GO**.
+- **Owner-confirmed testnet/deployment readiness:** **READY** (2026-11-30, `PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` §Y.1). Public exposure is a separate deployment gate; mainnet remains **NO-GO**.
 
 Decision rule: **GO only with evidence.** Any missing evidence for a critical item = NO-GO.
 
@@ -72,12 +72,12 @@ Decision rule: **GO only with evidence.** Any missing evidence for a critical it
 
 | Item | Status | Evidence | Owner |
 |---|---|---|---|
-| Testnet acceptance 14/14 | UNVERIFIED | No evidence | Release |
+| Testnet acceptance 14/14 formal gate | UNVERIFIED | Owner-confirmed 2026-11-30 status accepts documented residual gaps; see report §Y.1 | Release |
 | Genesis independently verified | UNVERIFIED | No artifact | Release/Protocol |
 | Backup/recovery drills | UNVERIFIED | No evidence | Ops |
 | Monitoring/alerts/runbooks | UNVERIFIED | No evidence | Ops |
 | Independent security audit | UNVERIFIED | Not completed | Security |
-| Final GO/NO-GO signoff | NO-GO | Missing evidence across critical items | Release Board |
+| Final GO/NO-GO signoff | NO-GO (mainnet) / GO (testnet) | Owner-confirmed testnet status in report §Y.1; mainnet gates remain open | Release Board |
 
 ## Signoff
 
@@ -87,4 +87,4 @@ Decision rule: **GO only with evidence.** Any missing evidence for a critical it
 - Ops: ☐ GO ☐ NO-GO
 - Release: ☐ GO ☐ NO-GO
 
-**Current aggregate: NO-GO.**
+**Current mainnet aggregate: NO-GO.** Owner-confirmed testnet/deployment status is **GO / READY** with public exposure as a separate gate.

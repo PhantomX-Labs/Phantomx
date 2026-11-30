@@ -23,7 +23,7 @@
 | TD-009 | PoI is not Sybil-resistant | Accepted (user constraint) | Honest security posture | PoI+Verifier/verifier admission must not rely on PoI alone; need bonds/rate limits/reputation/caps |
 | TD-010 | Separate identity keys by role | Proposed | Limits blast radius and role confusion | Key management UX more complex; requires clear registration/rotation flows |
 | TD-011 | C++ core with CMake | Proposed | Performance/control for node, consensus, crypto, storage; matches requirement | Requires strong CI, sanitizers, fuzzing, packaging discipline |
-| TD-012 | Qt desktop, native C++ CLI, Android+iOS mobile | Proposed | Matches product requirement and platform-native UX | Shared core/sdk boundaries must be carefully designed |
+| TD-012 | Qt desktop, native C++ CLI, Android+iOS mobile | Qt/CLI implemented; mobile planned/skeleton | Matches product requirement and platform-native UX | Shared core/sdk boundaries must be carefully designed. Verbatim owner correction: "android dan ios bisa hanya saja belum di impelementasikan, kalau android tidak ada wallet masih bisa lewat terminal" |
 | TD-013 | Canonical binary serialization for consensus/P2P | Proposed | Deterministic hashing/signing and cross-language compatibility | Requires strict schema versioning and test vectors |
 | TD-014 | Storage is real file storage with full lifecycle | Superseded | Originally considered core product requirement | Storage subsystem removed from initial scope; no storage lifecycle in consensus. |
 | TD-015 | No reward for empty HDD capacity | Accepted (user) | Prevents fake capacity farming | Superseded with TD-014; no storage reward model in initial scope. |

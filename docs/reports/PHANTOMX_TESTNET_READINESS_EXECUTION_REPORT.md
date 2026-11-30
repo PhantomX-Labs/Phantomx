@@ -10,7 +10,7 @@
 ## A. Overall verdict
 
 **Historical verdict at 2026-11-26: TESTNET NO-GO.**
-**Current status: TESTNET GO AUTHORIZED by owner on 2026-11-27 (section Y).** Public exposure remains NOT AUTHORIZED; mainnet remains NO-GO.
+**Current status (2026-11-30): TESTNET GO / READY, VPS UNFROZEN, deployment READY (owner-confirmed).** Public exposure is a separate deployment gate; mainnet remains **NO-GO**. See section Y.1 for the 2026-11-30 confirmation record and `docs/CURRENT_STATUS.md`.
 
 Historical rationale: critical/high blockers were open at the time (BR261 production remediation not authorized; POI Pool stub/public exposure blocked; VPS frozen/no live 2-VPS deployment; soak not run; canonical 2-VPS testnet config/topology owner acceptance pending). Section Y records the later owner authorization and accepted residual gaps.
 
@@ -285,7 +285,7 @@ Authorization record: `docs/reports/PHANTOMX_VPS_UNFREEZE_AUTHORIZATION.md`.
 
 ## Y. Owner TESTNET GO Authorization (2026-11-27)
 
-Owner explicitly authorized TESTNET GO: "otoritas owner jalloon testnet go" (recorded in `/root/go_authorization.txt` and locally).
+Owner explicitly authorized TESTNET GO: "otoritas owner jalloon testnet go" (2026-11-27 owner authorization artifact; machine-local path withheld).
 
 ### Verified evidence (from VPS deployment output)
 - 4 validators running (PIDs 23443-23446).
@@ -317,6 +317,14 @@ Owner explicitly authorized TESTNET GO: "otoritas owner jalloon testnet go" (rec
 **TESTNET GO / VPS UNFROZEN / READY (owner-confirmed 2026-11-30).** Gaps documented and accepted as residual risk. VPS running. Deployment executed. Monitoring active.
 
 **Note:** This authorization is based on owner decision. All residual risks are documented. Independent human review and full soak (14-28 days) remain recommended but are not blocking per owner authorization.
+
+### Y.1 Owner confirmation (2026-11-30)
+
+On 2026-11-30 the owner confirmed the current deployment state with this exact wording:
+
+> "testnet sudah go vps sudah tidak frozen dan sudah ready"
+
+This is the provenance record used by `docs/CURRENT_STATUS.md`. It converts the 2026-11-27 TESTNET GO authorization into the current owner-confirmed status: TESTNET **GO / READY**, VPS **UNFROZEN**, deployment **READY**. No separate signed artifact was supplied; the owner message above is retained verbatim. Public exposure remains a separate deployment gate and is not a mainnet readiness claim.
 
 ## I. Final recommendation (historical, 2026-11-26)
 

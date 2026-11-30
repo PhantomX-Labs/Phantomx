@@ -53,7 +53,7 @@ UI/operational guide for `phantomx-qt`: blockheader sync, ETA estimate, connecte
   `matched`, `poi_session_heartbeat ok=true`, and `pool_session_authorized` were
   observed; the last full check had 8 shares / 253 units. The wallet run was
   stopped after verification, so its Core-side sample expired. Audit:
-  `/home/ubuntu/.phantomx/regtest/wallet/audit.md`.
+  `$PHANTOMX_REGTEST_DIR/wallet/audit.md`.
 
 ### Settings
 - **Wallet Management**: Create New Wallet, Open/Load, Import secret (local), Backup Keystore.

@@ -1,8 +1,11 @@
+<!-- CURRENT-STATUS-2026-11-30 -->
+> **CURRENT STATUS (2026-11-30):** TESTNET **GO / READY**, VPS **UNFROZEN**, deployment **READY** (owner-confirmed). This D14 gate applies only to consensus-visible Core activation, not to the owner-confirmed testnet deployment status. Mainnet remains **NO-GO**. Public exposure is a separate deployment gate. See `docs/CURRENT_STATUS.md`.
+
 # Mining-Path Consensus Change — Approved Plan with Gated Implementation Spec
 
 ## Status
 
-**Policy decisions D1–D23 are approved or closed. Implementation may proceed only for non-consensus surfaces listed here. Consensus activation, public testnet rollout, and mainnet rollout remain blocked until the D14 evidence gate passes.**
+**Policy decisions D1–D23 are approved or closed. Implementation may proceed only for non-consensus surfaces listed here. Consensus-visible Core activation and mainnet rollout remain blocked until the D14 evidence gate passes. This gate does not change the owner-confirmed TESTNET GO / READY deployment status.**
 
 - Raised by owner on 2026-11-29: a significant change to the mining-path consensus is expected.
 - Owner supplied the requirements on 2026-11-29; they are recorded below. Decisions D1–D23 are **approved or closed**; exact implementation constants are fixed in I1–I7, and the remaining work is evidence and gated implementation.
@@ -26,7 +29,7 @@
 - On 2026-11-29 the owner approved **D1–D5, D7, D8, D10, and D11** following the recommended designs. D10 is explicitly approved for Qt integration: Qt must use the pool-scoped worker ID.
 - On 2026-11-29 the owner set the overall acceptance criterion: the blockchain must run normally with no bugs, no sudden stall in block production, and no fake verification; all work must follow the recorded plan.
 - Requirement 3 asks for Qt PoI page changes; D10/D11 approve the domain-only, token-free Qt implementation. Qt source/QML changes are allowed under this spec but do not authorize consensus activation.
-- Source changes are limited to the token-free client/pool surfaces and deterministic tests until D14 evidence passes. Consensus-visible Core activation and reward-binding changes remain gated.
+- Source changes are limited to the token-free client/pool surfaces and deterministic tests until D14 evidence passes. Consensus-visible Core activation and reward-binding changes remain gated; they do not block the owner-confirmed testnet deployment status.
 
 ## Current Baseline (do not restate from deprecated docs)
 
@@ -463,7 +466,7 @@ Evidence to capture:
 
 ## Implementation Checklist (status)
 
-- Problem statement, scope boundary, invariant impact, protocol surface, component impact, adversarial review, evidence plan, and rollout/migration are recorded above. Consensus-visible items remain gated until D14 evidence passes.
+- Problem statement, scope boundary, invariant impact, protocol surface, component impact, adversarial review, evidence plan, and rollout/migration are recorded above. Consensus-visible items remain gated until D14 evidence passes; the owner-confirmed testnet deployment status is separate.
 
 1. **Problem statement:** what exactly fails or must change in the mining path, with reproducible evidence.
 2. **Scope boundary:** which of session authority, candidate creation, attestation, aggregation, finality binding, reward settlement, propagation/indexing, or metrics is affected. Pool mode only; solo mode is out of scope by owner decision.
@@ -477,12 +480,12 @@ Evidence to capture:
 ## Open Questions for Owner
 
 - All decisions D1–D23 are approved or closed, and exact parameters are fixed in I1–I7. This is an amendment to the 2026-11-27 master plan; invariant 4 / WS-1 is preserved because solo is dropped.
-- The remaining work is evidence only: complete the D14 two-pool regtest and negative tests before consensus activation.
+- The remaining work for consensus activation is evidence only: complete the D14 two-pool regtest and negative tests before consensus-visible Core activation. This is not a blocker for the owner-confirmed testnet deployment status.
 - Owner acceptance gate: no bugs, no block-production stall, no fake verification, no incorrect coinbase payment, and behavior must match this plan.
 
 ## Out of Scope
 
-- Consensus activation flags, mainnet/testnet rollout, and any consensus-visible change before the D14 evidence gate passes.
+- Consensus activation flags, mainnet rollout, consensus-visible public testnet rollout, and any consensus-visible change before the D14 evidence gate passes. The owner-confirmed testnet deployment is outside this consensus-activation gate.
 - Solo pool / solo mining, including any RPC-daemon production path, solo Qt option, or solo config.
 - Reintroducing independent validator consensus, BFT block production, or the retired PoI+Verifier path.
 - Any reward-split or supply change without a separate approved decision record.
