@@ -139,5 +139,76 @@ echo "$AS_OUT"
 echo "$AS_OUT" | grep -qi "anti_sybil_rejected\|challenge_required" || fail "expected anti-sybil rejection"
 kill $AS_PID 2>/dev/null || true; wait $AS_PID 2>/dev/null || true
 
+echo "== anti-sybil operator cap rejection =="
+CAP_TMP="$TMPDIR/cap"
+mkdir -p "$CAP_TMP/datadir"
+cat > "$CAP_TMP/n.conf" <<EOF
+regtest=1
+server=1
+rpcbind=127.0.0.1
+rpcport=18967
+port=18966
+rpctoken=t
+rpcallowip=127.0.0.1
+anti_sybil.max_nodes_per_operator=1
+anti_sybil.max_nodes_per_wallet=1
+verification.require_verifier_attestation=false
+verifier.eligibility_enforcement=false
+EOF
+cat > "$CAP_TMP/poi.conf" <<EOF
+verification.require_verifier_attestation=false
+verifier.eligibility_enforcement=false
+production.require_active_pool_session=false
+production.fail_closed=false
+production.pool_authorized_production=false
+production.allow_local_autoproduce=false
+rpc.disable_block_generation=false
+EOF
+PHANTOMX_POI_MASTER_CONF="$CAP_TMP/poi.conf" "$DAEMON" --regtest --config "$CAP_TMP/n.conf" --datadir "$CAP_TMP/datadir" --rpc-port 18967 --p2p-port 18966 --rpc-token t --rpc-allowip 127.0.0.1 >"$CAP_TMP/log" 2>&1 &
+CAP_PID=$!
+for _ in $(seq 1 60); do curl -s -H "Content-Type: application/json" -d '{"id":"1","method":"getblockchaininfo","token":"t","params":{}}' http://127.0.0.1:18967/ | grep -q result && break; sleep 1; done
+R1="$(curl -s -H "Content-Type: application/json" -d '{"id":"1","method":"pool_register_worker","token":"t","params":{"worker_id":"0000000000000000000000000000000000000000000000000000000000000001","operator_id":"00000000000000000000000000000000000000000000000000000000000000aa","role":"poi","auth_hash":"none","wallet_address":"w1"}}' http://127.0.0.1:18967/)"
+echo "$R1"
+echo "$R1" | grep -q '"registered"' || fail "first worker should register"
+R2="$(curl -s -H "Content-Type: application/json" -d '{"id":"1","method":"pool_register_worker","token":"t","params":{"worker_id":"0000000000000000000000000000000000000000000000000000000000000002","operator_id":"00000000000000000000000000000000000000000000000000000000000000aa","role":"poi","auth_hash":"none","wallet_address":"w2"}}' http://127.0.0.1:18967/)"
+echo "$R2"
+echo "$R2" | grep -qi "anti_sybil_rejected\|operator node cap" || fail "operator cap should reject"
+kill $CAP_PID 2>/dev/null || true; wait $CAP_PID 2>/dev/null || true
+
+echo "== anti-sybil unsigned remote identity rejected =="
+ID_TMP="$TMPDIR/id"
+mkdir -p "$ID_TMP/datadir"
+cat > "$ID_TMP/n.conf" <<EOF
+regtest=1
+server=1
+rpcbind=127.0.0.1
+rpcport=18963
+port=18962
+rpctoken=t
+rpcallowip=127.0.0.1
+anti_sybil.require_verified_identity_remote=true
+anti_sybil.require_full_signed_identity_remote=true
+verification.require_verifier_attestation=false
+verifier.eligibility_enforcement=false
+EOF
+cat > "$ID_TMP/poi.conf" <<EOF
+verification.require_verifier_attestation=false
+verifier.eligibility_enforcement=false
+production.require_active_pool_session=false
+production.fail_closed=false
+production.pool_authorized_production=false
+production.allow_local_autoproduce=false
+rpc.disable_block_generation=false
+EOF
+PHANTOMX_POI_MASTER_CONF="$ID_TMP/poi.conf" "$DAEMON" --regtest --config "$ID_TMP/n.conf" --datadir "$ID_TMP/datadir" --rpc-port 18963 --p2p-port 18962 --rpc-token t --rpc-allowip 127.0.0.1 >"$ID_TMP/log" 2>&1 &
+ID_PID=$!
+for _ in $(seq 1 60); do curl -s -H "Content-Type: application/json" -d '{"id":"1","method":"getblockchaininfo","token":"t","params":{}}' http://127.0.0.1:18963/ | grep -q result && break; sleep 1; done
+ID_OUT="$(curl -s -H "Content-Type: application/json" -d '{"id":"1","method":"startpoi","token":"t","params":{"participant":"p1","owner_address":"o1","bandwidth_value":"100","bandwidth_unit":"MB"}}' http://127.0.0.1:18963/)"
+echo "$ID_OUT"
+echo "$ID_OUT" | grep -qi "missing identity_pubkey/identity_sig/identity_ts\|unauthorized" || fail "unsigned remote identity should be rejected"
+kill $ID_PID 2>/dev/null || true; wait $ID_PID 2>/dev/null || true
+
 echo "NEGATIVE_SMOKE_OK"
+
+
 
