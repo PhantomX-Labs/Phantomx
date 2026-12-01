@@ -41,6 +41,10 @@ int main(int argc, char* argv[]) {
   }
   auto listen_it = args.options.find("--listen");
   auto api_it = args.options.find("--api-listen");
+  logger.warn("deprecated_binary", {
+      {"binary", kName},
+      {"message", "phantomx-pool is a legacy transition stub; prefer enabling pool subsystem in phantomxd (--pool / pool.enabled=1). Full pool coordinator remains external (poi-pool) until UD-5 is complete."}
+  });
   logger.info("startup", {{"app", kName}, {"version", kVersion},
                           {"listen", listen_it != args.options.end() ? listen_it->second : ""},
                           {"api_listen", api_it != args.options.end() ? api_it->second : ""}});

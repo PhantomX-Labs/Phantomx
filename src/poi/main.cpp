@@ -57,6 +57,10 @@ int main(int argc, char* argv[]) {
 
   auto logger = phantomx::Logger("phantomx-poi", std::clog);
   logger.set_level(phantomx::parse_log_level(get("--log-level", "info")));
+  logger.warn("deprecated_binary", {
+      {"binary", "phantomx-poi"},
+      {"message", "phantomx-poi is a legacy transition wrapper; prefer enabling verifier subsystem in phantomxd (--verifier / verifier.enabled=1)."}
+  });
 
   phantomx::poi::VerifierServiceConfig cfg;
   cfg.enabled = true;
