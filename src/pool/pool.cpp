@@ -143,6 +143,7 @@ std::uint64_t PoolLedger::estimate_reward_atoms(const std::array<std::uint8_t, 3
 }
 
 PoolDashboard PoolLedger::pool_dashboard() const {
+  std::scoped_lock lk(mu_);
   PoolDashboard d;
   d.workers = workers_.size();
   for (const auto& w : workers_) if (w.active) ++d.active_workers;
@@ -152,6 +153,7 @@ PoolDashboard PoolLedger::pool_dashboard() const {
 }
 
 WorkerDashboard PoolLedger::worker_dashboard(const std::array<std::uint8_t, 32>& worker_id, std::uint64_t epoch) const {
+  std::scoped_lock lk(mu_);
   WorkerDashboard d;
   d.worker_id = worker_id;
   for (const auto& s : shares_) if (s.epoch == epoch && s.worker_id == worker_id) d.share_units += s.units;

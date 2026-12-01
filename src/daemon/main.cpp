@@ -991,8 +991,9 @@ int main(int argc, char* argv[]) {
     resp.result["unified_daemon"] = "true";
     return resp;
   });
-  rpc.register_method("pool_service_status", [pool_enabled, pool_listen, pool_api_listen, &embedded_pool_service](const phantomx::rpc::RpcRequest& req) {
+  rpc.register_method("pool_service_status", [pool_enabled, pool_listen, pool_api_listen, &embedded_pool_service, &pool](const phantomx::rpc::RpcRequest& req) {
     const auto pst = embedded_pool_service.status();
+    const auto pd = pool.pool_dashboard();
     phantomx::rpc::RpcResponse resp;
     resp.id = req.id;
     resp.ok = true;
@@ -1002,9 +1003,14 @@ int main(int argc, char* argv[]) {
     resp.result["api_listen"] = pst.api_listen.empty() ? pool_api_listen : pst.api_listen;
     resp.result["running"] = pst.running ? "true" : "false";
     resp.result["status"] = pst.state.empty() ? (pool_enabled ? "enabled_skeleton" : "disabled") : pst.state;
+    resp.result["coordinator"] = pool_enabled ? "external_poi_pool_until_ud5" : "none";
+    resp.result["ledger_workers"] = std::to_string(pd.workers);
+    resp.result["ledger_active_workers"] = std::to_string(pd.active_workers);
+    resp.result["ledger_total_shares"] = std::to_string(pd.total_shares);
+    resp.result["ledger_total_paid_atoms"] = std::to_string(pd.total_paid_atoms);
     resp.result["note"] = pst.note.empty()
         ? (pool_enabled
-               ? "Embedded pool ledger and RPC endpoints active. External stratum coordinator (poi-pool) manages worker connections."
+               ? "Embedded pool ledger/status only. Official coordinator: external poi-pool until UD-5 full implementation."
                : "Pool subsystem disabled. Enable with --pool or pool.enabled=1.")
         : pst.note;
     return resp;
