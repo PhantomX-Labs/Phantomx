@@ -231,6 +231,18 @@ int main(int argc, char* argv[]) {
   } catch (...) {
     embedded_verifier_cfg.retry_interval_seconds = 5;
   }
+  if (embedded_verifier_cfg.auto_activate && network == phantomx::Network::kMainnet &&
+      !cfg_bool("verifier.auto_activate_allow_mainnet", false)) {
+    logger.warn("verifier_auto_activate_blocked", {
+        {"reason", "auto_activate_not_allowed_on_mainnet_without_explicit_override"},
+        {"hint", "set verifier.auto_activate_allow_mainnet=true only for controlled environments"}});
+    embedded_verifier_cfg.auto_activate = false;
+  }
+  if (embedded_verifier_cfg.auto_activate) {
+    logger.warn("verifier_auto_activate_enabled", {
+        {"reason", "explicit_opt_in_dev_regtest_only"},
+        {"hint", "auto_activate calls admin verifier_set_status; do not use on public networks without strict controls"}});
+  }
   phantomx::poi::VerifierService embedded_verifier_service;
   phantomx::pool::PoolService embedded_pool_service;
 
@@ -948,7 +960,7 @@ int main(int argc, char* argv[]) {
   registered = phantomx::rpc::register_node_rpc_handlers(rpc, chain, mempool, pool, aggregator, "", "", &p2p, bft.get(), &key.value(), handle_proposal, elected_proposer, network, &anti_sybil_registry, &anti_sybil_mu, anti_sybil_path);
   if (!registered.ok()) return 1;
 
-  rpc.register_method("getsubsystems", [pool_enabled, pool_listen, pool_api_listen, verifier_enabled, verifier_mode, &embedded_verifier_service, &embedded_pool_service, &anti_sybil_registry, &anti_sybil_mu](const phantomx::rpc::RpcRequest& req) {
+  rpc.register_method("getsubsystems", [pool_enabled, pool_listen, pool_api_listen, verifier_enabled, verifier_mode, verifier_auto_activate = embedded_verifier_cfg.auto_activate, &embedded_verifier_service, &embedded_pool_service, &anti_sybil_registry, &anti_sybil_mu](const phantomx::rpc::RpcRequest& req) {
     const auto vst = embedded_verifier_service.status();
     const auto pst = embedded_pool_service.status();
     phantomx::rpc::RpcResponse resp;
@@ -964,6 +976,7 @@ int main(int argc, char* argv[]) {
     resp.result["verifier_mode"] = verifier_mode;
     resp.result["verifier_running"] = vst.running ? "true" : "false";
     resp.result["verifier_registered"] = vst.registered ? "true" : "false";
+    resp.result["verifier_auto_activate"] = verifier_auto_activate ? "true" : "false";
     resp.result["verifier_status"] = !verifier_enabled ? "disabled" : (vst.running ? "running" : "enabled_not_running");
     {
       std::scoped_lock lk(anti_sybil_mu);
@@ -995,7 +1008,7 @@ int main(int argc, char* argv[]) {
         : pst.note;
     return resp;
   });
-  rpc.register_method("verifier_service_status", [verifier_enabled, verifier_mode, &embedded_verifier_service](const phantomx::rpc::RpcRequest& req) {
+  rpc.register_method("verifier_service_status", [verifier_enabled, verifier_mode, verifier_auto_activate = embedded_verifier_cfg.auto_activate, &embedded_verifier_service](const phantomx::rpc::RpcRequest& req) {
     const auto vst = embedded_verifier_service.status();
     phantomx::rpc::RpcResponse resp;
     resp.id = req.id;
@@ -1005,6 +1018,7 @@ int main(int argc, char* argv[]) {
     resp.result["mode"] = verifier_mode;
     resp.result["running"] = vst.running ? "true" : "false";
     resp.result["registered"] = vst.registered ? "true" : "false";
+    resp.result["auto_activate"] = verifier_auto_activate ? "true" : "false";
     resp.result["pop_verified"] = vst.pop_verified ? "true" : "false";
     resp.result["heartbeat_ok"] = vst.heartbeat_ok ? "true" : "false";
     resp.result["heartbeats_ok"] = std::to_string(vst.heartbeats_ok);

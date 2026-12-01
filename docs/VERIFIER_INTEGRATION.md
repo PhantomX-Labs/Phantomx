@@ -139,6 +139,13 @@ verifier.endpoint=verifier.example.net:9000
 verifier.key_file=/path/to/verifier.key
 verifier.reg_token=<optional-reg-token>
 verifier.eligibility_utxo=<txid:vout>   # when I6 enforcement is active
+
+# Optional dev/regtest auto-activation (OFF by default).
+# Requires explicit opt-in AND admin token. Blocked on mainnet unless
+# verifier.auto_activate_allow_mainnet=true is explicitly set.
+# verifier.auto_activate=1
+# verifier.admin_token=<admin-token-or-env PHANTOMX_ADMIN_TOKEN>
+# verifier.retry_interval_seconds=5
 ```
 
 The embedded service uses the PoP challenge/signature registration flow, stores/loads the Ed25519 key from `verifier.key_file`, and sends periodic heartbeats. Check status via RPC:

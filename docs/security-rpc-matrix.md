@@ -11,6 +11,9 @@ Status: **PARTIAL**. Generated from `src/rpc/node_handlers.cpp` dispatch registr
 | RPC | Category | R/W | Auth | AS/Challenge | Audit | Rate limit | Consensus-sensitive | Notes |
 |---|---|---:|---|---:|---:|---:|---:|---|
 | getnodeinfo | read | R | RPC | N/A | No | RPC | No |  |
+| getsubsystems | read/ops | R | RPC | N/A | No | No | No | Reports unified subsystem and anti-sybil status; no secrets. |
+| pool_service_status | read/ops | R | RPC | N/A | No | No | No | Embedded pool subsystem status. |
+| verifier_service_status | read/ops | R | RPC | N/A | No | No | No | Embedded verifier status; includes auto_activate flag. |
 | getnetworkinfo | read | R | RPC | N/A | No | RPC | No |  |
 | getblockchaininfo | read | R | RPC | N/A | No | RPC | No |  |
 | getbestblockhash/getblockcount/getblockhash/getblock/getchaintips | read | R | RPC | N/A | No | RPC | No |  |

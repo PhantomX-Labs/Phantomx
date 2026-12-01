@@ -356,12 +356,26 @@ void VerifierService::run_loop(VerifierServiceConfig cfg) {
     }
   }
 
-  // Optional startpoi for contributor/verifier mode
+  // Optional startpoi for contributor/verifier mode (signed identity for anti-sybil compliance)
   {
     json_t* p = json_object();
     json_object_set_new(p, "bandwidth_value", json_string(cfg.bandwidth_mb.c_str()));
     json_object_set_new(p, "bandwidth_unit", json_string("MB"));
     if (!cfg.domain.empty()) json_object_set_new(p, "domain", json_string(cfg.domain.c_str()));
+    const std::string participant = cfg.verifier_id;
+    const std::string owner = !cfg.address.empty() ? cfg.address : cfg.owner;
+    const std::string machine = cfg.verifier_id;
+    const auto ts = static_cast<std::uint64_t>(std::time(nullptr));
+    const std::string id_msg = "PHX/poi/identity/v1|" + owner + "|" + machine + "|" + participant + "|" + std::to_string(ts);
+    auto id_sig = crypto::sign(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(id_msg.data()), id_msg.size()), kp.sec);
+    json_object_set_new(p, "participant", json_string(participant.c_str()));
+    json_object_set_new(p, "owner_address", json_string(owner.c_str()));
+    json_object_set_new(p, "machine_id", json_string(machine.c_str()));
+    json_object_set_new(p, "identity_pubkey", json_string(pubkey_hex.c_str()));
+    json_object_set_new(p, "identity_ts", json_string(std::to_string(ts).c_str()));
+    if (id_sig.ok()) {
+      json_object_set_new(p, "identity_sig", json_string(crypto::serialize_signature_hex(id_sig.value()).c_str()));
+    }
     auto call = rpc_call(cfg.rpc_url, cfg.rpc_token, "startpoi", p);
     json_t* root = call.ok ? parse_json(call.body) : nullptr;
     if (root && json_rpc_ok(root)) {

@@ -108,19 +108,32 @@ SUBSYS="$(rpc_call getsubsystems)"
 echo "$SUBSYS"
 echo "$SUBSYS" | grep -q '"pool_enabled":"true"'
 echo "$SUBSYS" | grep -q '"verifier_enabled":"true"'
+echo "$SUBSYS" | grep -q '"anti_sybil_enabled":"true"'
+echo "$SUBSYS" | grep -q '"verifier_auto_activate":"true"'
 
 echo "Checking pool_service_status..."
-POOL="$(rpc_call pool_service_status)"
-echo "$POOL"
-echo "$POOL" | grep -q '"enabled":"true"'
-echo "$POOL" | grep -q '"running":"true"'
+POOL_OK=0
+for _ in $(seq 1 30); do
+  POOL="$(rpc_call pool_service_status || true)"
+  echo "$POOL"
+  if echo "$POOL" | grep -q '"enabled":"true"' && echo "$POOL" | grep -q '"running":"true"'; then
+    POOL_OK=1
+    break
+  fi
+  sleep 1
+done
+if [[ "$POOL_OK" != "1" ]]; then
+  echo "Pool subsystem did not become running in time. Log tail:" >&2
+  tail -n 120 "$LOG" >&2 || true
+  exit 1
+fi
 
 echo "Waiting for verifier auto-register/heartbeat..."
 VERIFIER_OK=0
 for _ in $(seq 1 40); do
   VSTAT="$(rpc_call verifier_service_status || true)"
   echo "$VSTAT"
-  if echo "$VSTAT" | grep -q '"running":"true"' && echo "$VSTAT" | grep -q '"registered":"true"'; then
+  if echo "$VSTAT" | grep -q '"running":"true"' && echo "$VSTAT" | grep -q '"registered":"true"' && echo "$VSTAT" | grep -q '"auto_activate":"true"'; then
     VERIFIER_OK=1
     break
   fi
