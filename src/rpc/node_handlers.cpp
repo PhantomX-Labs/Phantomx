@@ -7,10 +7,15 @@
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
-#include <fcntl.h>
 #include <fstream>
 #include <sys/stat.h>
+#ifndef _WIN32
+#include <fcntl.h>
 #include <unistd.h>
+#else
+#include <io.h>
+#include <fcntl.h>
+#endif
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -1257,6 +1262,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   auto durable_write_file = [](const std::string& path, const std::string& content) -> bool {
     if (path.empty()) return true;
     const std::string tmp = path + ".tmp";
+#ifndef _WIN32
     int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) return false;
     const char* buf = content.data();
@@ -1272,6 +1278,23 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     int dfd = ::open(std::filesystem::path(path).parent_path().c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC);
     if (dfd >= 0) { (void)::fsync(dfd); ::close(dfd); }
     return true;
+#else
+    int fd = ::_open(tmp.c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY, _S_IREAD | _S_IWRITE);
+    if (fd < 0) return false;
+    const char* buf = content.data();
+    size_t left = content.size();
+    while (left > 0) {
+      int n = ::_write(fd, buf, static_cast<unsigned int>(left < 1u << 30 ? left : (1u << 30)));
+      if (n < 0) { ::_close(fd); std::filesystem::remove(tmp); return false; }
+      buf += n; left -= static_cast<size_t>(n);
+    }
+    if (::_commit(fd) != 0) { ::_close(fd); std::filesystem::remove(tmp); return false; }
+    if (::_close(fd) != 0) { std::filesystem::remove(tmp); return false; }
+    std::error_code ec;
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) { std::filesystem::remove(tmp); return false; }
+    return true;
+#endif
   };
   auto save_anti_sybil = [anti_sybil, anti_sybil_mu, anti_sybil_path, durable_write_file]() {
     if (!anti_sybil || anti_sybil_path.empty()) return;
