@@ -98,6 +98,15 @@ jobs:
         if: runner.os != 'Windows'
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
 
+      - name: Smoke subsystem tests (Linux)
+        if: runner.os == 'Linux'
+        env:
+          BUILD_DIR: ${{ github.workspace }}/build/${{ matrix.preset }}
+        run: |
+          bash scripts/smoke-unified-subsystems-regtest.sh
+          bash scripts/smoke-negative-regtest.sh
+          bash scripts/smoke-rpc-contract.sh
+
       - name: Package artifacts
         shell: bash
         run: |
