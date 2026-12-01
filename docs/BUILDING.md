@@ -156,7 +156,8 @@ ctest --test-dir build/custom --output-on-failure
 ## Unified Daemon Subsystems (UD)
 
 - `phantomxd --verifier` / `verifier.enabled=1`: embedded verifier service (PoP register, optional auto-activate, heartbeat). Prefer this over legacy `phantomx-poi`.
-- `phantomxd --pool` / `pool.enabled=1`: embedded pool ledger/status integration **only** (honest skeleton/status). **Not a full pool coordinator.** Official pool coordinator until UD-5 is complete: external `poi-pool`.
+- `phantomxd --pool` / `pool.enabled=1`: embedded pool ledger/status integration **only** by default (`pool.coordinator_mode=ledger_only`). **Not a full in-daemon coordinator.**
+- Optional transitional UD-5 mode: `pool.coordinator_mode=managed_external` with `pool.coordinator_command/workdir/log_file` lets `phantomxd` supervise an external coordinator process (e.g. `poi-pool`) and report its status. Official coordinator logic remains external `poi-pool` until full UD-5 port/integration is complete.
 - Legacy binaries `phantomx-poi` and `phantomx-pool` remain buildable as deprecated transition wrappers; do not remove until migration/E2E criteria pass.
 
 ## Troubleshooting

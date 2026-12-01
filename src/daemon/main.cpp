@@ -184,6 +184,10 @@ int main(int argc, char* argv[]) {
   const bool verifier_enabled = has_flag("--verifier") || cfg_bool("verifier.enabled", false);
   const std::string pool_listen = opt("--pool-listen").value_or(cfg_or("pool.listen", "0.0.0.0:8750"));
   const std::string pool_api_listen = opt("--pool-api-listen").value_or(cfg_or("pool.api_listen", "127.0.0.1:8751"));
+  const std::string pool_coordinator_mode = cfg_or("pool.coordinator_mode", "ledger_only");
+  const std::string pool_coordinator_command = cfg_or("pool.coordinator_command", "");
+  const std::string pool_coordinator_workdir = cfg_or("pool.coordinator_workdir", "");
+  const std::string pool_coordinator_log_file = cfg_or("pool.coordinator_log_file", (datadir / "pool-coordinator.log").string());
   const std::string verifier_mode = opt("--verifier-mode").value_or(cfg_or("verifier.mode", "verifier"));
   logger.info("subsystems", {
       {"pool_enabled", pool_enabled ? "true" : "false"},
@@ -972,7 +976,8 @@ int main(int argc, char* argv[]) {
     resp.result["pool_api_listen"] = pool_api_listen;
     resp.result["pool_running"] = pst.running ? "true" : "false";
     resp.result["pool_status"] = pst.state.empty() ? (pool_enabled ? "enabled_skeleton" : "disabled") : pst.state;
-    resp.result["pool_coordinator"] = pool_enabled ? "external_poi_pool_until_ud5" : "none";
+    resp.result["pool_coordinator"] = pst.coordinator_mode.empty() ? (pool_enabled ? "external_poi_pool_until_ud5" : "none") : pst.coordinator_mode;
+    resp.result["pool_coordinator_running"] = pst.coordinator_running ? "true" : "false";
     resp.result["verifier_enabled"] = verifier_enabled ? "true" : "false";
     resp.result["verifier_mode"] = verifier_mode;
     resp.result["verifier_running"] = vst.running ? "true" : "false";
@@ -1003,7 +1008,10 @@ int main(int argc, char* argv[]) {
     resp.result["api_listen"] = pst.api_listen.empty() ? pool_api_listen : pst.api_listen;
     resp.result["running"] = pst.running ? "true" : "false";
     resp.result["status"] = pst.state.empty() ? (pool_enabled ? "enabled_skeleton" : "disabled") : pst.state;
-    resp.result["coordinator"] = pool_enabled ? "external_poi_pool_until_ud5" : "none";
+    resp.result["coordinator"] = pst.coordinator_mode.empty() ? (pool_enabled ? "external_poi_pool_until_ud5" : "none") : pst.coordinator_mode;
+    resp.result["coordinator_running"] = pst.coordinator_running ? "true" : "false";
+    resp.result["coordinator_pid"] = std::to_string(pst.coordinator_pid);
+    resp.result["coordinator_last_error"] = pst.coordinator_last_error;
     resp.result["ledger_workers"] = std::to_string(pd.workers);
     resp.result["ledger_active_workers"] = std::to_string(pd.active_workers);
     resp.result["ledger_total_shares"] = std::to_string(pd.total_shares);
@@ -1160,11 +1168,16 @@ int main(int argc, char* argv[]) {
     psc.enabled = pool_enabled;
     psc.listen = pool_listen;
     psc.api_listen = pool_api_listen;
+    psc.coordinator_mode = pool_coordinator_mode;
+    psc.coordinator_command = pool_coordinator_command;
+    psc.coordinator_workdir = pool_coordinator_workdir;
+    psc.coordinator_log_file = pool_coordinator_log_file;
     auto ps = embedded_pool_service.start(psc);
     if (!ps.ok()) {
       logger.error("embedded_pool_start_failed", {{"error", ps.error().to_string()}});
     } else {
-      logger.info("embedded_pool_started", {{"listen", pool_listen}, {"api_listen", pool_api_listen}, {"state", embedded_pool_service.status().state}});
+      const auto pst = embedded_pool_service.status();
+      logger.info("embedded_pool_started", {{"listen", pool_listen}, {"api_listen", pool_api_listen}, {"state", pst.state}, {"coordinator_mode", pst.coordinator_mode}, {"coordinator_pid", std::to_string(pst.coordinator_pid)}});
     }
   }
 
