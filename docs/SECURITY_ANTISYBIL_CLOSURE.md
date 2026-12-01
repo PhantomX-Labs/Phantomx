@@ -12,7 +12,7 @@ This document tracks anti-sybil closure for PhantomX as a system: `phantomxd` (c
 
 ## Smoke / negative tests
 - `scripts/smoke-unified-subsystems-regtest.sh`: PASS (subsystems, pool status, verifier PoP register, auto-activate, heartbeat).
-- `scripts/smoke-negative-regtest.sh`: PASS (wrong token, RPC down, admin denial, invalid config handling, anti-sybil challenge rejection, operator cap rejection, unsigned remote identity rejection).
+- `scripts/smoke-negative-regtest.sh`: PASS (wrong token, RPC down, admin denial, invalid config handling, anti-sybil challenge rejection, operator cap rejection, unsigned remote identity rejection, **mainnet auto-activate blocked by default**).
 - `poi-pool` unit tests: PASS (`npm test` in `poi-pool`, mocked/unit coverage including PoP/finality/RPC protocol guards).
 
 ## Cross-repo E2E (current evidence)
@@ -31,7 +31,17 @@ This document tracks anti-sybil closure for PhantomX as a system: `phantomxd` (c
 - Real integration still needs: trusted key custody/HSM, TLS/mTLS deployment, real on-chain/indexer stake backend, PhantomX policy/stake integration, durable audit delivery, revocation/rotation workflows.
 
 ## Remaining to declare “closed”
-1. Full cross-repo E2E (regtest/integration, ideally testnet staging): worker → submit → attestation/certificate → finality → payout, with no block/finality regression and no fake verification.
-2. CI coverage: anti-sybil rejection matrix (caps/windows/collusion/identity/challenge), RPC contract tests across repos, mainnet auto-activate guard unit test.
-3. Production config audit: ensure no dev/unsigned/auto-activate on public; align tokens and POI master across core/poi-pool/security-services.
-4. Complete or formally gate external security-services dependencies (fail-closed) before claiming production-grade closure.
+1. **Full cross-repo E2E (regtest/integration, ideally testnet staging):** worker → submit → attestation/certificate → finality → payout, with no block/finality regression and no fake verification. *Blocked on integrated E2E environment and full coordinator flow; smoke/connectivity E2E already passed.*
+2. **`phantomx-security-services` real integration:** audit-sink/policy-authority/stake-verifier/pki-tools with real backends/keys/mTLS. *Blocked on external infra/credentials; must remain fail-closed and not in consensus path until integrated.*
+3. **CI/contract coverage additional:** broader anti-sybil rejection matrix (wallet/endpoint window/collusion), RPC contract tests across repos, dedicated C++ unit test for mainnet auto-activate guard. *Partially covered by smoke-negative.*
+4. **Production audit:** ensure no dev/unsigned/auto-activate on public; align POI master/env tokens across core/poi-pool/security-services.
+
+## Production audit checklist
+- [ ] `verifier.auto_activate=0` on public/mainnet (or explicit override understood and controlled).
+- [ ] `PHANTOMX_ADMIN_TOKEN` strong, not reused as RPC token; role tokens separated.
+- [ ] `PHANTOMX_VERIFIER_REG_TOKEN` set when required.
+- [ ] `verification.require_verifier_attestation=true` and `verifier.eligibility_enforcement=true` on production as policy requires.
+- [ ] `anti_sybil.require_verified_identity_remote=true`, `require_full_signed_identity_remote=true` on production.
+- [ ] No `PHANTOMX_POI_ALLOW_UNSIGNED_IDENTITY=1` on public.
+- [ ] `poi-pool` verification secrets/keys operator-managed, not defaults.
+- [ ] `phantomx-security-services` endpoints authenticated/mTLS and fail-closed.
