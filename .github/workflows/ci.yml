@@ -54,6 +54,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Checkout poi-pool for cross-repo E2E (optional)
+        if: runner.os == 'Linux' && vars.RUN_POOL_E2E == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/poi-pool
+          path: poi-pool
+
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ninja-build libsodium-dev libsqlite3-dev libjansson-dev libcurl4-openssl-dev libjansson-dev libcurl4-openssl-dev
@@ -107,6 +114,19 @@ jobs:
           bash scripts/smoke-negative-regtest.sh
           bash scripts/smoke-rpc-contract.sh
           bash scripts/e2e-anti-sybil-regtest.sh
+          bash scripts/e2e-full-poi-regtest.sh
+
+      - name: Cross-repo PoI pool E2E (optional)
+        if: runner.os == 'Linux' && vars.RUN_POOL_E2E == 'true'
+        env:
+          BUILD_DIR: ${{ github.workspace }}/build/${{ matrix.preset }}
+          POOL_SRC: ${{ github.workspace }}/poi-pool
+          REQUIRE_POOL: "1"
+        run: |
+          cd "$POOL_SRC"
+          npm ci --omit=dev --no-audit --no-fund
+          cd "$GITHUB_WORKSPACE"
+          bash scripts/e2e-poi-pool-integration.sh
 
       - name: Package artifacts
         shell: bash

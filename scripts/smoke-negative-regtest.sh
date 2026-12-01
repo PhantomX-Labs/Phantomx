@@ -243,6 +243,114 @@ echo "$W2"
 echo "$W2" | grep -qi "anti_sybil_rejected\|wallet" || fail "wallet cap should reject"
 kill $WC_PID 2>/dev/null || true; wait $WC_PID 2>/dev/null || true
 
+echo "== anti-sybil endpoint prefix cap rejection =="
+EP_TMP="$TMPDIR/endpoint-cap"
+mkdir -p "$EP_TMP/datadir"
+cat > "$EP_TMP/n.conf" <<EOF
+regtest=1
+server=1
+rpcbind=127.0.0.1
+rpcport=18927
+port=18926
+rpctoken=t
+rpcallowip=0.0.0.0
+anti_sybil.max_nodes_per_endpoint_prefix=1
+verification.require_verifier_attestation=false
+verifier.eligibility_enforcement=false
+EOF
+cat > "$EP_TMP/poi.conf" <<EOF
+verification.require_verifier_attestation=false
+verifier.eligibility_enforcement=false
+production.require_active_pool_session=false
+production.fail_closed=false
+production.pool_authorized_production=false
+production.allow_local_autoproduce=false
+rpc.disable_block_generation=false
+EOF
+PHANTOMX_POI_MASTER_CONF="$EP_TMP/poi.conf" "$DAEMON" --regtest --config "$EP_TMP/n.conf" --datadir "$EP_TMP/datadir" --rpc-port 18927 --p2p-port 18926 --rpc-token t --rpc-allowip 0.0.0.0 >"$EP_TMP/log" 2>&1 &
+EP_PID=$!
+for _ in $(seq 1 60); do curl -s -H "Content-Type: application/json" -d '{"id":"1","method":"getblockchaininfo","token":"t","params":{}}' http://127.0.0.1:18927/ | grep -q result && break; sleep 1; done
+EP1="$(curl -s --interface 127.0.0.2 -H "Content-Type: application/json" -d '{"id":"1","method":"pool_register_worker","token":"t","params":{"worker_id":"0000000000000000000000000000000000000000000000000000000000000001","operator_id":"00000000000000000000000000000000000000000000000000000000000000e1","role":"poi","auth_hash":"none","wallet_address":"ep-w1"}}' http://127.0.0.1:18927/)"
+echo "$EP1"
+echo "$EP1" | grep -q '"registered"' || fail "first endpoint worker should register"
+EP2="$(curl -s --interface 127.0.0.3 -H "Content-Type: application/json" -d '{"id":"1","method":"pool_register_worker","token":"t","params":{"worker_id":"0000000000000000000000000000000000000000000000000000000000000002","operator_id":"00000000000000000000000000000000000000000000000000000000000000e2","role":"poi","auth_hash":"none","wallet_address":"ep-w2"}}' http://127.0.0.1:18927/)"
+echo "$EP2"
+echo "$EP2" | grep -qi "anti_sybil_rejected\|endpoint_diversity" || fail "endpoint prefix cap should reject"
+kill $EP_PID 2>/dev/null || true; wait $EP_PID 2>/dev/null || true
+
+echo "== anti-sybil endpoint registration window cap rejection =="
+EW_TMP="$TMPDIR/endpoint-window"
+mkdir -p "$EW_TMP/datadir"
+cat > "$EW_TMP/n.conf" <<EOF
+regtest=1
+server=1
+rpcbind=127.0.0.1
+rpcport=18923
+port=18922
+rpctoken=t
+rpcallowip=0.0.0.0
+anti_sybil.max_registrations_per_endpoint_prefix_window=1
+anti_sybil.endpoint_window_seconds=60
+verification.require_verifier_attestation=false
+verifier.eligibility_enforcement=false
+EOF
+cat > "$EW_TMP/poi.conf" <<EOF
+verification.require_verifier_attestation=false
+verifier.eligibility_enforcement=false
+production.require_active_pool_session=false
+production.fail_closed=false
+production.pool_authorized_production=false
+production.allow_local_autoproduce=false
+rpc.disable_block_generation=false
+EOF
+PHANTOMX_POI_MASTER_CONF="$EW_TMP/poi.conf" "$DAEMON" --regtest --config "$EW_TMP/n.conf" --datadir "$EW_TMP/datadir" --rpc-port 18923 --p2p-port 18922 --rpc-token t --rpc-allowip 0.0.0.0 >"$EW_TMP/log" 2>&1 &
+EW_PID=$!
+for _ in $(seq 1 60); do curl -s -H "Content-Type: application/json" -d '{"id":"1","method":"getblockchaininfo","token":"t","params":{}}' http://127.0.0.1:18923/ | grep -q result && break; sleep 1; done
+EW1="$(curl -s --interface 127.0.0.2 -H "Content-Type: application/json" -d '{"id":"1","method":"pool_register_worker","token":"t","params":{"worker_id":"0000000000000000000000000000000000000000000000000000000000000001","operator_id":"00000000000000000000000000000000000000000000000000000000000000d1","role":"poi","auth_hash":"none","wallet_address":"ew-w1"}}' http://127.0.0.1:18923/)"
+echo "$EW1"
+echo "$EW1" | grep -q '"registered"' || fail "first endpoint-window worker should register"
+EW2="$(curl -s --interface 127.0.0.3 -H "Content-Type: application/json" -d '{"id":"1","method":"pool_register_worker","token":"t","params":{"worker_id":"0000000000000000000000000000000000000000000000000000000000000002","operator_id":"00000000000000000000000000000000000000000000000000000000000000d2","role":"poi","auth_hash":"none","wallet_address":"ew-w2"}}' http://127.0.0.1:18923/)"
+echo "$EW2"
+echo "$EW2" | grep -qi "anti_sybil_rejected\|endpoint_window_cap" || fail "endpoint window cap should reject"
+kill $EW_PID 2>/dev/null || true; wait $EW_PID 2>/dev/null || true
+
+echo "== anti-sybil collusion wallet reuse rejection =="
+CO_TMP="$TMPDIR/collusion"
+mkdir -p "$CO_TMP/datadir"
+cat > "$CO_TMP/n.conf" <<EOF
+regtest=1
+server=1
+rpcbind=127.0.0.1
+rpcport=18919
+port=18918
+rpctoken=t
+rpcallowip=0.0.0.0
+anti_sybil.enforce_wallet_cap=false
+anti_sybil.max_nodes_per_wallet=10
+anti_sybil.collusion_wallet_reuse_max=0
+verification.require_verifier_attestation=false
+verifier.eligibility_enforcement=false
+EOF
+cat > "$CO_TMP/poi.conf" <<EOF
+verification.require_verifier_attestation=false
+verifier.eligibility_enforcement=false
+production.require_active_pool_session=false
+production.fail_closed=false
+production.pool_authorized_production=false
+production.allow_local_autoproduce=false
+rpc.disable_block_generation=false
+EOF
+PHANTOMX_POI_MASTER_CONF="$CO_TMP/poi.conf" "$DAEMON" --regtest --config "$CO_TMP/n.conf" --datadir "$CO_TMP/datadir" --rpc-port 18919 --p2p-port 18918 --rpc-token t --rpc-allowip 0.0.0.0 >"$CO_TMP/log" 2>&1 &
+CO_PID=$!
+for _ in $(seq 1 60); do curl -s -H "Content-Type: application/json" -d '{"id":"1","method":"getblockchaininfo","token":"t","params":{}}' http://127.0.0.1:18919/ | grep -q result && break; sleep 1; done
+CO1="$(curl -s --interface 127.0.0.2 -H "Content-Type: application/json" -d '{"id":"1","method":"pool_register_worker","token":"t","params":{"worker_id":"0000000000000000000000000000000000000000000000000000000000000001","operator_id":"00000000000000000000000000000000000000000000000000000000000000c1","role":"poi","auth_hash":"none","wallet_address":"collusion-wallet"}}' http://127.0.0.1:18919/)"
+echo "$CO1"
+echo "$CO1" | grep -q '"registered"' || fail "first collusion worker should register"
+CO2="$(curl -s --interface 127.0.0.3 -H "Content-Type: application/json" -d '{"id":"1","method":"pool_register_worker","token":"t","params":{"worker_id":"0000000000000000000000000000000000000000000000000000000000000002","operator_id":"00000000000000000000000000000000000000000000000000000000000000c2","role":"poi","auth_hash":"none","wallet_address":"collusion-wallet"}}' http://127.0.0.1:18919/)"
+echo "$CO2"
+echo "$CO2" | grep -qi "anti_sybil_rejected\|collusion_wallet_reuse" || fail "collusion wallet reuse should reject"
+kill $CO_PID 2>/dev/null || true; wait $CO_PID 2>/dev/null || true
+
 echo "== mainnet auto-activate blocked by default =="
 MN_TMP="$TMPDIR/mainnet"
 mkdir -p "$MN_TMP/datadir"

@@ -19,6 +19,7 @@ static inline int unsetenv(const char* name) { return _putenv_s(name, ""); }
 #include "phantomx/blockchain/chain.hpp"
 #include "phantomx/common/crypto.hpp"
 #include "phantomx/poi/anti_sybil/anti_sybil.hpp"
+#include "phantomx/poi/auto_activate.hpp"
 #include "phantomx/poi/challenge/challenge.hpp"
 #include "phantomx/poi/evidence/evidence.hpp"
 #include "phantomx/poi/measurement/measurement.hpp"
@@ -33,6 +34,30 @@ static inline int unsetenv(const char* name) { return _putenv_s(name, ""); }
 #include "phantomx/utxo/mempool.hpp"
 
 namespace phantomx::rpc { extern thread_local std::string g_rpc_remote_ip; }
+
+PHX_TEST(poi_auto_activate_mainnet_guard) {
+  using phantomx::Network;
+
+  const auto mainnet_default = phantomx::poi::resolve_auto_activate(Network::kMainnet, true, false);
+  PHX_EXPECT(!mainnet_default.enabled);
+  PHX_EXPECT(mainnet_default.blocked_by_mainnet);
+
+  const auto mainnet_override = phantomx::poi::resolve_auto_activate(Network::kMainnet, true, true);
+  PHX_EXPECT(mainnet_override.enabled);
+  PHX_EXPECT(!mainnet_override.blocked_by_mainnet);
+
+  const auto mainnet_opt_out = phantomx::poi::resolve_auto_activate(Network::kMainnet, false, true);
+  PHX_EXPECT(!mainnet_opt_out.enabled);
+  PHX_EXPECT(!mainnet_opt_out.blocked_by_mainnet);
+
+  const auto regtest = phantomx::poi::resolve_auto_activate(Network::kRegtest, true, false);
+  PHX_EXPECT(regtest.enabled);
+  PHX_EXPECT(!regtest.blocked_by_mainnet);
+
+  const auto testnet = phantomx::poi::resolve_auto_activate(Network::kTestnet, true, false);
+  PHX_EXPECT(testnet.enabled);
+  PHX_EXPECT(!testnet.blocked_by_mainnet);
+}
 
 PHX_TEST(poi_fixed_point_score) {
   phantomx::poi::PoiMetrics m{100000, 100000, 100000, 100000};

@@ -30,6 +30,7 @@
 #include "phantomx/consensus/checkpoint.hpp"
 #include "phantomx/network/chainparams.hpp"
 #include "phantomx/network/node.hpp"
+#include "phantomx/poi/auto_activate.hpp"
 #include "phantomx/poi/service.hpp"
 #include "phantomx/pool/pool.hpp"
 #include "phantomx/pool/service.hpp"
@@ -235,12 +236,14 @@ int main(int argc, char* argv[]) {
   } catch (...) {
     embedded_verifier_cfg.retry_interval_seconds = 5;
   }
-  if (embedded_verifier_cfg.auto_activate && network == phantomx::Network::kMainnet &&
-      !cfg_bool("verifier.auto_activate_allow_mainnet", false)) {
+  const auto auto_activate = phantomx::poi::resolve_auto_activate(
+      network, embedded_verifier_cfg.auto_activate,
+      cfg_bool("verifier.auto_activate_allow_mainnet", false));
+  embedded_verifier_cfg.auto_activate = auto_activate.enabled;
+  if (auto_activate.blocked_by_mainnet) {
     logger.warn("verifier_auto_activate_blocked", {
         {"reason", "auto_activate_not_allowed_on_mainnet_without_explicit_override"},
         {"hint", "set verifier.auto_activate_allow_mainnet=true only for controlled environments"}});
-    embedded_verifier_cfg.auto_activate = false;
   }
   if (embedded_verifier_cfg.auto_activate) {
     logger.warn("verifier_auto_activate_enabled", {
