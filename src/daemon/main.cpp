@@ -219,6 +219,18 @@ int main(int argc, char* argv[]) {
   embedded_verifier_cfg.eligibility_utxo = cfg_or("verifier.eligibility_utxo", "");
   embedded_verifier_cfg.auto_register = cfg_bool("verifier.auto_register", true);
   embedded_verifier_cfg.auto_heartbeat = cfg_bool("verifier.auto_heartbeat", true);
+  embedded_verifier_cfg.auto_activate = cfg_bool("verifier.auto_activate", false);
+  embedded_verifier_cfg.admin_token = cfg_or("verifier.admin_token", "");
+  if (embedded_verifier_cfg.admin_token.empty()) {
+    if (const char* env_admin = std::getenv("PHANTOMX_ADMIN_TOKEN"); env_admin && *env_admin) {
+      embedded_verifier_cfg.admin_token = env_admin;
+    }
+  }
+  try {
+    embedded_verifier_cfg.retry_interval_seconds = static_cast<std::uint32_t>(std::max(2UL, std::stoul(cfg_or("verifier.retry_interval_seconds", "5"))));
+  } catch (...) {
+    embedded_verifier_cfg.retry_interval_seconds = 5;
+  }
   phantomx::poi::VerifierService embedded_verifier_service;
   phantomx::pool::PoolService embedded_pool_service;
 
@@ -365,8 +377,15 @@ int main(int argc, char* argv[]) {
     if (in.good()) {
       std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
       auto rr = anti_sybil_registry.restore_json(content);
-      if (!rr.ok()) logger.warn("anti_sybil_restore_failed", {{"error", rr.error().to_string()}});
-      else logger.info("anti_sybil_loaded", {{"path", anti_sybil_path}});
+      if (!rr.ok()) {
+        const std::string quarantine = anti_sybil_path + ".corrupt." + std::to_string(static_cast<std::uint64_t>(std::time(nullptr)));
+        std::error_code ec;
+        std::filesystem::rename(anti_sybil_path, quarantine, ec);
+        logger.error("anti_sybil_restore_failed_quarantined", {{"error", rr.error().to_string()}, {"quarantine", quarantine}, {"rename_ok", ec ? "false" : "true"}});
+        // Fail closed for security-sensitive anti-sybil decisions; consensus remains unaffected.
+      } else {
+        logger.info("anti_sybil_loaded", {{"path", anti_sybil_path}});
+      }
     }
   }
   phantomx::aggregator::AggregationEngine aggregator;
@@ -498,7 +517,24 @@ int main(int argc, char* argv[]) {
   phantomx::rpc::register_default_methods(rpc);
   rpc.add_user({"admin", rpc_token, {}});
   rpc.set_rate_limit(1000, 60);
-  auto registered = phantomx::rpc::register_node_rpc_handlers(rpc, chain, mempool, pool, aggregator, "", "", nullptr, bft.get(), &key.value(), nullptr, elected_proposer, network, &anti_sybil_registry, &anti_sybil_mu, anti_sybil_path);
+  const std::string pool_ledger_path = (datadir / "pool_ledger.json").string();
+  bool pool_ledger_quarantined = false;
+  {
+    std::ifstream pin(pool_ledger_path, std::ios::binary);
+    if (pin.good()) {
+      std::string snap((std::istreambuf_iterator<char>(pin)), std::istreambuf_iterator<char>());
+      auto rr = pool.restore_json(snap);
+      if (!rr.ok()) {
+        const std::string quarantine = pool_ledger_path + ".corrupt." + std::to_string(static_cast<std::uint64_t>(std::time(nullptr)));
+        std::error_code ec;
+        std::filesystem::rename(pool_ledger_path, quarantine, ec);
+        pool_ledger_quarantined = true;
+        logger.error("pool_ledger_restore_failed_quarantined", {{"path", pool_ledger_path}, {"error", rr.error().to_string()}, {"quarantine", quarantine}, {"rename_ok", ec ? "false" : "true"}});
+      }
+    }
+  }
+  phantomx::rpc::set_pool_ledger_quarantined(pool_ledger_quarantined);
+  auto registered = phantomx::rpc::register_node_rpc_handlers(rpc, chain, mempool, pool, aggregator, "", "", nullptr, bft.get(), &key.value(), nullptr, elected_proposer, network, &anti_sybil_registry, &anti_sybil_mu, anti_sybil_path, pool_ledger_path);
   if (!registered.ok()) { logger.error("rpc_registration_failed", {{"error", registered.error().to_string()}}); return 1; }
 
   phantomx::network::NetworkConfig p2p_network;

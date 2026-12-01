@@ -681,6 +681,23 @@ Result<void> AntiSybilRegistry::restore_json(const std::string& json_text) {
       if (!r.node_key.empty()) stake_records_[r.node_key] = std::move(r);
     }
   }
+  // Audit chain integrity verification: do not trust valid JSON alone.
+  std::uint64_t expected_seq = 0;
+  std::string expected_prev(64, '0');
+  for (const auto& e : audit_) {
+    ++expected_seq;
+    if (e.seq != 0 && e.seq != expected_seq) { json_decref(root); audit_.clear(); return MakeError(ErrorCode::kInvalidArgument, "audit snapshot seq discontinuity"); }
+    if (!e.prev_hash.empty() && e.prev_hash != expected_prev) { json_decref(root); audit_.clear(); return MakeError(ErrorCode::kInvalidArgument, "audit snapshot prev_hash mismatch"); }
+    if (!e.event_hash.empty()) {
+      const std::string material = std::to_string(e.seq == 0 ? expected_seq : e.seq) + "|" + std::to_string(e.ts) + "|" + e.context + "|" + e.node_key + "|" + e.operator_key + "|" + e.endpoint + "|" + std::to_string(e.risk_score) + "|" + e.signals + "|" + e.decision + "|" + (e.prev_hash.empty() ? expected_prev : e.prev_hash);
+      const auto h = sha256d(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(material.data()), material.size()));
+      const std::string expect_hash = to_hex(std::span<const std::uint8_t>(h.data(), h.size()));
+      if (e.event_hash != expect_hash) { json_decref(root); audit_.clear(); return MakeError(ErrorCode::kInvalidArgument, "audit snapshot event_hash mismatch"); }
+      expected_prev = e.event_hash;
+    } else {
+      expected_prev = std::string(64, '0');
+    }
+  }
   json_decref(root);
   return Result<void>{};
 }

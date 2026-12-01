@@ -33,6 +33,10 @@ struct VerifierServiceConfig {
   // Behavior
   bool auto_register = true;
   bool auto_heartbeat = true;
+  // Dev/regtest only: explicitly opt-in auto activation. Requires admin_token.
+  bool auto_activate = false;
+  std::string admin_token;
+  std::uint32_t retry_interval_seconds = 5;
 };
 
 struct VerifierServiceStatus {

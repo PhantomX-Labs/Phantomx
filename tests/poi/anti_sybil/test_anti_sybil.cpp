@@ -256,4 +256,18 @@ PHX_TEST(anti_sybil_audit_hash_chain) {
   PHX_EXPECT(!evs[0].event_hash.empty());
 }
 
+PHX_TEST(anti_sybil_audit_snapshot_tamper_rejected) {
+  phantomx::poi::AntiSybilRegistry reg;
+  phantomx::poi::AntiSybilAuditEvent ev;
+  ev.ts = 100; ev.context = "ctx"; ev.node_key = "n"; ev.decision = "reject";
+  reg.record_audit(ev);
+  auto snap = reg.snapshot_json();
+  auto pos = snap.find("\"decision\":\"reject\"");
+  PHX_EXPECT(pos != std::string::npos);
+  snap.replace(pos, std::string("\"decision\":\"reject\"").size(), "\"decision\":\"allow\"");
+  phantomx::poi::AntiSybilRegistry reg2;
+  auto r = reg2.restore_json(snap);
+  PHX_EXPECT(!r.ok());
+}
+
 int main() { return phantomx::test::run_all(); }

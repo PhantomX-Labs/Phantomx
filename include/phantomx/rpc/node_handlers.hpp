@@ -35,7 +35,10 @@ namespace phantomx::rpc {
                                                        phantomx::Network network = phantomx::Network::kRegtest,
                                                        phantomx::poi::AntiSybilRegistry* anti_sybil = nullptr,
                                                        std::mutex* anti_sybil_mu = nullptr,
-                                                       std::string anti_sybil_path = "");
+                                                       std::string anti_sybil_path = "",
+                                                       std::string pool_ledger_path = "");
+
+void set_pool_ledger_quarantined(bool quarantined);
 
 // Stops and joins the pool-authorized producer thread. Node daemons normally
 // exit with the process; isolated regtest harnesses call this before destroying

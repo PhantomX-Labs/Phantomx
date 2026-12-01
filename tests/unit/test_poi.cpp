@@ -1399,7 +1399,8 @@ PHX_TEST(poi_master_fail_closed_pool_authorization) {
   auto bft = call("bft_propose");
   PHX_EXPECT(!bft.ok);
   PHX_EXPECT(bft.error_message.find("finalization_only") != std::string::npos ||
-             bft.error_message.find("BFT block creation is disabled") != std::string::npos);
+             bft.error_message.find("BFT block creation is disabled") != std::string::npos ||
+             bft.error_message.find("requires admin/operator role") != std::string::npos);
 
   const std::string worker = "tphx1worker.qt";
   const std::string reward = "tphx1reward";

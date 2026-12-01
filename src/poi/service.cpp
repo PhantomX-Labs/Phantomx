@@ -264,70 +264,96 @@ void VerifierService::run_loop(VerifierServiceConfig cfg) {
 
   bool registered = false;
   if (cfg.auto_register && cfg.mode == "verifier") {
-    // 1) Challenge
-    json_t* cp = json_object();
-    json_object_set_new(cp, "id", json_string(cfg.verifier_id.c_str()));
-    json_object_set_new(cp, "pubkey", json_string(pubkey_hex.c_str()));
-    json_object_set_new(cp, "owner", json_string(cfg.owner.c_str()));
-    auto ccall = rpc_call(cfg.rpc_url, cfg.rpc_token, "verifier_register_challenge", cp);
-    json_t* croot = ccall.ok ? parse_json(ccall.body) : nullptr;
-    if (!croot || !json_rpc_ok(croot)) {
-      set_error("verifier_register_challenge failed: " + rpc_or_transport_error(ccall, croot));
-      if (croot) json_decref(croot);
-      running_.store(false);
-      return;
-    }
-    const std::string challenge_id = json_result_string(croot, "challenge_id");
-    const std::string payload_hex = json_result_string(croot, "payload_hex");
-    json_decref(croot);
+    const auto retry_s = std::max<std::uint32_t>(2, cfg.retry_interval_seconds);
+    while (!stop_.load() && !registered) {
+      // 1) Challenge
+      json_t* cp = json_object();
+      json_object_set_new(cp, "id", json_string(cfg.verifier_id.c_str()));
+      json_object_set_new(cp, "pubkey", json_string(pubkey_hex.c_str()));
+      json_object_set_new(cp, "owner", json_string(cfg.owner.c_str()));
+      auto ccall = rpc_call(cfg.rpc_url, cfg.rpc_token, "verifier_register_challenge", cp);
+      json_t* croot = ccall.ok ? parse_json(ccall.body) : nullptr;
+      if (!croot || !json_rpc_ok(croot)) {
+        set_error("verifier_register_challenge failed: " + rpc_or_transport_error(ccall, croot));
+        if (croot) json_decref(croot);
+        for (std::uint32_t i = 0; i < retry_s && !stop_.load(); ++i) std::this_thread::sleep_for(std::chrono::seconds(1));
+        continue;
+      }
+      const std::string challenge_id = json_result_string(croot, "challenge_id");
+      const std::string payload_hex = json_result_string(croot, "payload_hex");
+      json_decref(croot);
 
-    std::vector<std::uint8_t> payload;
-    if (challenge_id.empty() || payload_hex.empty() || !from_hex(payload_hex, payload)) {
-      set_error("invalid challenge response");
-      running_.store(false);
-      return;
-    }
+      std::vector<std::uint8_t> payload;
+      if (challenge_id.empty() || payload_hex.empty() || !from_hex(payload_hex, payload)) {
+        set_error("invalid challenge response");
+        for (std::uint32_t i = 0; i < retry_s && !stop_.load(); ++i) std::this_thread::sleep_for(std::chrono::seconds(1));
+        continue;
+      }
 
-    auto sig = crypto::sign(std::span<const std::uint8_t>(payload.data(), payload.size()), kp.sec);
-    if (!sig.ok()) {
-      set_error("PoP signing failed: " + sig.error().to_string());
-      running_.store(false);
-      return;
-    }
-    const std::string pop_sig = crypto::serialize_signature_hex(sig.value());
+      auto sig = crypto::sign(std::span<const std::uint8_t>(payload.data(), payload.size()), kp.sec);
+      if (!sig.ok()) {
+        set_error("PoP signing failed: " + sig.error().to_string());
+        for (std::uint32_t i = 0; i < retry_s && !stop_.load(); ++i) std::this_thread::sleep_for(std::chrono::seconds(1));
+        continue;
+      }
+      const std::string pop_sig = crypto::serialize_signature_hex(sig.value());
 
-    // 2) Register
-    json_t* rp = json_object();
-    json_object_set_new(rp, "id", json_string(cfg.verifier_id.c_str()));
-    json_object_set_new(rp, "address", json_string(cfg.address.c_str()));
-    json_object_set_new(rp, "endpoint", json_string(cfg.endpoint.c_str()));
-    json_object_set_new(rp, "pubkey", json_string(pubkey_hex.c_str()));
-    json_object_set_new(rp, "owner", json_string(cfg.owner.c_str()));
-    json_object_set_new(rp, "challenge_id", json_string(challenge_id.c_str()));
-    json_object_set_new(rp, "pop_sig", json_string(pop_sig.c_str()));
-    json_object_set_new(rp, "node_pubkey", json_string(pubkey_hex.c_str()));
-    json_object_set_new(rp, "name", json_string(cfg.name.c_str()));
-    if (!cfg.eligibility_utxo.empty()) json_object_set_new(rp, "eligibility_utxo", json_string(cfg.eligibility_utxo.c_str()));
-    if (!cfg.reg_token.empty()) json_object_set_new(rp, "reg_token", json_string(cfg.reg_token.c_str()));
-    auto rcall = rpc_call(cfg.rpc_url, cfg.rpc_token, "verifier_register", rp);
-    json_t* rroot = rcall.ok ? parse_json(rcall.body) : nullptr;
-    if (!rroot || !json_rpc_ok(rroot)) {
-      set_error("verifier_register failed: " + rpc_or_transport_error(rcall, rroot));
-      if (rroot) json_decref(rroot);
-      // keep running to allow retries on next loop? for now exit; simple behavior
-      running_.store(false);
-      return;
+      // 2) Register
+      json_t* rp = json_object();
+      json_object_set_new(rp, "id", json_string(cfg.verifier_id.c_str()));
+      json_object_set_new(rp, "address", json_string(cfg.address.c_str()));
+      json_object_set_new(rp, "endpoint", json_string(cfg.endpoint.c_str()));
+      json_object_set_new(rp, "pubkey", json_string(pubkey_hex.c_str()));
+      json_object_set_new(rp, "owner", json_string(cfg.owner.c_str()));
+      json_object_set_new(rp, "challenge_id", json_string(challenge_id.c_str()));
+      json_object_set_new(rp, "pop_sig", json_string(pop_sig.c_str()));
+      json_object_set_new(rp, "node_pubkey", json_string(pubkey_hex.c_str()));
+      json_object_set_new(rp, "name", json_string(cfg.name.c_str()));
+      if (!cfg.eligibility_utxo.empty()) json_object_set_new(rp, "eligibility_utxo", json_string(cfg.eligibility_utxo.c_str()));
+      if (!cfg.reg_token.empty()) json_object_set_new(rp, "reg_token", json_string(cfg.reg_token.c_str()));
+      auto rcall = rpc_call(cfg.rpc_url, cfg.rpc_token, "verifier_register", rp);
+      json_t* rroot = rcall.ok ? parse_json(rcall.body) : nullptr;
+      if (!rroot || !json_rpc_ok(rroot)) {
+        set_error("verifier_register failed: " + rpc_or_transport_error(rcall, rroot));
+        if (rroot) json_decref(rroot);
+        for (std::uint32_t i = 0; i < retry_s && !stop_.load(); ++i) std::this_thread::sleep_for(std::chrono::seconds(1));
+        continue;
+      }
+      const std::string pop_verified = json_result_string(rroot, "pop_verified");
+      json_decref(rroot);
+      registered = true;
+      {
+        std::scoped_lock lk(mu_);
+        status_.registered = true;
+        status_.pop_verified = (pop_verified == "true");
+        status_.last_error.clear();
+      }
+      logger.info("verifier_registered", {{"id", cfg.verifier_id}, {"pubkey", pubkey_hex}, {"pop_verified", pop_verified}});
+
+      if (cfg.auto_activate) {
+        if (cfg.admin_token.empty()) {
+          logger.warn("verifier_auto_activate_skipped", {{"reason", "admin_token_missing"}, {"id", cfg.verifier_id}});
+        } else {
+          json_t* ap = json_object();
+          json_object_set_new(ap, "id", json_string(cfg.verifier_id.c_str()));
+          json_object_set_new(ap, "status", json_string("ACTIVE"));
+          json_object_set_new(ap, "admin_token", json_string(cfg.admin_token.c_str()));
+          auto acall = rpc_call(cfg.rpc_url, cfg.rpc_token, "verifier_set_status", ap);
+          json_t* aroot = acall.ok ? parse_json(acall.body) : nullptr;
+          if (aroot && json_rpc_ok(aroot)) {
+            logger.info("verifier_auto_activated", {{"id", cfg.verifier_id}});
+            std::scoped_lock lk(mu_);
+            status_.last_error.clear();
+          } else {
+            const auto err = rpc_or_transport_error(acall, aroot);
+            logger.warn("verifier_auto_activate_failed", {{"id", cfg.verifier_id}, {"error", err}});
+            std::scoped_lock lk(mu_);
+            status_.last_error = "auto_activate_failed: " + err;
+          }
+          if (aroot) json_decref(aroot);
+        }
+      }
     }
-    const std::string pop_verified = json_result_string(rroot, "pop_verified");
-    json_decref(rroot);
-    registered = true;
-    {
-      std::scoped_lock lk(mu_);
-      status_.registered = true;
-      status_.pop_verified = (pop_verified == "true");
-      status_.last_error.clear();
-    }
-    logger.info("verifier_registered", {{"id", cfg.verifier_id}, {"pubkey", pubkey_hex}, {"pop_verified", pop_verified}});
   }
 
   // Optional startpoi for contributor/verifier mode
@@ -356,18 +382,33 @@ void VerifierService::run_loop(VerifierServiceConfig cfg) {
       auto hcall = rpc_call(cfg.rpc_url, cfg.rpc_token, "verifier_heartbeat", hp);
       json_t* hroot = hcall.ok ? parse_json(hcall.body) : nullptr;
       const bool ok = hroot && json_rpc_ok(hroot);
+      std::string hb_err = ok ? "ok" : rpc_or_transport_error(hcall, hroot);
+      if (hroot) json_decref(hroot);
+
+      if (!ok && cfg.auto_activate && !cfg.admin_token.empty()) {
+        json_t* ap = json_object();
+        json_object_set_new(ap, "id", json_string(cfg.verifier_id.c_str()));
+        json_object_set_new(ap, "status", json_string("ACTIVE"));
+        json_object_set_new(ap, "admin_token", json_string(cfg.admin_token.c_str()));
+        auto acall = rpc_call(cfg.rpc_url, cfg.rpc_token, "verifier_set_status", ap);
+        json_t* aroot = acall.ok ? parse_json(acall.body) : nullptr;
+        if (aroot && json_rpc_ok(aroot)) {
+          logger.info("verifier_auto_activated_retry", {{"id", cfg.verifier_id}});
+        }
+        if (aroot) json_decref(aroot);
+      }
+
       {
         std::scoped_lock lk(mu_);
         status_.heartbeat_ok = ok;
-        status_.last_heartbeat_status = ok ? "ok" : rpc_or_transport_error(hcall, hroot);
+        status_.last_heartbeat_status = hb_err;
         if (ok) ++status_.heartbeats_ok;
         else {
           ++status_.heartbeats_failed;
-          status_.last_error = status_.last_heartbeat_status;
+          status_.last_error = hb_err;
         }
         status_.registered = registered || status_.registered;
       }
-      if (hroot) json_decref(hroot);
     }
 
     for (std::uint32_t i = 0; i < interval && !stop_.load(); ++i) {

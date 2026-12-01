@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -40,6 +41,7 @@ struct PayoutRecord {
   std::uint64_t epoch = 0;
   std::uint64_t amount_atoms = 0;
   std::string category;
+  std::string idempotency_key;
   bool paid = false;
 };
 
@@ -73,6 +75,8 @@ class PoolLedger {
   [[nodiscard]] const std::vector<WorkerRecord>& workers() const noexcept { return workers_; }
   [[nodiscard]] const std::vector<ShareRecord>& shares() const noexcept { return shares_; }
   [[nodiscard]] const std::vector<PayoutRecord>& payouts() const noexcept { return payouts_; }
+  [[nodiscard]] std::string snapshot_json() const;
+  [[nodiscard]] Result<void> restore_json(const std::string& json);
 
  private:
   static std::string worker_key(const std::array<std::uint8_t, 32>& id);
@@ -83,6 +87,8 @@ class PoolLedger {
   std::vector<PayoutRecord> payouts_;
   std::unordered_map<std::string, std::size_t> worker_index_;
   std::unordered_map<std::string, bool> payout_index_;
+  std::unordered_map<std::string, std::size_t> payout_idem_index_;
+  mutable std::mutex mu_;
 };
 
 }  // namespace phantomx::pool
