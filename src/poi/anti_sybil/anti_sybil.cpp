@@ -194,6 +194,38 @@ Result<void> AntiSybilRegistry::register_simple(const SimpleParticipant& p, std:
     if (rec.quarantined) return MakeError(ErrorCode::kForbidden, "participant quarantined");
     if (cfg_.require_operator_policy && !rec.policy_ok) return MakeError(ErrorCode::kForbidden, "operator policy not satisfied");
     if (cfg_.require_bond_or_stake && !rec.bond_or_stake_ok && !has_valid_stake(p.node_key, now, 0)) return MakeError(ErrorCode::kForbidden, "bond or stake required");
+
+    if (cfg_.enforce_operator_cap) {
+      std::size_t op_count = 0;
+      for (const auto& [key, other] : simple_records_) {
+        if (key != p.node_key && other.participant.operator_key == p.operator_key) ++op_count;
+      }
+      if (op_count >= cfg_.max_nodes_per_operator) {
+        return MakeError(ErrorCode::kInvalidArgument, "operator node cap exceeded");
+      }
+    }
+    if (cfg_.enforce_wallet_cap && !p.wallet_address.empty()) {
+      std::size_t wallet_count = 0;
+      for (const auto& [key, other] : simple_records_) {
+        if (key != p.node_key && !other.participant.wallet_address.empty() &&
+            other.participant.wallet_address == p.wallet_address) ++wallet_count;
+      }
+      if (wallet_count >= cfg_.max_nodes_per_wallet) {
+        return MakeError(ErrorCode::kInvalidArgument, "wallet node cap exceeded");
+      }
+    }
+    if (cfg_.enforce_endpoint_cap && !p.network_endpoint.empty()) {
+      const auto prefix = endpoint_prefix(p.network_endpoint);
+      std::size_t ep_count = 0;
+      for (const auto& [key, other] : simple_records_) {
+        if (key != p.node_key && !other.participant.network_endpoint.empty() &&
+            endpoint_prefix(other.participant.network_endpoint) == prefix) ++ep_count;
+      }
+      if (ep_count >= cfg_.max_nodes_per_endpoint_prefix) {
+        return MakeError(ErrorCode::kInvalidArgument, "endpoint prefix cap exceeded");
+      }
+    }
+
     const bool was_verified = rec.participant.verified;
     const std::string prev_pk = rec.participant.identity_pubkey_hex;
     const std::string prev_ep = rec.participant.network_endpoint;
@@ -532,6 +564,24 @@ std::string AntiSybilRegistry::snapshot_json() const {
     json_object_set_new(o, "identity_pubkey_hex", json_string(r.participant.identity_pubkey_hex.c_str()));
     json_array_append_new(arr, o);
   }
+  json_t* full_records = json_array();
+  for (const auto& [k, r] : records_) {
+    json_t* o = json_object();
+    const auto& id = r.identity;
+    json_object_set_new(o, "node_pubkey", json_string(hex_key(id.node_pubkey).c_str()));
+    json_object_set_new(o, "operator_pubkey", json_string(hex_key(id.operator_pubkey).c_str()));
+    json_object_set_new(o, "wallet_address", json_string(id.wallet_address.c_str()));
+    json_object_set_new(o, "network_endpoint", json_string(id.network_endpoint.c_str()));
+    json_object_set_new(o, "registered_at", json_integer(static_cast<json_int_t>(id.registered_at)));
+    json_object_set_new(o, "expires_at", json_integer(static_cast<json_int_t>(id.expires_at)));
+    json_object_set_new(o, "version", json_integer(static_cast<json_int_t>(id.version)));
+    json_object_set_new(o, "registration_nonce", json_string(hex_key(id.registration_nonce).c_str()));
+    json_object_set_new(o, "signature", json_string(to_hex(std::span<const std::uint8_t>(id.signature.data(), id.signature.size())).c_str()));
+    json_object_set_new(o, "last_seen", json_integer(static_cast<json_int_t>(r.last_seen)));
+    json_object_set_new(o, "contribution_units", json_integer(static_cast<json_int_t>(r.contribution_units)));
+    json_object_set_new(o, "suspended", r.suspended ? json_true() : json_false());
+    json_array_append_new(full_records, o);
+  }
   json_t* audit = json_array();
   for (const auto& e : audit_) {
     json_t* o = json_object();
@@ -565,8 +615,9 @@ std::string AntiSybilRegistry::snapshot_json() const {
     json_object_set_new(o, "verified_at", json_integer(static_cast<json_int_t>(r.verified_at)));
     json_array_append_new(stake, o);
   }
-  json_object_set_new(root, "version", json_integer(2));
+  json_object_set_new(root, "version", json_integer(3));
   json_object_set_new(root, "simple_records", arr);
+  json_object_set_new(root, "full_records", full_records);
   json_object_set_new(root, "audit", audit);
   json_object_set_new(root, "stake_records", stake);
   char* text = json_dumps(root, JSON_COMPACT);
@@ -581,6 +632,16 @@ Result<void> AntiSybilRegistry::restore_json(const std::string& json_text) {
   json_error_t err;
   json_t* root = json_loads(json_text.c_str(), 0, &err);
   if (!root || !json_is_object(root)) { if (root) json_decref(root); return MakeError(ErrorCode::kInvalidArgument, "invalid anti-sybil json"); }
+  const auto original_simple = simple_records_;
+  const auto original_full = records_;
+  const auto original_stake = stake_records_;
+  const auto original_audit = audit_;
+  const auto rollback = [&]() {
+    simple_records_ = original_simple;
+    records_ = original_full;
+    stake_records_ = original_stake;
+    audit_ = original_audit;
+  };
   json_t* arr = json_object_get(root, "simple_records");
   if (!json_is_array(arr)) { json_decref(root); return Result<void>{}; }
   std::unordered_map<std::string, SimpleRecord> restored;
@@ -621,7 +682,59 @@ Result<void> AntiSybilRegistry::restore_json(const std::string& json_text) {
     r.participant.identity_pubkey_hex = gs("identity_pubkey_hex");
     if (!r.participant.node_key.empty()) restored[r.participant.node_key] = std::move(r);
   }
+
+  std::unordered_map<std::string, RegistrationRecord> restored_full;
+  json_t* full_records = json_object_get(root, "full_records");
+  if (json_is_array(full_records)) {
+    const size_t fn = json_array_size(full_records);
+    for (size_t i = 0; i < fn; ++i) {
+      json_t* o = json_array_get(full_records, i);
+      if (!json_is_object(o)) continue;
+      auto gs = [&](const char* k) -> std::string {
+        json_t* v = json_object_get(o, k);
+        return (v && json_is_string(v)) ? json_string_value(v) : "";
+      };
+      auto gi = [&](const char* k) -> std::uint64_t {
+        json_t* v = json_object_get(o, k);
+        return (v && json_is_integer(v)) ? static_cast<std::uint64_t>(json_integer_value(v)) : 0;
+      };
+      std::vector<std::uint8_t> node_bytes;
+      std::vector<std::uint8_t> op_bytes;
+      std::vector<std::uint8_t> nonce_bytes;
+      std::vector<std::uint8_t> signature_bytes;
+      if (!from_hex(gs("node_pubkey"), node_bytes) || node_bytes.size() != 32 ||
+          !from_hex(gs("operator_pubkey"), op_bytes) || op_bytes.size() != 32 ||
+          !from_hex(gs("registration_nonce"), nonce_bytes) || nonce_bytes.size() != 32 ||
+          !from_hex(gs("signature"), signature_bytes) || signature_bytes.size() != 64) {
+        json_decref(root);
+        return MakeError(ErrorCode::kInvalidArgument, "invalid full identity in anti-sybil snapshot");
+      }
+      NodeIdentity id;
+      std::copy(node_bytes.begin(), node_bytes.end(), id.node_pubkey.begin());
+      std::copy(op_bytes.begin(), op_bytes.end(), id.operator_pubkey.begin());
+      std::copy(nonce_bytes.begin(), nonce_bytes.end(), id.registration_nonce.begin());
+      std::copy(signature_bytes.begin(), signature_bytes.end(), id.signature.begin());
+      id.wallet_address = gs("wallet_address");
+      id.network_endpoint = gs("network_endpoint");
+      id.registered_at = gi("registered_at");
+      id.expires_at = gi("expires_at");
+      id.version = gi("version");
+      if (id.version == 0) id.version = 1;
+      if (!verify_identity(id)) {
+        json_decref(root);
+        return MakeError(ErrorCode::kInvalidArgument, "invalid full identity signature in anti-sybil snapshot");
+      }
+      RegistrationRecord rr;
+      rr.identity = id;
+      rr.last_seen = gi("last_seen");
+      rr.contribution_units = gi("contribution_units");
+      json_t* sus = json_object_get(o, "suspended");
+      rr.suspended = sus && json_is_true(sus);
+      restored_full[gs("node_pubkey")] = std::move(rr);
+    }
+  }
   simple_records_.swap(restored);
+  records_.swap(restored_full);
 
   audit_.clear();
   json_t* audit = json_object_get(root, "audit");
@@ -684,15 +797,18 @@ Result<void> AntiSybilRegistry::restore_json(const std::string& json_text) {
   // Audit chain integrity verification: do not trust valid JSON alone.
   std::uint64_t expected_seq = 0;
   std::string expected_prev(64, '0');
+  bool first = true;
   for (const auto& e : audit_) {
-    ++expected_seq;
-    if (e.seq != 0 && e.seq != expected_seq) { json_decref(root); audit_.clear(); return MakeError(ErrorCode::kInvalidArgument, "audit snapshot seq discontinuity"); }
-    if (!e.prev_hash.empty() && e.prev_hash != expected_prev) { json_decref(root); audit_.clear(); return MakeError(ErrorCode::kInvalidArgument, "audit snapshot prev_hash mismatch"); }
+    if (e.seq == 0) { json_decref(root); rollback(); return MakeError(ErrorCode::kInvalidArgument, "audit snapshot seq invalid"); }
+    if (!first && e.seq != expected_seq + 1) { json_decref(root); rollback(); return MakeError(ErrorCode::kInvalidArgument, "audit snapshot seq discontinuity"); }
+    if (!first && !e.prev_hash.empty() && e.prev_hash != expected_prev) { json_decref(root); rollback(); return MakeError(ErrorCode::kInvalidArgument, "audit snapshot prev_hash mismatch"); }
+    expected_seq = e.seq;
+    first = false;
     if (!e.event_hash.empty()) {
-      const std::string material = std::to_string(e.seq == 0 ? expected_seq : e.seq) + "|" + std::to_string(e.ts) + "|" + e.context + "|" + e.node_key + "|" + e.operator_key + "|" + e.endpoint + "|" + std::to_string(e.risk_score) + "|" + e.signals + "|" + e.decision + "|" + (e.prev_hash.empty() ? expected_prev : e.prev_hash);
+      const std::string material = std::to_string(e.seq) + "|" + std::to_string(e.ts) + "|" + e.context + "|" + e.node_key + "|" + e.operator_key + "|" + e.endpoint + "|" + std::to_string(e.risk_score) + "|" + e.signals + "|" + e.decision + "|" + (e.prev_hash.empty() ? std::string(64, '0') : e.prev_hash);
       const auto h = sha256d(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(material.data()), material.size()));
       const std::string expect_hash = to_hex(std::span<const std::uint8_t>(h.data(), h.size()));
-      if (e.event_hash != expect_hash) { json_decref(root); audit_.clear(); return MakeError(ErrorCode::kInvalidArgument, "audit snapshot event_hash mismatch"); }
+      if (e.event_hash != expect_hash) { json_decref(root); rollback(); return MakeError(ErrorCode::kInvalidArgument, "audit snapshot event_hash mismatch"); }
       expected_prev = e.event_hash;
     } else {
       expected_prev = std::string(64, '0');

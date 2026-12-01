@@ -270,4 +270,68 @@ PHX_TEST(anti_sybil_audit_snapshot_tamper_rejected) {
   PHX_EXPECT(!r.ok());
 }
 
+PHX_TEST(anti_sybil_snapshot_full_identity_roundtrip) {
+  auto node = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kNodeIdentity);
+  auto op = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kNodeIdentity);
+  PHX_EXPECT(node.ok() && op.ok());
+  auto id = make_identity(node.value(), op.value(), "PhantomX1w", "10.0.0.9:8742", 100);
+  phantomx::poi::AntiSybilRegistry reg;
+  PHX_EXPECT(reg.register_identity(id, 100).ok());
+
+  const auto key = phantomx::to_hex(std::span<const std::uint8_t>(id.node_pubkey.data(), id.node_pubkey.size()));
+  phantomx::poi::AntiSybilRegistry restored;
+  PHX_EXPECT(restored.restore_json(reg.snapshot_json()).ok());
+  PHX_EXPECT(restored.has_full_identity(key));
+}
+
+PHX_TEST(anti_sybil_existing_simple_participant_revalidates_caps) {
+  phantomx::poi::AntiSybilConfig cfg;
+  cfg.enforce_operator_cap = true;
+  cfg.max_nodes_per_operator = 1;
+  cfg.enforce_wallet_cap = true;
+  cfg.max_nodes_per_wallet = 1;
+  phantomx::poi::AntiSybilRegistry reg(cfg);
+
+  phantomx::poi::SimpleParticipant first;
+  first.node_key = "n1"; first.operator_key = "op1"; first.wallet_address = "w1";
+  first.network_endpoint = "10.0.0.1:1000"; first.registered_at = 100;
+  PHX_EXPECT(reg.register_simple(first, 100, false).ok());
+
+  phantomx::poi::SimpleParticipant second;
+  second.node_key = "n2"; second.operator_key = "op2"; second.wallet_address = "w2";
+  second.network_endpoint = "10.0.1.1:1000"; second.registered_at = 100;
+  PHX_EXPECT(reg.register_simple(second, 100, false).ok());
+
+  first.operator_key = "op2";
+  first.wallet_address = "w2";
+  PHX_EXPECT(!reg.register_simple(first, 101, false).ok());
+
+  first.operator_key = "op1";
+  first.wallet_address = "w1";
+  PHX_EXPECT(reg.register_simple(first, 101, false).ok());
+}
+
+PHX_TEST(anti_sybil_restore_tamper_is_atomic) {
+  phantomx::poi::AntiSybilRegistry reg;
+  phantomx::poi::SimpleParticipant original;
+  original.node_key = "original"; original.operator_key = "op"; original.wallet_address = "w";
+  original.network_endpoint = "10.0.0.1:1000"; original.registered_at = 100;
+  PHX_EXPECT(reg.register_simple(original, 100, false).ok());
+  phantomx::poi::AntiSybilAuditEvent ev;
+  ev.ts = 100; ev.context = "ctx"; ev.node_key = "n"; ev.decision = "reject";
+  reg.record_audit(ev);
+
+  auto snap = reg.snapshot_json();
+  snap.replace(snap.find("\"decision\":\"reject\""), std::string("\"decision\":\"reject\"").size(), "\"decision\":\"allow\"");
+
+  phantomx::poi::AntiSybilRegistry target;
+  phantomx::poi::SimpleParticipant existing;
+  existing.node_key = "existing"; existing.operator_key = "op2"; existing.wallet_address = "w2";
+  existing.network_endpoint = "10.0.1.1:1000"; existing.registered_at = 100;
+  PHX_EXPECT(target.register_simple(existing, 100, false).ok());
+  PHX_EXPECT(!target.restore_json(snap).ok());
+  PHX_EXPECT(target.has_simple_key("existing"));
+  PHX_EXPECT(!target.has_simple_key("original"));
+}
+
 int main() { return phantomx::test::run_all(); }
