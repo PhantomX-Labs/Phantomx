@@ -972,6 +972,7 @@ int main(int argc, char* argv[]) {
     resp.result["pool_api_listen"] = pool_api_listen;
     resp.result["pool_running"] = pst.running ? "true" : "false";
     resp.result["pool_status"] = pst.state.empty() ? (pool_enabled ? "enabled_skeleton" : "disabled") : pst.state;
+    resp.result["pool_coordinator"] = pool_enabled ? "external_poi_pool_until_ud5" : "none";
     resp.result["verifier_enabled"] = verifier_enabled ? "true" : "false";
     resp.result["verifier_mode"] = verifier_mode;
     resp.result["verifier_running"] = vst.running ? "true" : "false";

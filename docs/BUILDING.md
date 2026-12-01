@@ -153,6 +153,12 @@ cmake --build build/custom --parallel
 ctest --test-dir build/custom --output-on-failure
 ```
 
+## Unified Daemon Subsystems (UD)
+
+- `phantomxd --verifier` / `verifier.enabled=1`: embedded verifier service (PoP register, optional auto-activate, heartbeat). Prefer this over legacy `phantomx-poi`.
+- `phantomxd --pool` / `pool.enabled=1`: embedded pool ledger/status integration **only** (honest skeleton/status). **Not a full pool coordinator.** Official pool coordinator until UD-5 is complete: external `poi-pool`.
+- Legacy binaries `phantomx-poi` and `phantomx-pool` remain buildable as deprecated transition wrappers; do not remove until migration/E2E criteria pass.
+
 ## Troubleshooting
 
 - **CMake not found:** install CMake 3.20+ and ensure it is on PATH.

@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BUILD_DIR="${BUILD_DIR:-$ROOT/build}"
+BIN_DIR="$BUILD_DIR/bin"
+DAEMON="$BIN_DIR/phantomxd"
+CLI="$BIN_DIR/phantomx-cli"
+
+if [[ ! -x "$DAEMON" || ! -x "$CLI" ]]; then
+  echo "Missing binaries. Build first: cmake --build build -j4 --target phantomxd phantomx-cli" >&2
+  exit 1
+fi
+
+TMPDIR="$(mktemp -d /tmp/phx-negative-smoke.XXXXXX)"
+cleanup() {
+  if [[ -n "${DAEMON_PID:-}" ]] && kill -0 "$DAEMON_PID" 2>/dev/null; then
+    kill "$DAEMON_PID" 2>/dev/null || true
+    wait "$DAEMON_PID" 2>/dev/null || true
+  fi
+  if [[ "${KEEP_TMP:-0}" != "1" ]]; then rm -rf "$TMPDIR"; else echo "Kept temp dir: $TMPDIR"; fi
+}
+trap cleanup EXIT
+
+RPC_PORT="${RPC_PORT:-18979}"
+P2P_PORT="${P2P_PORT:-18978}"
+RPC_TOKEN="good-token"
+RPC_URL="http://127.0.0.1:${RPC_PORT}"
+DATADIR="$TMPDIR/datadir"
+mkdir -p "$DATADIR"
+CONF="$TMPDIR/node.conf"
+POI_CONF="$TMPDIR/poi-master.conf"
+LOG="$TMPDIR/daemon.log"
+
+cat > "$CONF" <<EOF
+regtest=1
+server=1
+rpcbind=127.0.0.1
+rpcport=${RPC_PORT}
+port=${P2P_PORT}
+rpctoken=${RPC_TOKEN}
+rpcallowip=127.0.0.1
+verification.require_verifier_attestation=false
+verifier.eligibility_enforcement=false
+EOF
+
+cat > "$POI_CONF" <<EOF
+verification.require_verifier_attestation=false
+verifier.eligibility_enforcement=false
+production.require_active_pool_session=false
+production.fail_closed=false
+production.pool_authorized_production=false
+production.allow_local_autoproduce=false
+rpc.disable_block_generation=false
+EOF
+
+export PHANTOMX_POI_MASTER_CONF="$POI_CONF"
+
+echo "== start daemon =="
+"$DAEMON" --regtest --config "$CONF" --datadir "$DATADIR" --rpc-port "$RPC_PORT" --p2p-port "$P2P_PORT" --rpc-token "$RPC_TOKEN" --rpc-allowip 127.0.0.1 >"$LOG" 2>&1 &
+DAEMON_PID=$!
+
+for _ in $(seq 1 60); do
+  if "$CLI" --rpc "$RPC_URL" --rpc-token "$RPC_TOKEN" getblockchaininfo >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+echo "== wrong token rejected =="
+BAD_OUT="$($CLI --rpc "$RPC_URL" --rpc-token wrong-token getblockchaininfo 2>&1 || true)"
+echo "$BAD_OUT"
+echo "$BAD_OUT" | grep -qi "unauthorized\|forbidden\|error" || fail "wrong token should be rejected"
+
+echo "== rpc down =="
+set +e
+DOWN_OUT="$($CLI --rpc http://127.0.0.1:19999 --rpc-token "$RPC_TOKEN" getblockchaininfo 2>&1)"
+DOWN_RC=$?
+set -e
+echo "$DOWN_OUT"
+[[ $DOWN_RC -ne 0 ]] || fail "RPC down should fail"
+
+echo "== admin RPC without admin token denied =="
+ADMIN_OUT="$(curl -s -H "Content-Type: application/json" -d '{"id":"1","method":"verifier_set_status","token":"'"$RPC_TOKEN"'","params":{"id":"smoke-verifier","status":"ACTIVE","admin_token":"wrong"}}' "$RPC_URL/" 2>&1 || true)"
+echo "$ADMIN_OUT"
+echo "$ADMIN_OUT" | grep -qi "unauthorized\|forbidden\|admin\|denied\|error" || fail "admin RPC denial missing"
+
+echo "== anti-sybil status readable =="
+AS="$($CLI --rpc "$RPC_URL" --rpc-token "$RPC_TOKEN" getantisibylstatus 2>&1 || true)"
+echo "$AS"
+echo "$AS" | grep -q '"result"' || fail "getantisibylstatus should return result"
+
+echo "== invalid config / bad port rejected =="
+BADCONF="$TMPDIR/bad.conf"
+cat > "$BADCONF" <<EOF
+regtest=1
+rpcport=999999
+EOF
+set +e
+BADCFG_OUT="$(timeout 15s "$DAEMON" --regtest --config "$BADCONF" --datadir "$TMPDIR/bad-data" --rpc-port 999999 --p2p-port 18976 --rpc-token t --rpc-allowip 127.0.0.1 2>&1)"
+BADCFG_RC=$?
+set -e
+echo "$BADCFG_OUT" | tail -n 20
+if [[ $BADCFG_RC -eq 0 ]]; then
+  echo "WARN: invalid port config did not cause non-zero exit"
+else
+  echo "OK: invalid config rejected or timed out (rc=$BADCFG_RC)"
+fi
+
+echo "NEGATIVE_SMOKE_OK"

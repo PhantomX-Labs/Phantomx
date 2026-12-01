@@ -16,12 +16,12 @@ Result<void> PoolService::start(PoolServiceConfig cfg) {
     return Result<void>{};
   }
   // Embedded pool ledger and RPC endpoints are active in the unified daemon.
-  // External stratum coordinator (poi-pool) handles worker connections and
-  // uses Core RPC for chain/pool state.
+  // This is NOT a full pool coordinator. External stratum coordinator (poi-pool)
+  // remains the official coordinator until UD-5 is fully implemented.
   running_.store(true);
   status_.running = true;
-  status_.state = "enabled";
-  status_.note = "Embedded pool ledger and RPC endpoints active. External stratum coordinator (poi-pool) manages worker connections.";
+  status_.state = "enabled_ledger_only";
+  status_.note = "Embedded pool ledger/status only. Official coordinator: external poi-pool until UD-5 full implementation.";
   return Result<void>{};
 }
 
