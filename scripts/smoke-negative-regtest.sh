@@ -208,7 +208,42 @@ echo "$ID_OUT"
 echo "$ID_OUT" | grep -qi "missing identity_pubkey/identity_sig/identity_ts\|unauthorized" || fail "unsigned remote identity should be rejected"
 kill $ID_PID 2>/dev/null || true; wait $ID_PID 2>/dev/null || true
 
+echo "== mainnet auto-activate blocked by default =="
+MN_TMP="$TMPDIR/mainnet"
+mkdir -p "$MN_TMP/datadir"
+cat > "$MN_TMP/n.conf" <<EOF
+mainnet=1
+server=1
+rpcbind=127.0.0.1
+rpcport=18959
+port=18958
+rpctoken=t
+rpcallowip=127.0.0.1
+verifier.enabled=1
+verifier.mode=verifier
+verifier.id=v1
+verifier.owner=o1
+verifier.endpoint=127.0.0.1:1
+verifier.key_file=$MN_TMP/datadir/v.key
+verifier.auto_register=0
+verifier.auto_heartbeat=0
+verifier.auto_activate=1
+verifier.admin_token=t
+EOF
+timeout 20s "$DAEMON" --config "$MN_TMP/n.conf" --datadir "$MN_TMP/datadir" --rpc-port 18959 --p2p-port 18958 --rpc-token t --rpc-allowip 127.0.0.1 >"$MN_TMP/log" 2>&1 &
+MN_PID=$!
+sleep 4
+if grep -q "verifier_auto_activate_blocked" "$MN_TMP/log"; then
+  echo "OK: mainnet auto-activate blocked"
+else
+  echo "log tail:"; tail -n 40 "$MN_TMP/log" || true
+  kill $MN_PID 2>/dev/null || true; wait $MN_PID 2>/dev/null || true
+  fail "mainnet auto-activate should be blocked by default"
+fi
+kill $MN_PID 2>/dev/null || true; wait $MN_PID 2>/dev/null || true
+
 echo "NEGATIVE_SMOKE_OK"
+
 
 
 
