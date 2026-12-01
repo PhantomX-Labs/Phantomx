@@ -4,7 +4,7 @@
 
 PhantomX is an independent Layer 1 blockchain with a transparent UTXO ledger, bech32m addresses, deterministic contribution-weighted rewards, and a BFT finalization stamp over Proof of Internet (PoI) attestations. This README describes the blockchain protocol only; operational services and dashboards are documented separately and are not part of this protocol overview.
 
-Repository: [github.com/luna2maxy/Phantomx](https://github.com/luna2maxy/Phantomx).
+Repository: [github.com/PhantomX-Labs/Phantomx](https://github.com/PhantomX-Labs/Phantomx).
 
 ## Summary
 
