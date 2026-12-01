@@ -106,6 +106,7 @@ jobs:
           bash scripts/smoke-unified-subsystems-regtest.sh
           bash scripts/smoke-negative-regtest.sh
           bash scripts/smoke-rpc-contract.sh
+          bash scripts/e2e-anti-sybil-regtest.sh
 
       - name: Package artifacts
         shell: bash
