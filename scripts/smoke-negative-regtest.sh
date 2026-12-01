@@ -107,4 +107,37 @@ else
   echo "OK: invalid config rejected or timed out (rc=$BADCFG_RC)"
 fi
 
+echo "== anti-sybil rejection (challenge required) =="
+AS_TMP="$TMPDIR/as"
+mkdir -p "$AS_TMP/datadir"
+cat > "$AS_TMP/n.conf" <<EOF
+regtest=1
+server=1
+rpcbind=127.0.0.1
+rpcport=18971
+port=18970
+rpctoken=t
+rpcallowip=127.0.0.1
+anti_sybil.require_challenge_response=true
+verification.require_verifier_attestation=false
+verifier.eligibility_enforcement=false
+EOF
+cat > "$AS_TMP/poi.conf" <<EOF
+verification.require_verifier_attestation=false
+verifier.eligibility_enforcement=false
+production.require_active_pool_session=false
+production.fail_closed=false
+production.pool_authorized_production=false
+production.allow_local_autoproduce=false
+rpc.disable_block_generation=false
+EOF
+PHANTOMX_POI_MASTER_CONF="$AS_TMP/poi.conf" "$DAEMON" --regtest --config "$AS_TMP/n.conf" --datadir "$AS_TMP/datadir" --rpc-port 18971 --p2p-port 18970 --rpc-token t --rpc-allowip 127.0.0.1 >"$AS_TMP/log" 2>&1 &
+AS_PID=$!
+for _ in $(seq 1 60); do curl -s -H "Content-Type: application/json" -d '{"id":"1","method":"getblockchaininfo","token":"t","params":{}}' http://127.0.0.1:18971/ | grep -q result && break; sleep 1; done
+AS_OUT="$(curl -s -H "Content-Type: application/json" -d '{"id":"1","method":"pool_register_worker","token":"t","params":{"worker_id":"0000000000000000000000000000000000000000000000000000000000000001","operator_id":"0000000000000000000000000000000000000000000000000000000000000002","role":"poi","auth_hash":"none"}}' http://127.0.0.1:18971/)"
+echo "$AS_OUT"
+echo "$AS_OUT" | grep -qi "anti_sybil_rejected\|challenge_required" || fail "expected anti-sybil rejection"
+kill $AS_PID 2>/dev/null || true; wait $AS_PID 2>/dev/null || true
+
 echo "NEGATIVE_SMOKE_OK"
+
