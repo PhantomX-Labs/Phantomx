@@ -1,0 +1,195 @@
+# PHANTOMX PRODUCTION READINESS REPORT
+
+**Generated:** 2026-12-02 (UTC, working session)  
+**Scope:** PhantomX Core (`phantomxd`), `poi-pool`, `phantomx-security-services`  
+**Method:** Repository audit, VPS inspection, baseline build/tests, phased remediation.  
+**Rule:** No fabricated success. `IMPLEMENTED != VALIDATED != PRODUCTION_READY`.
+
+## Executive Status
+
+| Blocker | Status | Summary |
+|---|---:|---|
+| A. Authoritative stake verification | INTEGRATION_TESTED (regtest) | `phantomx-rpc` backend authoritative on regtest; vout/script/unspent/double-assignment checks added; fail-closed verified. Full adversarial reorg/spend and public chain validation still needed. |
+| B. Immutable/WORM audit storage | BLOCKED_EXTERNAL | Archive adapter added (command/s3-object-lock stub); no real WORM provider configured. |
+| C. HSM/token custody | PARTIAL (software) / BLOCKED_EXTERNAL | PKCS#11 software path exists in policy-authority; no production HSM/protected PIN/non-exportable key provisioning/rotation evidence. Tokens still file/env-based on VPS. |
+| D. Managed CA lifecycle | PARTIAL (mTLS) / BLOCKED_EXTERNAL | Native mTLS works; certs are self-managed. No managed CA, scheduled rotation, CRL/OCSP revocation propagation, or RBAC-bound cert identity lifecycle. |
+| E. Public testnet validation | NOT_IMPLEMENTED | Regtest validated. No public testnet deployment/evidence. |
+
+## Phase 1 — Repository & Infrastructure Audit
+
+### Repositories
+
+- **PhantomX** (`/home/ubuntu/Documents/GitHub/Phantomx`, branch `Develop`)
+  - HEAD: `a48663e feat: add anti-sybil external audit sink delivery and regtest validation hooks`
+  - Dirty (pre-existing, preserved): `README.md`, `docs/CHANGELOG_ACTIONS.md`, `docs/ROADMAP.md`, `docs/TECHNICAL_DECISIONS.md`
+- **poi-pool** (`/home/ubuntu/Documents/GitHub/poi-pool`, branch `Master`)
+  - HEAD: `7b2ad4e feat: add durable security audit spool and stake admission wiring`
+  - Dirty: `data/payout_state.json`, `lib/rpc.js`, `web/public/data/status.json`, `config/pool.yaml.bak-before-security` (runtime/local changes; preserve/review before commit)
+- **phantomx-security-services** (`/home/ubuntu/Documents/GitHub/phantomx-security-services`, branch `encryption`)
+  - HEAD: `bf359cd fix: keep backward-compatible TLS env/CLI args for VPS deployment`
+  - Dirty: none
+
+### Baseline Build & Tests (local, before Phase 2+ changes)
+
+- `cmake --build build -j4 --target phantomxd`: **PASS**
+- `ctest --test-dir build --output-on-failure`: **9/9 PASS**
+  - `phantomx.unit`, `phantomx.integration`, `phantomx.integration.wallet`, `phantomx.network`, `phantomx.poi.anti_sybil`, `phantomx.verifier`, `phantomx.smoke.phantomxd`, `phantomx.smoke.cli`, `phantomx.smoke.wallet`
+
+### VPS Snapshot (173.212.202.60:20175, audited read-only)
+
+Services active: `phantomxd-regtest`, `phantomxd-regtest1..3`, `phantomx-audit-sink`, `phantomx-policy-authority`, `phantomx-stake-verifier`, `poi-pool`, `wg-quick@wg0`.
+
+Observed:
+- Regtest 4 nodes active, peers connected, synced height 6, chain `regtest`.
+- Pool active on 0.0.0.0:3000/3333, RPC ok to regtest.
+- Audit sink mTLS healthz: `ok`, `last_seq=1`.
+- Stake verifier mTLS healthz: `ok`, `authoritative=false`, `backend=unconfigured`.
+- Security services listen on WireGuard `10.129.215.230:8787-8789`; nginx proxies 9443-9445 present.
+- Disk: 48G, ~15% used.
+
+### Existing Security Controls (preserve)
+
+- External audit sink spool/fsync/hash-chain in Core and pool.
+- mTLS between pool and security services.
+- Policy authority signed policy/guards.
+- Stake verifier fail-closed when unconfigured.
+- Anti-sybil enforcement/caps/audit in Core.
+
+### Key Gaps Identified
+
+1. **Stake verifier authoritative backend missing** - currently explicit fail-closed unconfigured.
+2. **WORM not configured** - audit logs are local files, fsynced but deletable/modifiable by host admin; no object lock.
+3. **HSM not configured** - policy signing key/tokens are files; PKCS#11 code exists but no production HSM provisioning.
+4. **Managed CA not configured** - self-signed/self-managed certs, no CRL/OCSP/revocation propagation/automated rotation.
+5. **Public testnet not validated** - only regtest evidence exists.
+
+## Phase 2+ Plan
+
+- Phase 2: Architecture/dependency mapping and adapter boundaries.
+- Phase 3: Implement authoritative stake backend (on-chain RPC-based) with reorg/finality/conflict handling; fail-closed.
+- Phase 4: WORM adapter interface + integration tests; mark BLOCKED_EXTERNAL until object-lock provider configured.
+- Phase 5: HSM/KMS abstraction hardening; PKCS#11/non-exportable path validation where possible; BLOCKED_EXTERNAL without real HSM.
+- Phase 6: CA lifecycle tooling/adapter, revocation checks, rotation tests; BLOCKED_EXTERNAL without managed CA.
+- Phase 7-9: Public testnet/security regression/readiness assessment only with real evidence.
+
+
+## Phase 3/4 — Authoritative Stake Verification (INTEGRATION_TESTED regtest, hardened)
+
+### Implemented
+- `phantomx-security-services` stake-verifier `phantomx-rpc` backend (commits `9070449`, `a9c2db0`).
+- Chain checks: getblockchaininfo/gettransaction/getblockhash/getfinalityinfo/gettxout.
+- Output checks: required `vout`, tx decode, amount match, required_min, optional script_pubkey match, unspent check (default required), double-assignment protection with persisted state (`STAKE_STATE_PATH`).
+- Fail-closed: RPC unavailable, chain mismatch, tx missing/unconfirmed/insufficient confirmations, missing tx_hex/decode failure, missing/invalid vout, amount/script mismatch, spent/missing utxo when required, double assignment to different identity, reorg observation, tip lag, finality unavailable when required, expired stake, state persistence failure.
+
+### VPS Evidence (regtest, 2026-12-02)
+Tx: coinbase block 1 `379f61af141abd152d6e71aa764440ce57781dd5a1172dbbc6816957bfaafb57`, vout 0, amount 2500000000, script `0120731bf5e28284a0f5492cbddae3664af10697e19a50e0c8b2af5b3bc19d92d4c4`, unspent.
+
+Validated: VALID; wrong vout INVALID; wrong amount INVALID; wrong script INVALID; missing vout INVALID; double assignment different identity INVALID; same identity replay VALID; concurrent 5 claims => 1 VALID/4 INVALID; restart recovery preserves assignment rejection; unknown tx INVALID; expired INVALID; amount below min INVALID; insufficient confirmations INVALID; RPC unavailable BLOCKED_BY_EXTERNAL_DEPENDENCY authoritative=false; tip lag BLOCKED_BY_EXTERNAL_DEPENDENCY authoritative=false. Pool verifyStake over mTLS returned VALID authoritative=true.
+
+### Remaining for full closure
+- Controlled on-chain reorg adversarial test (fork/reconnect) and spent-output adversarial spend test.
+- Stronger on-chain owner/script identity binding per economic model.
+- Public testnet/mainnet chain/indexer validation.
+
+
+
+### Pool integration evidence
+- From VPS poi-pool runtime (`lib/security-services.verifyStake` over mTLS to stake-verifier): returned `VALID, authoritative=true` for confirmed regtest tx `379f61af141abd152d6e71aa764440ce57781dd5a1172dbbc6816957bfaafb57`. This confirms pool->stake-verifier->phantomx-rpc path.
+
+## Phase 4 (WORM) — Immutable Audit Storage (BLOCKED_EXTERNAL, adapter skeleton added)
+
+### Implemented (software-side)
+- Audit-sink archive hook: `archive_mode=none|command|s3-object-lock` (s3-object-lock explicitly fail-closed BLOCKED_EXTERNAL until configured), `archive_required` fail-closed semantics. Command mode smoke-tested locally (append archived).
+- Existing fsync/hash-chain/idempotent/corruption-fail-closed preserved.
+
+### Still required (external)
+- Real WORM object storage with Object Lock/Compliance, retention, versioning, encryption at rest, independent creds, DR/restore, integrity verification, evidence export.
+
+### Status
+- **BLOCKED_EXTERNAL**. Local disk not WORM.
+
+## Phase 5 — HSM / Token Custody (BLOCKED_EXTERNAL)
+
+### Current state
+- Policy-authority has PKCS#11 signing code path (SoftHSM test previously passed per docs). VPS currently uses file-based keys/tokens (`/var/lib/phantomx-security/policy/policy-signing.key`, publish token file, env tokens).
+- No production HSM/Cloud KMS provisioning, non-exportable key ceremony, protected PIN delivery, rotation/revocation evidence, or role separation/audit for key ops.
+
+### Required for closure
+- HSM/KMS with non-exportable keys (or approved export policy), PKCS#11/KMS integration in production, protected signing ops, key generation/provisioning/rotation/versioning/revocation, role separation, admin approval, sensitive-op audit, recovery/backup policy.
+- No secrets in logs/source/env files; no silent fallback to plaintext.
+
+### Status
+- **BLOCKED_EXTERNAL**.
+
+## Phase 6 — Managed CA Lifecycle (BLOCKED_EXTERNAL)
+
+### Current state
+- Native mTLS works across security services/pool with self-managed certs in `/etc/phantomx-security/tls`. No managed CA, no automated renewal, no CRL/OCSP revocation propagation, no RBAC-bound cert identity lifecycle.
+
+### Required for closure
+- Managed CA or equivalent controlled CA service: issuance, identity binding, RBAC authorization, scheduled renewal, expiration monitoring, revocation, CRL/OCSP or equivalent propagation, CA rotation, cert replacement, recovery validation.
+- Evidence: valid accepted, expired rejected, revoked rejected, wrong identity rejected, unauthorized service rejected, CA rotation without silent trust downgrade.
+
+### Status
+- **BLOCKED_EXTERNAL**.
+
+## Phase 7 — Public Testnet Validation (NOT_IMPLEMENTED / BLOCKED_EXTERNAL)
+
+- Regtest validation exists (4 nodes, peers, sync, mining, pool RPC, security services mTLS, audit delivery, stake verifier authoritative checks).
+- No public testnet deployment, no public peer discovery/sync/block propagation/tx propagation/consensus/anti-sybil/stake/audit/cert lifecycle/stress/restart evidence.
+- Mainnet deployment is not permitted before public testnet acceptance criteria pass.
+
+## Phase 8 — Security Regression
+
+- PhantomX ctest baseline: **9/9 PASS**.
+- Existing smoke/negative/E2E scripts previously reported PASS in closure docs; not all rerun in this session except targeted stake-verifier and audit-delivery validations.
+- Stake verifier negative/fail-closed tests: PASS on regtest (invalid/not found, expired, amount low, insufficient confirmations, backend unavailable, tip lag, restart recovery).
+- Reorg/double-spend adversarial chain tests: **NOT FULLY EXECUTED** this session.
+
+## Phase 7 — Adversarial Validation / External Completion Attempt (2026-12-02)
+
+### Task 1 Controlled reorg (NOT COMPLETED)
+- Attempted real regtest fork on VPS. Backups: `/var/backups/phantomx/*-1796222777.tgz`. Mined block 7 on node0 (tx `13df2b1927472361d3905b1745d1245c43be172f14bfec79e6c510e95d189f8c`, vout0, 2500000000, script `012073...d4c4`) - verifier returned `VALID,true,conf 1,height 7`. Mined 2 blocks on node1 to height 8; reconnected node0. Nodes remained on divergent tips (node0 height 7 hash `5a9b28fa...`; node1 height 8, height 7 hash `0b49f5da...`), conn=1 but P2P logs showed `read header failed`; no convergence/reorg observed. Data restored from backup; 4 nodes back at height 6.
+- **Not a passing reorg test.** Reorg detection code path exists (blockhash mismatch on re-observation -> INVALID authoritative=true) but lacks controlled fork/reorg runtime evidence.
+
+### Task 2 Spent output (PARTIALLY TESTED)
+- gettxout unspent check implemented/verified (unspent found=true). Actual spend tx, concurrent verification during spend, restart after spend not executed.
+
+### Task 3 Ownership/identity binding (NOT IMPLEMENTED - model decision required)
+- Inspected Core anti-sybil/eligibility: script_pubkey/address binding exists; stake-verifier currently `request_consistent_with_verified_output`. No cryptographic challenge-signature proof of stake script ownership implemented because economic model semantics not defined. No semantics invented.
+
+### Task 4 Multi-instance state safety (PARTIALLY HARDENED)
+- Added local flock around stake-state read/write (`security-services@973542c`). Not distributed-consistent; shared DB/transactional store required for multi-instance. Corruption/storage-unavailable/multi-process adversarial tests not fully executed.
+
+### Task 5 WORM (BLOCKED_EXTERNAL)
+- Archive adapter hooks added (command/s3-object-lock fail-closed stub). No real Object Lock provider/credentials/tests.
+
+### Task 6 HSM/KMS (BLOCKED_EXTERNAL)
+- PKCS#11 path exists; no real HSM/KMS provisioning/tests. No fallback to file-based keys added.
+
+### Task 7 Managed CA (BLOCKED_EXTERNAL)
+- Self-managed mTLS only. No managed CA integration/tests.
+
+### Task 8 Public testnet (NOT_IMPLEMENTED)
+- No public testnet deployment/evidence. VPS inspected only.
+
+### Task 9 Regression
+- `cmake --build build -j4 --target phantomxd`: PASS
+- `ctest --test-dir build --output-on-failure`: **9/9 PASS**
+- `cargo build -p phantomx-audit-sink -p phantomx-stake-verifier`: PASS
+- Full `cargo build`/`cargo test` workspace and full adversarial suites: **NOT FULLY EXECUTED** this phase.
+
+## Phase 9 — Production Readiness Assessment
+
+### Blocker summary
+
+| Blocker | Status | Rationale |
+|---|---:|---|
+| A. Authoritative stake verification | INTEGRATION_TESTED (regtest) | vout/amount/script/unspent/double-assignment + fail-closed verified. Controlled reorg, actual spent-output adversarial, cryptographic ownership binding, distributed multi-instance state, public chain validation still incomplete. |
+| B. WORM audit storage | BLOCKED_EXTERNAL | Archive adapter added; no object-lock WORM provider/config/evidence. |
+| C. HSM/token custody | BLOCKED_EXTERNAL | No production HSM/KMS provisioning/rotation/non-exportable key evidence. |
+| D. Managed CA lifecycle | BLOCKED_EXTERNAL | Self-managed mTLS only; no managed CA/revocation propagation/automated rotation evidence. |
+| E. Public testnet validation | NOT_IMPLEMENTED | No public testnet evidence. |
+
+### Overall
+**NOT PRODUCTION_READY.** Testnet GO/READY, VPS UNFROZEN/READY, Mainnet NO-GO. Software-side stake/audit hardening improved and regtest-validated; adversarial reorg/spend/ownership/distributed-state and all external infra/public-testnet gates remain incomplete.
