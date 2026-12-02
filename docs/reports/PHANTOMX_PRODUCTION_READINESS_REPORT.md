@@ -271,3 +271,12 @@ Owner authorized execution for 5 blockers only (no scope expansion). Values `[IS
 - PUBLIC_TESTNET_ACCEPTANCE: NOT_RUN
 - MAINNET: NO-GO
 - PRODUCTION_READY: NO
+
+
+## VPS-only Scope Decision (2026-12-03, owner: "cukup pakai yang ada saja")
+
+- **WORM Object Lock**: DE-SCOPED / ACCEPTED_RISK. Replacement: audit-sink append-only+fsync+hash-chain+mTLS, encrypted backups, monitoring. No compliance-grade immutability claim.
+- **HSM/KMS external**: DE-SCOPED / ACCEPTED_RISK. Replacement: SoftHSM2 token `phantomx-testnet` (local VPS) + file permissions 600 + encrypted backup. No non-exportable cloud KMS claim.
+- **Managed CA external**: DE-SCOPED / ACCEPTED_RISK. Replacement: local step-ca on VPS (`https://127.0.0.1:9000`, CRL active) + manual/cron renewal/revocation procedure. No managed CA SLA claim.
+- **Public testnet infra**: use existing VPS `173.212.202.60` only. DNS `vps.phantomx.biz.id` still resolves to Cloudflare IPs at check time; owner to point DNS to VPS when ready. Deployment/acceptance remains NOT_DEPLOYED until executed with evidence.
+- **PRODUCTION_READY**: still **NO** until RC2 full closure + testnet acceptance evidence pass.
