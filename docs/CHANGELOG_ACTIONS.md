@@ -550,21 +550,6 @@ Entry format (always write entries in **English** — see `docs/DEVELOPMENT.md`)
 
 ---
 
-## 2026-11-23 — Normalize documentation language to English
-
-- **Time (UTC):** 2026-11-23
-- **User request:** "Add to .md that all language in files should be in English."
-- **Actions:**
-  - Translated `docs/CHANGELOG_ACTIONS.md` from Indonesian to English.
-  - Replaced Indonesian phrases introduced in `docs/DESKTOP_WALLET.md` with English equivalents.
-- **Files changed:**
-  - `docs/CHANGELOG_ACTIONS.md`
-  - `docs/DESKTOP_WALLET.md`
-- **Verification:**
-  - Grepped touched docs for common Indonesian phrases — none found.
-
----
-
 ## 2026-11-23 — Multi-account keystore, Overview/Settings Receive focus, multi-input send
 
 - **Time (UTC):** 2026-11-23
