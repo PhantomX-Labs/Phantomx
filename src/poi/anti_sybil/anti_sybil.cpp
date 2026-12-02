@@ -11,6 +11,7 @@
 
 #include <jansson.h>
 
+#include "phantomx/common/crypto.hpp"
 #include "phantomx/primitives/hash.hpp"
 
 namespace phantomx::poi {
@@ -693,6 +694,76 @@ Result<void> AntiSybilRegistry::set_policy_state(const std::string& node_key, bo
   return Result<void>{};
 }
 
+StakeBindVerificationResult AntiSybilRegistry::verify_stake_bind_proof(
+    const StakeVerificationRecord& rec,
+    std::string_view expected_chain_id,
+    std::string_view expected_network,
+    std::uint64_t now) {
+  StakeBindVerificationResult out;
+  auto fail = [&](std::string reason, std::string rev = {}) {
+    out.ok = false;
+    out.reason = std::move(reason);
+    out.revocation_reason = std::move(rev);
+    return out;
+  };
+
+  if (rec.stake_outpoint.empty() || rec.script_pubkey_hex.empty() || rec.bind_node_pubkey.empty() ||
+      rec.bind_nonce_hex.empty() || rec.bind_signature_hex.empty() || rec.bind_stake_owner_pubkey_hex.empty()) {
+    return fail("missing_stake_bind_fields");
+  }
+  if (rec.bind_issued_at == 0 || rec.bind_expires_at == 0) return fail("missing_bind_timestamps");
+  if (rec.bind_expires_at <= now) return fail("stake_bind_expired");
+  if (rec.bind_expires_at < rec.bind_issued_at) return fail("stake_bind_invalid_expiry");
+  if (rec.bind_expires_at - rec.bind_issued_at > 600) return fail("stake_bind_expiry_window_too_large");
+  if (!rec.bind_revocation_reason.empty()) return fail("stake_bind_revoked", rec.bind_revocation_reason);
+
+  std::vector<std::uint8_t> nonce_bytes;
+  if (!from_hex(rec.bind_nonce_hex, nonce_bytes) || nonce_bytes.size() != 32) return fail("invalid_bind_nonce");
+  std::vector<std::uint8_t> owner_pub;
+  if (!from_hex(rec.bind_stake_owner_pubkey_hex, owner_pub) || owner_pub.size() != 32) return fail("invalid_bind_owner_pubkey");
+  std::vector<std::uint8_t> sig_bytes;
+  if (!from_hex(rec.bind_signature_hex, sig_bytes) || sig_bytes.size() != 64) return fail("invalid_bind_signature");
+  std::vector<std::uint8_t> script_bytes;
+  if (!from_hex(rec.script_pubkey_hex, script_bytes)) return fail("invalid_script_pubkey_hex");
+
+  // script_pubkey P2PK-Ed25519 v1: 01 20 <sha256(pubkey)>
+  const auto pk_hash = sha256(std::span<const std::uint8_t>(owner_pub.data(), owner_pub.size()));
+  std::vector<std::uint8_t> expected_script;
+  expected_script.reserve(34);
+  expected_script.push_back(0x01);
+  expected_script.push_back(0x20);
+  expected_script.insert(expected_script.end(), pk_hash.begin(), pk_hash.end());
+  if (script_bytes != expected_script) return fail("owner_pubkey_does_not_control_script_pubkey");
+
+  const std::string chain_id = trim_ascii(std::string(expected_chain_id));
+  const std::string network = trim_ascii(std::string(expected_network));
+  const std::string stake_outpoint = trim_ascii(rec.stake_outpoint);
+  const std::string script_pubkey_hex = lower_ascii(trim_ascii(rec.script_pubkey_hex));
+  const std::string node_pubkey = lower_ascii(trim_ascii(rec.bind_node_pubkey));
+  const std::string nonce_hex = lower_ascii(trim_ascii(rec.bind_nonce_hex));
+
+  std::string msg = "PHANTOMX-STAKE-BIND-v1\n";
+  msg += chain_id; msg += "\n";
+  msg += network; msg += "\n";
+  msg += stake_outpoint; msg += "\n";
+  msg += script_pubkey_hex; msg += "\n";
+  msg += node_pubkey; msg += "\n";
+  msg += nonce_hex; msg += "\n";
+  msg += std::to_string(rec.bind_issued_at); msg += "\n";
+  msg += std::to_string(rec.bind_expires_at);
+
+  crypto::Signature sig{};
+  std::copy(sig_bytes.begin(), sig_bytes.end(), sig.bytes.begin());
+  crypto::PublicKey pk{};
+  std::copy(owner_pub.begin(), owner_pub.end(), pk.bytes.begin());
+  const bool ok = crypto::verify(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(msg.data()), msg.size()), sig, pk);
+  if (!ok) return fail("invalid_stake_bind_signature");
+
+  out.ok = true;
+  out.reason = "ok";
+  return out;
+}
+
 Result<void> AntiSybilRegistry::set_stake_record(const StakeVerificationRecord& rec) {
   if (rec.node_key.empty()) return MakeError(ErrorCode::kInvalidArgument, "node_key required");
   if (rec.amount_atoms == 0) return MakeError(ErrorCode::kInvalidArgument, "amount_atoms required");
@@ -701,13 +772,30 @@ Result<void> AntiSybilRegistry::set_stake_record(const StakeVerificationRecord& 
   if (rec.asset.empty()) return MakeError(ErrorCode::kInvalidArgument, "asset required");
   if (rec.locked_until == 0) return MakeError(ErrorCode::kInvalidArgument, "locked_until required");
   if (rec.expires_at == 0) return MakeError(ErrorCode::kInvalidArgument, "expires_at required");
+  StakeVerificationRecord stored = rec;
+  if (cfg_.require_stake_ownership_binding) {
+    const auto now = rec.verified_at ? rec.verified_at : static_cast<std::uint64_t>(std::time(nullptr));
+    auto vr = verify_stake_bind_proof(stored, cfg_.stake_bind_chain_id, cfg_.stake_bind_network, now);
+    if (!vr.ok) {
+      return MakeError(ErrorCode::kInvalidArgument, "stake_bind_invalid: " + vr.reason);
+    }
+    stored.bind_verified = true;
+    stored.bind_revocation_reason.clear();
+    stored.bind_revoked_at = 0;
+  } else if (!stored.bind_signature_hex.empty() || !stored.bind_nonce_hex.empty()) {
+    // Opportunistic verification: record proof if present.
+    const auto now = rec.verified_at ? rec.verified_at : static_cast<std::uint64_t>(std::time(nullptr));
+    auto vr = verify_stake_bind_proof(stored, cfg_.stake_bind_chain_id, cfg_.stake_bind_network, now);
+    stored.bind_verified = vr.ok;
+    if (!vr.ok) stored.bind_revocation_reason = vr.reason;
+  }
   // Prevent duplicate stake tx_ref reuse across different node keys.
   for (const auto& [k, existing] : stake_records_) {
-    if (k != rec.node_key && !existing.tx_ref.empty() && existing.tx_ref == rec.tx_ref && !existing.withdrawn && !existing.slashed) {
+    if (k != stored.node_key && !existing.tx_ref.empty() && existing.tx_ref == stored.tx_ref && !existing.withdrawn && !existing.slashed) {
       return MakeError(ErrorCode::kInvalidArgument, "stake tx_ref already used by another node");
     }
   }
-  stake_records_[rec.node_key] = rec;
+  stake_records_[stored.node_key] = stored;
   auto it = simple_records_.find(rec.node_key);
   if (it != simple_records_.end()) {
     const auto now = rec.verified_at;
@@ -732,6 +820,13 @@ bool AntiSybilRegistry::has_valid_stake(const std::string& node_key, std::uint64
   if (cfg_.stake_verifier_mode == "none" || cfg_.stake_verifier_mode == "attestation") return false;
   // Only accept records produced by the configured authoritative verifier mode.
   if (r.source != cfg_.stake_verifier_mode) return false;
+  if (cfg_.require_stake_ownership_binding) {
+    if (!r.bind_verified) return false;
+    if (!r.bind_revocation_reason.empty()) return false;
+    if (r.bind_expires_at != 0 && now > r.bind_expires_at) return false;
+    const auto vr = verify_stake_bind_proof(r, cfg_.stake_bind_chain_id, cfg_.stake_bind_network, now);
+    if (!vr.ok) return false;
+  }
   return true;
 }
 
@@ -878,6 +973,17 @@ std::string AntiSybilRegistry::snapshot_json() const {
     json_object_set_new(o, "slashed", r.slashed ? json_true() : json_false());
     json_object_set_new(o, "source", json_string(r.source.c_str()));
     json_object_set_new(o, "verified_at", json_integer(static_cast<json_int_t>(r.verified_at)));
+    json_object_set_new(o, "stake_outpoint", json_string(r.stake_outpoint.c_str()));
+    json_object_set_new(o, "script_pubkey_hex", json_string(r.script_pubkey_hex.c_str()));
+    json_object_set_new(o, "bind_node_pubkey", json_string(r.bind_node_pubkey.c_str()));
+    json_object_set_new(o, "bind_nonce_hex", json_string(r.bind_nonce_hex.c_str()));
+    json_object_set_new(o, "bind_issued_at", json_integer(static_cast<json_int_t>(r.bind_issued_at)));
+    json_object_set_new(o, "bind_expires_at", json_integer(static_cast<json_int_t>(r.bind_expires_at)));
+    json_object_set_new(o, "bind_signature_hex", json_string(r.bind_signature_hex.c_str()));
+    json_object_set_new(o, "bind_stake_owner_pubkey_hex", json_string(r.bind_stake_owner_pubkey_hex.c_str()));
+    json_object_set_new(o, "bind_verified", r.bind_verified ? json_true() : json_false());
+    json_object_set_new(o, "bind_revocation_reason", json_string(r.bind_revocation_reason.c_str()));
+    json_object_set_new(o, "bind_revoked_at", json_integer(static_cast<json_int_t>(r.bind_revoked_at)));
     json_array_append_new(stake, o);
   }
   json_object_set_new(root, "version", json_integer(3));
@@ -1060,6 +1166,17 @@ Result<void> AntiSybilRegistry::restore_json(const std::string& json_text) {
       r.slashed = gb("slashed");
       r.source = gs("source");
       r.verified_at = gi("verified_at");
+      r.stake_outpoint = gs("stake_outpoint");
+      r.script_pubkey_hex = gs("script_pubkey_hex");
+      r.bind_node_pubkey = gs("bind_node_pubkey");
+      r.bind_nonce_hex = gs("bind_nonce_hex");
+      r.bind_issued_at = gi("bind_issued_at");
+      r.bind_expires_at = gi("bind_expires_at");
+      r.bind_signature_hex = gs("bind_signature_hex");
+      r.bind_stake_owner_pubkey_hex = gs("bind_stake_owner_pubkey_hex");
+      r.bind_verified = gb("bind_verified");
+      r.bind_revocation_reason = gs("bind_revocation_reason");
+      r.bind_revoked_at = gi("bind_revoked_at");
       if (!r.node_key.empty()) stake_records_[r.node_key] = std::move(r);
     }
   }

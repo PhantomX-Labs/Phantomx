@@ -63,6 +63,20 @@ struct StakeVerificationRecord {
   bool slashed = false;
   std::string source; // attestation|rpc|chain
   std::uint64_t verified_at = 0;
+
+  // Stake ownership binding (PHANTOMX-STAKE-BIND-v1). Required when
+  // config.require_stake_ownership_binding is true.
+  std::string stake_outpoint;           // txid:vout
+  std::string script_pubkey_hex;
+  std::string bind_node_pubkey;
+  std::string bind_nonce_hex;
+  std::uint64_t bind_issued_at = 0;
+  std::uint64_t bind_expires_at = 0;
+  std::string bind_signature_hex;
+  std::string bind_stake_owner_pubkey_hex;
+  bool bind_verified = false;
+  std::string bind_revocation_reason;
+  std::uint64_t bind_revoked_at = 0;
 };
 
 struct AntiSybilConfig {
@@ -98,6 +112,9 @@ struct AntiSybilConfig {
   bool require_challenge_response = false;
   bool require_operator_policy = false;
   bool require_bond_or_stake = false;
+  bool require_stake_ownership_binding = false;
+  std::string stake_bind_chain_id;
+  std::string stake_bind_network;
   std::string stake_verifier_mode = "none"; // none|attestation|rpc (rpc requires external integration)
 
   // External audit sink (fail-closed when required).
@@ -125,6 +142,12 @@ struct SimpleParticipant {
 };
 
 class ExternalAuditSink;
+
+struct StakeBindVerificationResult {
+  bool ok = false;
+  std::string reason;
+  std::string revocation_reason;
+};
 
 class AntiSybilRegistry {
  public:
@@ -155,6 +178,11 @@ class AntiSybilRegistry {
   [[nodiscard]] Result<void> set_policy_state(const std::string& node_key, bool policy_ok, bool bond_or_stake_ok, const std::string& reason);
   [[nodiscard]] Result<void> set_stake_record(const StakeVerificationRecord& rec);
   [[nodiscard]] bool has_valid_stake(const std::string& node_key, std::uint64_t now, std::uint64_t min_amount_atoms = 0) const;
+  [[nodiscard]] static StakeBindVerificationResult verify_stake_bind_proof(
+      const StakeVerificationRecord& rec,
+      std::string_view expected_chain_id,
+      std::string_view expected_network,
+      std::uint64_t now);
   [[nodiscard]] bool has_simple_key(const std::string& node_key) const;
   [[nodiscard]] bool has_full_identity(const std::string& node_pubkey_hex) const;
   [[nodiscard]] Result<void> record_audit(const AntiSybilAuditEvent& ev);

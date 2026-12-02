@@ -4252,7 +4252,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status","updated"},{"node_key",it->second},{"policy_ok",policy_ok?"true":"false"},{"bond_or_stake_ok",bond_ok?"true":"false"}});
   });
 
-  server.register_method("anti_sybil_set_stake", [anti_sybil, anti_sybil_mu, save_anti_sybil, rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("anti_sybil_set_stake", [anti_sybil, anti_sybil_mu, save_anti_sybil, rpc_role_allowed, &chain](const RpcRequest& req) {
     if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
     if (!rpc_role_allowed(req, {"admin","operator"})) return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_set_stake requires admin/operator role");
     auto get = [&](const char* k)->std::string { auto it=req.params.find(k); return it==req.params.end()?"":it->second; };
@@ -4269,10 +4269,36 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     rec.slashed = get("slashed") == "true" || get("slashed") == "1";
     rec.source = get("source").empty() ? "attestation" : get("source");
     rec.verified_at = static_cast<std::uint64_t>(std::time(nullptr));
+    // Stake ownership binding (PHANTOMX-STAKE-BIND-v1)
+    rec.stake_outpoint = get("stake_outpoint");
+    rec.script_pubkey_hex = get("script_pubkey_hex");
+    rec.bind_node_pubkey = get("bind_node_pubkey");
+    rec.bind_nonce_hex = get("bind_nonce_hex");
+    try { rec.bind_issued_at = std::stoull(get("bind_issued_at")); } catch (...) { rec.bind_issued_at = 0; }
+    try { rec.bind_expires_at = std::stoull(get("bind_expires_at")); } catch (...) { rec.bind_expires_at = 0; }
+    rec.bind_signature_hex = get("bind_signature_hex");
+    rec.bind_stake_owner_pubkey_hex = get("bind_stake_owner_pubkey_hex");
+    rec.bind_verified = get("bind_verified") == "true" || get("bind_verified") == "1";
     if (rec.node_key.empty() || rec.amount_atoms == 0) return err(req.id, RpcErrorCode::kInvalidParams, "missing node_key/amount_atoms");
     if (rec.source == "attestation") {
       return err(req.id, RpcErrorCode::kForbidden,
                  "admin/operator attestation is not authoritative stake proof; configure an authoritative stake verifier and submit a verifier-produced record");
+    }
+    // Stake ownership binding spent-outpoint check (PHANTOMX-STAKE-BIND-v1).
+    if (!rec.stake_outpoint.empty()) {
+      const auto colon = rec.stake_outpoint.rfind(':');
+      if (colon == std::string::npos) return err(req.id, RpcErrorCode::kInvalidParams, "invalid stake_outpoint format, expected txid:vout");
+      const std::string txid_hex = rec.stake_outpoint.substr(0, colon);
+      std::uint32_t vout = 0;
+      try { vout = static_cast<std::uint32_t>(std::stoul(rec.stake_outpoint.substr(colon + 1))); } catch (...) { return err(req.id, RpcErrorCode::kInvalidParams, "invalid stake_outpoint vout"); }
+      std::vector<std::uint8_t> txid_bytes;
+      if (!from_hex(txid_hex, txid_bytes) || txid_bytes.size() != 32) return err(req.id, RpcErrorCode::kInvalidParams, "invalid stake_outpoint txid");
+      Hash256Bytes txh{}; std::copy(txid_bytes.begin(), txid_bytes.end(), txh.begin());
+      auto utxo = chain.get_utxo(OutPoint{txh, vout});
+      if (!utxo.ok()) return err(req.id, RpcErrorCode::kInternalError, utxo.error().to_string());
+      if (!utxo.value().has_value()) {
+        return err(req.id, RpcErrorCode::kInvalidParams, "stake_bind_revoked: stake_outpoint_spent_or_unknown");
+      }
     }
     // Ensure record source matches configured verifier mode when a mode is active.
     {

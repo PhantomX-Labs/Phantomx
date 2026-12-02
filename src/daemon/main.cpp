@@ -377,6 +377,9 @@ int main(int argc, char* argv[]) {
   anti_sybil_cfg.require_challenge_response = cfg_bool("anti_sybil.require_challenge_response", false);
   anti_sybil_cfg.require_operator_policy = cfg_bool("anti_sybil.require_operator_policy", false);
   anti_sybil_cfg.require_bond_or_stake = cfg_bool("anti_sybil.require_bond_or_stake", false);
+  anti_sybil_cfg.require_stake_ownership_binding = cfg_bool("anti_sybil.require_stake_ownership_binding", false);
+  anti_sybil_cfg.stake_bind_chain_id = cfg_or("anti_sybil.stake_bind_chain_id", std::string(phantomx::network_name(network)));
+  anti_sybil_cfg.stake_bind_network = cfg_or("anti_sybil.stake_bind_network", std::string(phantomx::network_name(network)));
   anti_sybil_cfg.stake_verifier_mode = cfg_or("anti_sybil.stake_verifier_mode", "none");
 
   anti_sybil_cfg.audit_sink_enabled = cfg_bool("anti_sybil.audit_sink_enabled", false);
