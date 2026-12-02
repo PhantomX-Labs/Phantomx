@@ -116,6 +116,8 @@ Result<ChainDatabase> ChainDatabase::open(const std::filesystem::path& path) {
   if (!rec.ok()) return rec.error();
   auto gen = c.apply_genesis_if_needed();
   if (!gen.ok()) return gen.error();
+  auto mw = c.migrate_chainwork_if_needed();
+  if (!mw.ok()) return mw.error();
   return c;
 }
 
@@ -124,10 +126,10 @@ Result<void> ChainDatabase::close() {
 
 Result<void> ChainDatabase::init_schema() {
   std::scoped_lock lk(*mu_);
-  return db_.exec(
+  auto r = db_.exec(
       "CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
       "CREATE TABLE IF NOT EXISTS blocks(hash TEXT PRIMARY KEY, height INTEGER NOT NULL, prev_hash TEXT NOT NULL, "
-      "timestamp INTEGER NOT NULL, header_blob BLOB NOT NULL, block_blob BLOB NOT NULL, active INTEGER NOT NULL DEFAULT 0);"
+      "timestamp INTEGER NOT NULL, header_blob BLOB NOT NULL, block_blob BLOB NOT NULL, active INTEGER NOT NULL DEFAULT 0, chainwork TEXT NOT NULL DEFAULT '');"
       "CREATE INDEX IF NOT EXISTS idx_blocks_height ON blocks(height);"
       "CREATE INDEX IF NOT EXISTS idx_blocks_prev ON blocks(prev_hash);"
       "CREATE TABLE IF NOT EXISTS utxos(txid TEXT NOT NULL, vout INTEGER NOT NULL, amount INTEGER NOT NULL, "
@@ -138,6 +140,10 @@ Result<void> ChainDatabase::init_schema() {
       "created_at INTEGER NOT NULL, path TEXT NOT NULL);"
       "CREATE TABLE IF NOT EXISTS verifier_challenges(challenge_id TEXT PRIMARY KEY, verifier_id TEXT NOT NULL, pubkey_hex TEXT NOT NULL, owner TEXT NOT NULL, network TEXT NOT NULL, payload_blob BLOB NOT NULL, issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER, status TEXT NOT NULL);"
       "CREATE INDEX IF NOT EXISTS idx_vch_expires ON verifier_challenges(expires_at);");
+  if (!r.ok()) return r;
+  // H2 migration: add chainwork column for existing DBs (ignore duplicate column)
+  (void)db_.exec("ALTER TABLE blocks ADD COLUMN chainwork TEXT NOT NULL DEFAULT '';");
+  return Result<void>{};
 }
 
 Result<void> ChainDatabase::set_metadata(std::string_view key, std::string_view value) {
@@ -559,7 +565,7 @@ Result<Block> ChainDatabase::read_block(const Hash256Bytes& hash) const {
 Result<std::optional<BlockIndexEntry>> ChainDatabase::get_block_index(const Hash256Bytes& hash) const {
   std::scoped_lock lk(*mu_);
   auto st = const_cast<db::SqliteDb&>(db_).prepare(
-      "SELECT hash,prev_hash,height,timestamp,active,block_blob IS NOT NULL FROM blocks WHERE hash=?;");
+      "SELECT hash,prev_hash,height,timestamp,active,block_blob IS NOT NULL,chainwork FROM blocks WHERE hash=?;");
   if (!st.ok()) return st.error();
   auto b = st.value().bind_text(1, hex_hash(hash)); if (!b.ok()) return b.error();
   auto row = st.value().step();
@@ -574,6 +580,11 @@ Result<std::optional<BlockIndexEntry>> ChainDatabase::get_block_index(const Hash
   e.timestamp = st.value().column_u64(3);
   e.active = st.value().column_int64(4) != 0;
   e.has_block_data = st.value().column_int64(5) != 0;
+  const auto cw_hex = st.value().column_text(6);
+  if (!cw_hex.empty()) {
+    auto cw = consensus::ChainWork::from_hex(cw_hex);
+    if (cw.ok()) e.chainwork = cw.value();
+  }
   return std::optional<BlockIndexEntry>{e};
 }
 
@@ -683,6 +694,18 @@ Result<void> ChainDatabase::apply_block_internal(const Block& block) {
     if (!is_genesis) return MakeError(ErrorCode::kInvalidArgument, "first applied block must be genesis");
   }
 
+  // H2 chainwork: parent_chainwork + work(block.bits)
+  consensus::ChainWork parent_work = consensus::ChainWork::zero();
+  if (tip_r.value().has_value()) {
+    auto prev_idx = get_block_index(block.header.prev_hash);
+    if (!prev_idx.ok()) return prev_idx.error();
+    if (prev_idx.value().has_value()) parent_work = prev_idx.value()->chainwork;
+  }
+  auto block_work = consensus::work_from_compact_bits(block.header.bits);
+  if (!block_work.ok()) return block_work.error();
+  auto total_work = consensus::chainwork_add(parent_work, block_work.value());
+  if (!total_work.ok()) return total_work.error();
+
   auto undo_r = build_undo(block);
   if (!undo_r.ok()) return undo_r.error();
   auto undo_blob = encode_undo(undo_r.value());
@@ -694,10 +717,11 @@ Result<void> ChainDatabase::apply_block_internal(const Block& block) {
     auto w = write_block(block); if (!w.ok()) { tx.rollback(); return w; }
   }
 
-  // Mark active
-  auto st_active = db_.prepare("UPDATE blocks SET active=1 WHERE hash=?;");
+  // Mark active + chainwork
+  auto st_active = db_.prepare("UPDATE blocks SET active=1, chainwork=? WHERE hash=?;");
   if (!st_active.ok()) { tx.rollback(); return st_active.error(); }
-  auto ba = st_active.value().bind_text(1, hex_hash(hash)); if (!ba.ok()) { tx.rollback(); return ba; }
+  auto ba_cw = st_active.value().bind_text(1, total_work.value().hex()); if (!ba_cw.ok()) { tx.rollback(); return ba_cw; }
+  auto ba = st_active.value().bind_text(2, hex_hash(hash)); if (!ba.ok()) { tx.rollback(); return ba; }
   auto ea = st_active.value().execute(); if (!ea.ok()) { tx.rollback(); return ea; }
 
   // Spend inputs
@@ -1390,6 +1414,71 @@ Result<void> ChainDatabase::verify_snapshot(const std::filesystem::path& snapsho
   if (!snap.ok()) return snap.error();
   auto check = snap.value().integrity_check();
   if (!check.ok()) return check.error();
+  return Result<void>{};
+}
+
+Result<void> ChainDatabase::migrate_chainwork_if_needed() {
+  std::scoped_lock lk(*mu_);
+  // Collect all blocks ordered by height, then hash for determinism.
+  auto st = db_.prepare("SELECT hash,height,chainwork,header_blob FROM blocks ORDER BY height ASC, hash ASC;");
+  if (!st.ok()) return st.error();
+  struct Row { std::string hash_hex; std::uint32_t height; std::string cw; std::vector<std::uint8_t> header_blob; };
+  std::vector<Row> rows;
+  while (true) {
+    auto step = st.value().step();
+    if (!step.ok()) return step.error();
+    if (!step.value()) break;
+    Row r;
+    r.hash_hex = st.value().column_text(0);
+    r.height = st.value().column_u32(1);
+    r.cw = st.value().column_text(2);
+    r.header_blob = st.value().column_blob(3);
+    rows.push_back(std::move(r));
+  }
+  if (rows.empty()) return Result<void>{};
+
+  // Build quick lookup for already-known chainwork by hash
+  std::map<std::string, consensus::ChainWork> known;
+  for (const auto& r : rows) {
+    if (!r.cw.empty()) {
+      auto cw = consensus::ChainWork::from_hex(r.cw);
+      if (cw.ok()) known[r.hash_hex] = cw.value();
+    }
+  }
+
+  // Backfill missing chainwork. Process in height order; parent should be known or zero for genesis.
+  for (const auto& r : rows) {
+    if (known.find(r.hash_hex) != known.end()) continue;
+    auto hdr = deserialize_block_header(r.header_blob);
+    if (!hdr.ok()) return hdr.error();
+    consensus::ChainWork parent = consensus::ChainWork::zero();
+    if (r.height > 0) {
+      auto ph = hex_hash(hdr.value().prev_hash);
+      auto it = known.find(ph);
+      if (it != known.end()) parent = it->second;
+      else {
+        // try DB
+        auto pst = db_.prepare("SELECT chainwork FROM blocks WHERE hash=?;");
+        if (!pst.ok()) return pst.error();
+        auto b1 = pst.value().bind_text(1, ph); if (!b1.ok()) return b1;
+        auto ps = pst.value().step(); if (!ps.ok()) return ps.error();
+        if (ps.value()) {
+          auto pcw = pst.value().column_text(0);
+          if (!pcw.empty()) { auto pc = consensus::ChainWork::from_hex(pcw); if (pc.ok()) parent = pc.value(); }
+        }
+      }
+    }
+    auto bw = consensus::work_from_compact_bits(hdr.value().bits);
+    if (!bw.ok()) return bw.error();
+    auto total = consensus::chainwork_add(parent, bw.value());
+    if (!total.ok()) return total.error();
+    auto us = db_.prepare("UPDATE blocks SET chainwork=? WHERE hash=?;");
+    if (!us.ok()) return us.error();
+    auto u1 = us.value().bind_text(1, total.value().hex()); if (!u1.ok()) return u1;
+    auto u2 = us.value().bind_text(2, r.hash_hex); if (!u2.ok()) return u2;
+    auto ue = us.value().execute(); if (!ue.ok()) return ue;
+    known[r.hash_hex] = total.value();
+  }
   return Result<void>{};
 }
 

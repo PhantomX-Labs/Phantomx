@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "phantomx/common/error.hpp"
+#include "phantomx/consensus/chainwork.hpp"
 #include "phantomx/consensus/checkpoint.hpp"
 #include "phantomx/database/sqlite_db.hpp"
 #include "phantomx/primitives/block.hpp"
@@ -26,6 +27,7 @@ struct BlockIndexEntry {
   std::uint64_t timestamp = 0;
   bool has_block_data = false;
   bool active = false; // on active/finalized chain path
+  consensus::ChainWork chainwork{};
 };
 
 struct ChainTip {
@@ -203,6 +205,7 @@ class ChainDatabase {
  private:
   [[nodiscard]] Result<void> init_schema();
   [[nodiscard]] Result<void> apply_genesis_if_needed();
+  [[nodiscard]] Result<void> migrate_chainwork_if_needed();
   [[nodiscard]] Result<void> apply_block_internal(const Block& block);
   [[nodiscard]] Result<void> trigger_resync(std::string_view reason);
   [[nodiscard]] bool resync_required_unlocked() const;
