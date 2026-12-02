@@ -1,7 +1,7 @@
 # PHANTOMX_RC2_OWNER_DECISIONS
 
 ## Status
-PARTIALLY_APPROVED - OWNER DECISIONS RECORDED (D04 needs explicit clarification). NO CONSENSUS CHANGE IMPLEMENTED.
+APPROVED (DECISION GATE CLEARED) - D01-D10 owner-approved 2026-12-03. NO CONSENSUS CHANGE IMPLEMENTED YET.
 
 ## Purpose
 Consolidate RC2 audit/analysis into owner-approvable consensus decisions. No decision is APPROVED without explicit owner approval.
@@ -52,7 +52,7 @@ Consolidate RC2 audit/analysis into owner-approvable consensus decisions. No dec
 | D01 | Fork-choice rule | **H2 (cumulative chainwork)** | Standard PoW-work security; requires chainwork schema/migration | Enables H2 reorg design path | Schema/migration/reindex required | Better than H1 for work security | Mixed-version split-brain risk | **APPROVED (owner, 2026-12-03)** |
 | D02 | Deterministic tie-break | **lower_tip_hash_big_endian** | Deterministic; no first-seen | Prevents split-brain | None beyond code | Required for deterministic consensus | N/A | **APPROVED (owner, 2026-12-03)** |
 | D03 | Normal max reorg depth | **100; on_exceed=reject_and_alert** | Conservative bounded depth | Limits undo/recovery/DoS; deep fork requires manual procedure | Undo retention >=100+safety | Bounds reorg attack/resource cost | N/A | **APPROVED (owner, 2026-12-03)** |
-| D04 | Finality authority | **hybrid_poi_bft_metadata_until_enforced** *(owner text included "atau pilih yang tepat" - explicit confirmation required)* | Must be clarified and enforced in consensus | Defines finalized boundary | May require enforcement work | Ambiguity is a safety risk | N/A | **PENDING_CLARIFICATION** |
+| D04 | Finality authority | **existing_poi_bft_finality_metadata_advisory; enforcement=reject_reorg_at_or_below_finalized_height_metadata_per_D05; no_new_finality_feature_until_RC2_consensus_enforcement_implemented** | Minimal, matches existing code; no new features | Keeps current metadata guard; full enforcement deferred to RC2 | None now | Avoids invented finality semantics | N/A | **APPROVED (owner, 2026-12-03)** |
 | D05 | Reorg-below-finality policy | **reject** | Protects finalized state | Rejects conflicting reorg | None | Critical safety | N/A | **APPROVED (owner, 2026-12-03)** |
 | D06 | Emergency deep-reorg procedure | **manual_owner_approved_resync_with_backup_and_audit** | Not normal path; audited | Operational recovery only by approval | Possible resync/reindex | High risk if abused; controlled | N/A | **APPROVED (owner, 2026-12-03)** |
 | D07 | Chainwork/schema migration (if H2) | **approve_with_backup_regtest_snapshot_staged_rollout** | Backup, version gate, regtest snapshot, staged rollout | Enables H2 | Required for H2 | Migration bug risk; mitigated by staged rollout | Old DBs need migration | **APPROVED (owner, 2026-12-03)** |
@@ -70,5 +70,5 @@ Consolidate RC2 audit/analysis into owner-approvable consensus decisions. No dec
 
 ## Approval record
 - D01,D02,D03,D05,D06,D07,D08,D09,D10: **APPROVED by owner (2026-12-03, chat confirmation)**.
-- D04: **PENDING_CLARIFICATION** - owner message included "hybrid_poi_bft_metadata_until_enforced (atau pilih yang tepat)"; explicit final value required.
-- Phase 2 remains blocked until D04 clarified and recorded as APPROVED.
+- D04: **APPROVED (owner, 2026-12-03)** - "Setuju D04 usulan itu" for minimal existing-metadata advisory option.
+- Decision gate cleared. Phase 2 may begin only after readiness checklist and design/backup plan complete; no consensus code changed yet.

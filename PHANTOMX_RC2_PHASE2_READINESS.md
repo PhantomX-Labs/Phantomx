@@ -1,7 +1,7 @@
 # PHANTOMX_RC2_PHASE2_READINESS
 
 ## Status
-NOT_READY - RC2 Phase 2 implementation BLOCKED pending D04 clarification (other D01-D03,D05-D10 owner-approved 2026-12-03)
+DECISION_GATE_CLEARED / IMPLEMENTATION_NOT_STARTED - D01-D10 owner-approved 2026-12-03. Phase 2 still requires design/readiness checklist completion before code changes.
 
 ## Gate rule
 Phase 2 (consensus/fork-choice/reorg implementation) MUST NOT start until all required decisions are explicitly owner-approved and recorded.
@@ -12,7 +12,7 @@ Phase 2 (consensus/fork-choice/reorg implementation) MUST NOT start until all re
 - [x] D01 Fork-choice rule: **H2** approved (owner, 2026-12-03).
 - [x] D02 Deterministic tie-break: **lower_tip_hash_big_endian** approved (owner, 2026-12-03).
 - [x] D03 Normal max reorg depth: **100; on_exceed=reject_and_alert** approved (owner, 2026-12-03).
-- [ ] D04 Finality authority: **PENDING_CLARIFICATION** (owner message ambiguous: "hybrid_poi_bft_metadata_until_enforced (atau pilih yang tepat)").
+- [x] D04 Finality authority: **existing_poi_bft_finality_metadata_advisory; enforcement=reject_reorg_at_or_below_finalized_height_metadata_per_D05; no_new_finality_feature_until_RC2_consensus_enforcement_implemented** approved (owner, 2026-12-03).
 - [x] D05 Reorg-below-finality policy: **reject** approved (owner, 2026-12-03).
 - [x] D06 Emergency deep-reorg: **manual_owner_approved_resync_with_backup_and_audit** approved (owner, 2026-12-03).
 - [x] D07 Chainwork/schema migration (H2): **approve_with_backup_regtest_snapshot_staged_rollout** approved (owner, 2026-12-03).
@@ -40,7 +40,7 @@ Phase 2 (consensus/fork-choice/reorg implementation) MUST NOT start until all re
 ## Current readiness
 - Phase 1 audit/design docs: COMPLETE.
 - Analysis docs (H1/H2/H3, finality, depth, migration): COMPLETE.
-- Owner decisions: **9/10 approved; D04 PENDING_CLARIFICATION**.
+- Owner decisions: **10/10 approved (2026-12-03)**.
 - Code implementation: **NOT_STARTED**.
 - Controlled reorg acceptance: **NOT_RUN**.
 - Stake reorg invalidation: **NOT_RUN**.

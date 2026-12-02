@@ -218,3 +218,7 @@ Validated: VALID; wrong vout INVALID; wrong amount INVALID; wrong script INVALID
 - Owner provided D01-D10 selections. Recorded as APPROVED: D01=H2, D02=lower_tip_hash_big_endian, D03=100;on_exceed=reject_and_alert, D05=reject, D06=manual_owner_approved_resync_with_backup_and_audit, D07=approve_with_backup_regtest_snapshot_staged_rollout, D08=not_applicable, D09=min_confirmations=20;require_finality=true;margin>=D03, D10=controlled_upgrade_window_version_gate_no_mixed_consensus_nodes.
 - **D04 PENDING_CLARIFICATION**: owner message included "hybrid_poi_bft_metadata_until_enforced (atau pilih yang tepat)" - explicit final value required before Phase 2.
 - No consensus code/schema changes made.
+
+## RC2 Decision Gate Cleared (2026-12-03)
+- D04 approved by owner: `existing_poi_bft_finality_metadata_advisory; enforcement=reject_reorg_at_or_below_finalized_height_metadata_per_D05; no_new_finality_feature_until_RC2_consensus_enforcement_implemented`.
+- D01-D10 all APPROVED. Decision gate cleared; no consensus code/schema changes made yet. Phase 2 implementation may proceed only after readiness checklist/design/backup plan completed.
