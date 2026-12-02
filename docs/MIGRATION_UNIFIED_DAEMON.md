@@ -6,7 +6,7 @@ This document describes the migration from standalone `phantomx-poi` / `phantomx
 
 - **UD-1–4:** functional for current smoke paths (CLI HTTP RPC, daemon flags/config, reusable verifier service, embedded verifier lifecycle).
 - **UD-5:** partial. `phantomxd --pool` provides embedded pool ledger/status only by default (`pool.coordinator_mode=ledger_only`). Transitional `managed_external` can supervise an external coordinator command. **Official pool coordinator logic remains external `poi-pool` until full in-daemon UD-5 is implemented and E2E-tested.**
-- **UD-6:** in progress. Legacy binaries remain as deprecated transition wrappers until migration/E2E criteria pass.
+- **UD-6:** done (binary merge). `phantomx-poi` and `phantomx-pool` no longer built/installed as separate binaries; `phantomxd` is the single service binary with `--verifier`/`--pool` subsystems.
 
 ## Preferred configuration
 
@@ -45,6 +45,6 @@ phantomx-cli --rpc http://127.0.0.1:8332 --rpc-token <token> pool_service_status
 
 ## Deprecation policy
 
-- Do **not** remove `phantomx-poi` / `phantomx-pool` until smoke/regtest + E2E pool pass, no block/finality regression, no fake verification, and RPC/config contracts are synced across core/`poi-pool`/`phantomx-security-services`.
-- Do **not** claim `phantomxd --pool` as a full pool coordinator until UD-5 is complete.
+- `phantomx-poi` / `phantomx-pool` are no longer built/installed as separate binaries. Use `phantomxd --verifier` / `phantomxd --pool`.
+- Do **not** claim `phantomxd --pool` as a full pool coordinator until UD-5 is complete. Transitional `managed_external` can supervise external `poi-pool`.
 - Auto-activate is dev/regtest opt-in; blocked by default on mainnet.

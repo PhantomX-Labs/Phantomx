@@ -260,8 +260,8 @@ endfunction()
 phantomx_add_executable(phantomxd src/daemon/main.cpp)
 phantomx_add_executable(phantomx-cli apps/phantomx-cli/main.cpp)
 phantomx_add_executable(phantomx-wallet apps/phantomx-wallet/main.cpp)
-phantomx_add_executable(phantomx-poi src/poi/main.cpp)
-phantomx_add_executable(phantomx-pool apps/phantomx-pool/main.cpp)
+# UD-6: phantomx-poi and phantomx-pool merged into phantomxd (--verifier/--pool subsystems).
+# Legacy wrappers kept in source for reference but not built/installed as binaries.
 
 if(PHANTOMX_BUILD_QT)
   add_subdirectory(apps/phantomx-qt)
@@ -278,7 +278,7 @@ endif()
 # Install
 # ---------------------------------------------------------------------------
 if(PHANTOMX_ENABLE_INSTALL)
-  install(TARGETS phantomx_common phantomxd phantomx-cli phantomx-wallet phantomx-poi phantomx-pool
+  install(TARGETS phantomx_common phantomxd phantomx-cli phantomx-wallet
     EXPORT PhantomXTargets
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
