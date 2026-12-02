@@ -64,3 +64,14 @@ Tx: coinbase block 1 `379f61af141abd152d6e71aa764440ce57781dd5a1172dbbc6816957bf
 
 ## Status
 INTEGRATION_TESTED (regtest). **NOT PRODUCTION_READY.**
+
+
+## 2026-12-03 Stake reorg invalidation (VPS regtest) - PASS
+
+- Chain: N0/N1 regtest, RC2 `6606680`.
+- Stake: tx_ref `84f3fbd040057202b9a84ed667fe614fbac35cd94dea344cfc2022b922c2e5c6`, vout 0, amount 2500000000, script `0120e844b390783a3ac8f4d7f64ac68bdc1985c61207ad5f2c96d8690a3525a888e9`, block `260cd5f83b7fc6fab5989490f8557e636377bd02873c5fabb3039cfc01bf898a` h10.
+- Pre-reorg: `POST /v1/stake/verify` -> **VALID, authoritative=true, canonical, confirmations=1, reorg=no_reorg_observed**.
+- Reorg: N1 isolated mined 2 blocks to h11 `5e199ceaf919d4fa80adeb45dedc425370ac4a0c4353332d3409fa5401e299c4`; reconnect caused N0 reorg to h11.
+- Post-reorg re-query: **INVALID, authoritative=true, reason="stake tx_ref not found on chain"**, tx_inclusion not_found.
+
+**Result: PASS** for end-to-end stake reorg invalidation on controlled regtest reorg.

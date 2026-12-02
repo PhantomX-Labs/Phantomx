@@ -235,8 +235,8 @@ Validated: VALID; wrong vout INVALID; wrong amount INVALID; wrong script INVALID
 - DEVELOPMENT: GO
 - REGTEST: GO
 - RC2_REORG (controlled scenario): PASS
-- RC2_FULL_CLOSURE (stake reorg invalidation, crash injection, adversarial): INCOMPLETE
-- STAKE_REORG_INVALIDATION: NOT_VALIDATED
+- RC2_FULL_CLOSURE (crash injection, deeper adversarial, mempool explicit assertion, public testnet): INCOMPLETE
+- STAKE_REORG_INVALIDATION: PASS (controlled VPS regtest, 2026-12-03)
 - WORM: BLOCKED_EXTERNAL
 - HSM/KMS: BLOCKED_EXTERNAL
 - MANAGED_CA: BLOCKED_EXTERNAL
