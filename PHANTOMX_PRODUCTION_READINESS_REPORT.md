@@ -146,11 +146,15 @@ Validated: VALID; wrong vout INVALID; wrong amount INVALID; wrong script INVALID
 - Stake verifier negative/fail-closed tests: PASS on regtest (invalid/not found, expired, amount low, insufficient confirmations, backend unavailable, tip lag, restart recovery).
 - Reorg/double-spend adversarial chain tests: **NOT FULLY EXECUTED** this session.
 
-## Phase 7 — Adversarial Validation / External Completion Attempt (2026-12-02)
+## Phase 7 / Task 1 — Consensus Recovery & Reorg Validation (NOT COMPLETED)
 
-### Task 1 Controlled reorg (NOT COMPLETED)
-- Attempted real regtest fork on VPS. Backups: `/var/backups/phantomx/*-1796222777.tgz`. Mined block 7 on node0 (tx `13df2b1927472361d3905b1745d1245c43be172f14bfec79e6c510e95d189f8c`, vout0, 2500000000, script `012073...d4c4`) - verifier returned `VALID,true,conf 1,height 7`. Mined 2 blocks on node1 to height 8; reconnected node0. Nodes remained on divergent tips (node0 height 7 hash `5a9b28fa...`; node1 height 8, height 7 hash `0b49f5da...`), conn=1 but P2P logs showed `read header failed`; no convergence/reorg observed. Data restored from backup; 4 nodes back at height 6.
-- **Not a passing reorg test.** Reorg detection code path exists (blockhash mismatch on re-observation -> INVALID authoritative=true) but lacks controlled fork/reorg runtime evidence.
+### RC1 fixed: live mine broadcast
+- Root cause: `mine_one`/generatetoaddress did not broadcast mined blocks. Fix: broadcast in `mine_one` (`PhantomX@043f342`). Verified on VPS: `mine_one_broadcast has_p2p=true`, `p2p_block_broadcast`, receiver `p2p_block_recv/written/applied`; live tip propagated.
+
+### RC2 blocking: no chain reorg support
+- `ChainDatabase::apply_block_internal` only accepts tip extension; no disconnect/reorganize/fork-choice reorg. P2P stores fork blocks but cannot apply non-tip-extending forks.
+- Controlled reorg attempt (VPS regtest, 2026-12-02, backup `/var/backups/phantomx/*-1796222777.tgz`): common ancestor h6. Node0 mined 7A `2630615fbc9b1ddb7a1cb48231a445f6f612f1c205315601871dd881ba145e48` with tx `13df2b1927472361d3905b1745d1245c43be172f14bfec79e6c510e95d189f8c` vout0 2500000000; stake verifier `VALID,true,conf 1,height 7`. Node1 mined 7B,8B (height 8, 7B `2b69c6fa0b93164d28c7be9cf59c5654041701d923ca2fdc519b99f0e4b3680e`). After reconnect: node0 stayed h7/263061..., node1 h8/2b69c6...; tx confirmations remained 1 on node0. **No reorg/convergence; no stale invalidation observed.**
+- See `PHANTOMX_REORG_VALIDATION_REPORT.md`.
 
 ### Task 2 Spent output (PARTIALLY TESTED)
 - gettxout unspent check implemented/verified (unspent found=true). Actual spend tx, concurrent verification during spend, restart after spend not executed.
@@ -185,7 +189,7 @@ Validated: VALID; wrong vout INVALID; wrong amount INVALID; wrong script INVALID
 
 | Blocker | Status | Rationale |
 |---|---:|---|
-| A. Authoritative stake verification | INTEGRATION_TESTED (regtest) | vout/amount/script/unspent/double-assignment + fail-closed verified. Controlled reorg, actual spent-output adversarial, cryptographic ownership binding, distributed multi-instance state, public chain validation still incomplete. |
+| A. Authoritative stake verification | INTEGRATION_TESTED (regtest) | vout/amount/script/unspent/double-assignment + fail-closed verified. Live mine broadcast fixed (`043f342`). **Chain reorg unsupported** (`apply_block_internal` tip-only) so controlled reorg/stale-invalidated evidence cannot pass; spent-output adversarial, cryptographic ownership binding, distributed multi-instance state, public chain validation incomplete. |
 | B. WORM audit storage | BLOCKED_EXTERNAL | Archive adapter added; no object-lock WORM provider/config/evidence. |
 | C. HSM/token custody | BLOCKED_EXTERNAL | No production HSM/KMS provisioning/rotation/non-exportable key evidence. |
 | D. Managed CA lifecycle | BLOCKED_EXTERNAL | Self-managed mTLS only; no managed CA/revocation propagation/automated rotation evidence. |

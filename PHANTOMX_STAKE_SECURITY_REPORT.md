@@ -39,8 +39,9 @@ Tx: coinbase block 1 `379f61af141abd152d6e71aa764440ce57781dd5a1172dbbc6816957bf
 
 ## Phase 7 adversarial tests
 ### Task 1 - Controlled reorg (NOT COMPLETED)
-- Attempted on VPS regtest 2026-12-02. Backed up regtest data dirs (`/var/backups/phantomx/*-1796222777.tgz`), stopped peers, mined block 7 on node0 containing coinbase tx `13df2b1927472361d3905b1745d1245c43be172f14bfec79e6c510e95d189f8c` (vout0, 2500000000, script `012073...d4c4`); verifier returned `VALID,true,conf 1,height 7`. Mined 2 blocks on node1 (after enabling regtest blockgen env) to height 8. Restarted node0; nodes showed conn=1 but remained on divergent tips (node0 height 7 hash `5a9b28fa...`, node1 height 8 hash at height 7 `0b49f5da...`). P2P logs showed `read header failed`; no chain convergence/reorg observed. Test data restored from backup.
-- **Result: NOT COMPLETED / BLOCKED by regtest P2P convergence behavior in this environment.** No claim that stale VALID survives or is invalidated by real reorg. Reorg-detection code path exists (blockhash mismatch on re-observation returns INVALID authoritative=true) but needs controlled fork/reorg evidence.
+- RC1 fixed: `mine_one` now broadcasts mined blocks (`PhantomX@043f342`). Live propagation verified.
+- RC2 blocking: `ChainDatabase::apply_block_internal` only extends tip; no fork reorg/reorganize. Controlled fork attempt (VPS regtest, 2026-12-02, backup `*-1796222777.tgz`): node0 mined 7A `2630615f...5e48` with tx `13df2b19...9f8c` (vout0,2500000000) - stake `VALID,true,conf 1,height 7`. Node1 mined 7B `2b69c6fa...680e`,8B (height 8). After reconnect: node0 stayed h7/263061..., node1 h8/2b69c6..., tx conf remained 1 on node0. No convergence/reorg/stale invalidation observed.
+- **Result: NOT COMPLETED.** Reorg detection in verifier exists (blockhash mismatch on re-observation) but end-to-end reorg invalidation cannot be validated until chain reorg is implemented. See `PHANTOMX_REORG_VALIDATION_REPORT.md`.
 
 ### Task 2 - Spent output adversarial (PARTIALLY TESTED)
 - `gettxout` unspent check implemented and verified for unspent output (`found=true`). RPC unavailable/blocked behavior verified. Actual spend transaction, concurrent verification during spend, and post-spend restart not executed (no spend/wallet flow exercised in this session). 
