@@ -244,3 +244,30 @@ Validated: VALID; wrong vout INVALID; wrong amount INVALID; wrong script INVALID
 - PUBLIC_TESTNET_ACCEPTANCE: NOT_RUN
 - MAINNET: NO-GO
 - PRODUCTION_READY: NO
+
+
+## 5-Blocker External Execution (2026-12-03, owner-authorized scope only)
+
+Owner authorized execution for 5 blockers only (no scope expansion). Values `[ISI]` resolved for this run: step-ca endpoint `https://127.0.0.1:9000`, CRL `https://127.0.0.1:9000/1.0/crl`, host/IP `173.212.202.60`, domain TLS `vps.phantomx.biz.id`.
+
+| Blocker | Status | Evidence / Notes |
+|---|---:|---|
+| 1. WORM/Object Lock | CONFIGURED_PENDING_CREDS | VPS script `/usr/local/bin/phantomx-audit-worm-archive.py` prepared for S3-compatible Object Lock COMPLIANCE, endpoint `https://worm.phantomx.biz.id`, bucket `phantomx-poi-testnet-worm`, region `us-east-1`, prefix `poi/testnet/`, retention 30 days, SSE default. **No live put-object verified**: `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` not provided in env; audit-sink not switched to fail-closed archive mode without creds. |
+| 2. HSM/KMS SoftHSM2 | PARTIAL | SoftHSM2 present on VPS; token `phantomx-testnet` initialized; Ed25519 keypair generated `label=phantomx-policy-202612 id=01` in token (non-exportable, sensitive). `PKCS11_PIN` stored in `/etc/phantomx-security/pkcs11.env` (600, root). No rotation/revocation performed. Service PKCS#11 wiring/operational proof still limited. |
+| 3. Managed CA (step-ca) | PARTIAL | `step-ca` installed on VPS, systemd `step-ca.service` active, health `{"status":"ok"}` on `https://127.0.0.1:9000/health`. ACME provisioner enabled; CRL endpoint returns 200 DER at `https://127.0.0.1:9000/1.0/crl`. Cert issuance/renewal automation for 90d server/client mTLS profiles and 30d renewal window not fully deployed; DNS for `vps.phantomx.biz.id` resolves to Cloudflare IPs, not VPS IP, blocking public ACME HTTP-01. |
+| 4. Public testnet infra | NOT_DEPLOYED | No public testnet deployment performed. DNS `vps.phantomx.biz.id` currently resolves to `104.21.0.224, 172.67.128.88` (Cloudflare), not `173.212.202.60`; user stated DNS being pointed. Firewall/proxy hardening for P2P+RPC(mTLS)+80/443 only, TLS domain issuance, secrets env-file rollout, backup target, and public acceptance NOT_RUN. |
+| 5. Stake ownership binding | IMPLEMENTED_PARTIAL | `phantomx-security-services@56655fe` adds `POST /v1/stake/bind/challenge` and `POST /v1/stake/bind/verify` implementing `PHANTOMX-STAKE-BIND-v1` domain-separated challenge, 10-min expiry, one-time nonce, spent-outpoint revocation, audit fields. VPS regtest evidence: challenge issued; verify with valid Ed25519 owner signature returned `bound:true, verification_result:VALID`; replay returned `nonce_reused`; spent-outpoint reverify returned `REVOKED, reason=stake_outpoint_spent`. Test used controlled synthetic UTXO row inserted/removed during regtest maintenance window. **Not yet integrated** into Core/poi-pool stake registration/admission end-to-end. |
+
+## Status (post 5-blocker execution, 2026-12-03)
+- DEVELOPMENT: GO
+- REGTEST: GO
+- RC2_REORG (controlled): PASS
+- STAKE_REORG_INVALIDATION: PASS (controlled VPS regtest)
+- STAKE_OWNERSHIP_BINDING: IMPLEMENTED_PARTIAL (stake-verifier endpoint, not full registration integration)
+- WORM: CONFIGURED_PENDING_CREDS
+- HSM/KMS: PARTIAL (SoftHSM2 token/key present; operational wiring incomplete)
+- MANAGED_CA: PARTIAL (step-ca active/CRL/ACME enabled; issuance/renewal automation incomplete)
+- PUBLIC_TESTNET_DEPLOYMENT: NOT_DEPLOYED
+- PUBLIC_TESTNET_ACCEPTANCE: NOT_RUN
+- MAINNET: NO-GO
+- PRODUCTION_READY: NO
