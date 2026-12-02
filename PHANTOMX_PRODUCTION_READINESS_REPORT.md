@@ -208,3 +208,8 @@ Validated: VALID; wrong vout INVALID; wrong amount INVALID; wrong script INVALID
 - Added `PHANTOMX_RC2_OWNER_DECISIONS.md` (H1/H2/H3 specs, D01-D10 decision matrix, PENDING_OWNER_APPROVAL) and `PHANTOMX_RC2_PHASE2_READINESS.md` (NOT_READY gate checklist).
 - No consensus/fork-choice/schema/chain behavior changes made.
 - Phase 2 implementation remains blocked until D01-D10 explicitly owner-approved.
+
+## Public Testnet Preparation (2026-12-03, Phase A baseline)
+- Created baseline/readiness/risk/register docs: `PHANTOMX_PRODUCTION_TESTNET_BASELINE.md`, `PHANTOMX_PRODUCTION_TESTNET_READINESS_REPORT.md`, `PHANTOMX_TESTNET_CONSENSUS_RISK_REGISTER.md`, `PHANTOMX_TESTNET_STAKE_VERIFIER_REPORT.md`, `PHANTOMX_TESTNET_AUDIT_REPORT.md`, `PHANTOMX_TESTNET_MONITORING_RUNBOOK.md`, `PHANTOMX_TESTNET_DISASTER_RECOVERY_REPORT.md`.
+- Current VPS: regtest active, security services active, stake verifier authoritative but regtest-configured. No public testnet deployed.
+- Blockers remain: RC2 incomplete, WORM/HSM/managed CA external, monitoring/backup/DR missing, testnet config/deployment/acceptance not done. Mainnet NO-GO, PRODUCTION_READY NO.
