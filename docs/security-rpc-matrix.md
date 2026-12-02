@@ -39,7 +39,8 @@ Status: **PARTIAL**. Generated from `src/rpc/node_handlers.cpp` dispatch registr
 | pool_record_payout | pool/admin | W | Role admin/operator + AS | AS state/caps | Reject audit | No | No | Idempotency key, quarantined fail-closed. |
 | pool_getdashboard/pool_getworker/getpoolinfo/getpoolworkers/getpoolrewards | pool/read | R | RPC | N/A | No | No | No |  |
 | getantisibylstatus/getantisybilaudit/getantisybilrecords | anti-sybil/read | R | Role for audit/records; status public? | N/A | N/A | No | No | Audit/records role-gated. |
-| anti_sybil_register_identity | anti-sybil | W | Domain signature | AS | Audit | No | No |  |
+| anti_sybil_register_identity | anti-sybil | W | Domain signature + optional/required ownership proof | AS | Audit | No | No | Flat `ownership_*` fields; proof required when configured. |
+| anti_sybil_verify_identity / anti_sybil_prove_ownership | anti-sybil | W | Domain signature / ownership proof | AS | Audit on reject | No | No | Prove attaches/refreshes proof for a registered identity. |
 | anti_sybil_suspend/unsuspend/set_policy/revoke/set_stake | anti-sybil/admin | W | Role admin/operator | N/A | Audit | No | No |  |
 | getcheckpointstatus/verifycheckpoints | read/admin | R/W? | RPC | N/A | No | No | No | verifycheckpoints mutates verification state? review. |
 | addnode/disconnectnode | admin/network | W | Role admin/operator | N/A | No | No | No |  |
@@ -65,5 +66,5 @@ Status: **PARTIAL**. Generated from `src/rpc/node_handlers.cpp` dispatch registr
 - Not all 108 endpoints individually expanded with full evidence; this is an audit snapshot.
 - No global auth rate limiting / lockout.
 - Challenge replay protection is in-process only; restart/multi-node NOT GUARANTEED.
-- mTLS NOT IMPLEMENTED. External immutable audit sink NOT IMPLEMENTED. Signed distributed policy NOT IMPLEMENTED. Authoritative on-chain stake verifier BLOCKED.
+- PhantomX RPC transport mTLS NOT IMPLEMENTED. The separate security services have native mTLS, with cross-host ZeroTier handshakes validated; external immutable audit delivery is NOT IMPLEMENTED. Signed distributed policy is provided to `poi-pool`; authoritative on-chain stake verification remains BLOCKED.
 - Payout durability is snapshot-file with fsync+rename, not transactional WAL; fault-injection not proven.

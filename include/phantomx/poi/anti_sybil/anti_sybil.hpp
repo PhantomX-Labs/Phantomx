@@ -18,6 +18,8 @@ struct RegistrationRecord {
   std::uint64_t last_seen = 0;
   std::uint64_t contribution_units = 0; // fixed-point/units as defined by policy
   bool suspended = false;
+  bool operator_proven = false; // operator key co-signed the identity commitment
+  bool wallet_proven = false;   // wallet key co-signed and matches wallet_address
 };
 
 struct SuspicionSignal {
@@ -91,6 +93,7 @@ struct AntiSybilConfig {
   bool enforce_collusion_signals = true;
   bool require_verified_identity_remote = false;
   bool require_full_signed_identity_remote = false;
+  bool require_operator_wallet_proof = false;
   bool require_challenge_response = false;
   bool require_operator_policy = false;
   bool require_bond_or_stake = false;
@@ -112,6 +115,11 @@ class AntiSybilRegistry {
   explicit AntiSybilRegistry(AntiSybilConfig cfg = {}) : cfg_(cfg) {}
 
   [[nodiscard]] Result<void> register_identity(const NodeIdentity& id, std::uint64_t now);
+  [[nodiscard]] Result<void> register_identity_with_ownership(const NodeIdentity& id, const OwnershipProof& proof,
+                                                              std::uint64_t now);
+  [[nodiscard]] Result<void> record_ownership_proof(const std::array<std::uint8_t, 32>& node_pubkey,
+                                                    const OwnershipProof& proof, std::uint64_t now);
+  [[nodiscard]] bool has_operator_wallet_proof(const std::string& node_pubkey_hex) const;
   [[nodiscard]] Result<void> rotate_identity(const IdentityRotation& rotation, const NodeIdentity& new_identity, std::uint64_t now);
   [[nodiscard]] bool has_identity(const std::array<std::uint8_t, 32>& node_pubkey) const;
   [[nodiscard]] const RegistrationRecord* find(const std::array<std::uint8_t, 32>& node_pubkey) const;

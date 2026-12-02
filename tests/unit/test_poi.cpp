@@ -22,12 +22,14 @@ static inline int unsetenv(const char* name) { return _putenv_s(name, ""); }
 #include "phantomx/poi/auto_activate.hpp"
 #include "phantomx/poi/challenge/challenge.hpp"
 #include "phantomx/poi/evidence/evidence.hpp"
+#include "phantomx/poi/identity/identity.hpp"
 #include "phantomx/poi/measurement/measurement.hpp"
 #include "phantomx/poi/score.hpp"
 #include "phantomx/poi/verifier_pop.hpp"
 #include "phantomx/poi/simulator.hpp"
 #include "phantomx/poi/uptime_proof.hpp"
 #include "phantomx/pool/pool.hpp"
+#include "phantomx/primitives/bech32m.hpp"
 #include "phantomx/primitives/hash.hpp"
 #include "phantomx/rpc/node_handlers.hpp"
 #include "phantomx/rpc/rpc.hpp"
@@ -1563,6 +1565,7 @@ PHX_TEST(poi_anti_sybil_rpc_enforcement_reject_accept) {
   cfg.max_nodes_per_endpoint_prefix = 10;
   cfg.max_contribution_per_node = 100000;
   cfg.max_contribution_per_operator = 100000;
+  cfg.max_contribution_per_window = 100000;
   phantomx::poi::AntiSybilRegistry anti_sybil(cfg);
   std::mutex anti_sybil_mu;
 
@@ -1608,6 +1611,151 @@ PHX_TEST(poi_anti_sybil_rpc_enforcement_reject_accept) {
   PHX_EXPECT(st1.result.at("records") == "1");
 
   phantomx::rpc::g_rpc_remote_ip.clear();
+  { std::error_code ec; fs::remove_all(tmp, ec); }
+}
+
+PHX_TEST(poi_anti_sybil_ownership_proof_rpc) {
+  PHX_EXPECT(phantomx::crypto::init().ok());
+  namespace fs = std::filesystem;
+  auto tmp = fs::temp_directory_path() / "phx_poi_anti_sybil_ownership_rpc";
+  { std::error_code ec; fs::remove_all(tmp, ec); }
+  fs::create_directories(tmp);
+
+  auto chain = phantomx::blockchain::ChainDatabase::open(tmp / "chain.db");
+  PHX_EXPECT(chain.ok());
+  if (!chain.ok()) return;
+
+  phantomx::Mempool mempool;
+  phantomx::pool::PoolLedger pool;
+  phantomx::aggregator::AggregationEngine agg;
+  phantomx::poi::AntiSybilConfig cfg;
+  cfg.require_operator_wallet_proof = true;
+  phantomx::poi::AntiSybilRegistry anti_sybil(cfg);
+  std::mutex anti_sybil_mu;
+
+  phantomx::rpc::RpcServer server;
+  phantomx::rpc::register_default_methods(server);
+  server.add_user({"u", "t", {}});
+  PHX_EXPECT(phantomx::rpc::register_node_rpc_handlers(
+      server, chain.value(), mempool, pool, agg, "", "", nullptr, nullptr, nullptr,
+      nullptr, nullptr, phantomx::Network::kRegtest, &anti_sybil, &anti_sybil_mu, "").ok());
+
+  auto node = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kNodeIdentity);
+  auto op = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kNodeIdentity);
+  auto wallet = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kWalletSigning);
+  PHX_EXPECT(node.ok() && op.ok() && wallet.ok());
+  if (!node.ok() || !op.ok() || !wallet.ok()) return;
+
+  const auto now = static_cast<std::uint64_t>(std::time(nullptr));
+  auto wallet_addr = phantomx::encode_phantomx_address("rphx", 0, wallet.value().pub.bytes);
+  PHX_EXPECT(wallet_addr.ok());
+  if (!wallet_addr.ok()) return;
+
+  phantomx::poi::NodeIdentity id;
+  id.node_pubkey = node.value().pub.bytes;
+  id.operator_pubkey = op.value().pub.bytes;
+  id.wallet_address = wallet_addr.value();
+  id.network_endpoint = "2001:db8:10::1:8742";
+  id.registered_at = now;
+  id.expires_at = now + 3600;
+  id.registration_nonce.fill(0x5a);
+  auto signed_id = phantomx::poi::sign_identity(id, node.value().sec);
+  PHX_EXPECT(signed_id.ok());
+  if (!signed_id.ok()) return;
+  id = signed_id.value();
+
+  auto proof = phantomx::poi::ownership_proof_template(id, wallet.value().pub);
+  auto signed_proof = phantomx::poi::sign_ownership_proof(proof, op.value().sec, wallet.value().sec);
+  PHX_EXPECT(signed_proof.ok());
+  if (!signed_proof.ok()) return;
+
+  auto hex = [](const auto& bytes) {
+    return phantomx::to_hex(std::span<const std::uint8_t>(bytes.data(), bytes.size()));
+  };
+  auto base_params = [&]() {
+    phantomx::rpc::RpcRequest req;
+    req.id = "1"; req.method = "anti_sybil_register_identity"; req.auth_token = "t";
+    req.params["node_pubkey_hex"] = hex(id.node_pubkey);
+    req.params["operator_pubkey_hex"] = hex(id.operator_pubkey);
+    req.params["wallet_address"] = id.wallet_address;
+    req.params["network_endpoint"] = id.network_endpoint;
+    req.params["registered_at"] = std::to_string(id.registered_at);
+    req.params["expires_at"] = std::to_string(id.expires_at);
+    req.params["version"] = std::to_string(id.version);
+    req.params["nonce_hex"] = hex(id.registration_nonce);
+    req.params["signature_hex"] = hex(id.signature);
+    return req;
+  };
+
+  // Policy requires ownership: the bare signed identity must be rejected.
+  auto missing = base_params();
+  auto missing_result = server.call(missing, 1);
+  PHX_EXPECT(!missing_result.ok);
+  PHX_EXPECT(missing_result.error_message.find("ownership proof required") != std::string::npos);
+
+  auto with_proof = base_params();
+  with_proof.params["ownership_wallet_pubkey_hex"] = hex(signed_proof.value().wallet_pubkey);
+  with_proof.params["ownership_operator_signature_hex"] = hex(signed_proof.value().operator_signature);
+  with_proof.params["ownership_wallet_signature_hex"] = hex(signed_proof.value().wallet_signature);
+  auto registered = server.call(with_proof, 2);
+  PHX_EXPECT(registered.ok);
+  PHX_EXPECT(registered.result.at("operator_proven") == "true");
+  {
+    std::scoped_lock lk(anti_sybil_mu);
+    PHX_EXPECT(anti_sybil.has_operator_wallet_proof(hex(id.node_pubkey)));
+  }
+
+  auto verify = with_proof;
+  verify.method = "anti_sybil_verify_identity";
+  auto verified = server.call(verify, 3);
+  PHX_EXPECT(verified.ok);
+  PHX_EXPECT(verified.result.at("verified") == "true");
+
+  // A replayed registration carrying an invalid ownership proof is rejected
+  // even though this identity is already proven: supplied proofs are never
+  // silently ignored.
+  auto replay_tampered = signed_proof.value();
+  replay_tampered.wallet_signature[0] ^= 0x01;
+  auto replay_bad = with_proof;
+  replay_bad.params["ownership_wallet_signature_hex"] = hex(replay_tampered.wallet_signature);
+  auto replay_rejected = server.call(replay_bad, 4);
+  PHX_EXPECT(!replay_rejected.ok);
+  PHX_EXPECT(replay_rejected.error_message.find("anti_sybil_rejected") != std::string::npos);
+
+  // A second identity with a tampered wallet signature must be rejected.
+  phantomx::poi::NodeIdentity id2 = id;
+  auto node2 = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kNodeIdentity);
+  PHX_EXPECT(node2.ok());
+  if (!node2.ok()) return;
+  id2.node_pubkey = node2.value().pub.bytes;
+  id2.registration_nonce.fill(0x5b);
+  auto signed_id2 = phantomx::poi::sign_identity(id2, node2.value().sec);
+  PHX_EXPECT(signed_id2.ok());
+  if (!signed_id2.ok()) return;
+  auto proof2 = phantomx::poi::ownership_proof_template(signed_id2.value(), wallet.value().pub);
+  auto signed_proof2 = phantomx::poi::sign_ownership_proof(proof2, op.value().sec, wallet.value().sec);
+  PHX_EXPECT(signed_proof2.ok());
+  if (!signed_proof2.ok()) return;
+  auto tampered = signed_proof2.value();
+  tampered.wallet_signature[0] ^= 0x01;
+  phantomx::rpc::RpcRequest bad;
+  bad.id = "1"; bad.method = "anti_sybil_register_identity"; bad.auth_token = "t";
+  bad.params["node_pubkey_hex"] = hex(signed_id2.value().node_pubkey);
+  bad.params["operator_pubkey_hex"] = hex(signed_id2.value().operator_pubkey);
+  bad.params["wallet_address"] = signed_id2.value().wallet_address;
+  bad.params["network_endpoint"] = signed_id2.value().network_endpoint;
+  bad.params["registered_at"] = std::to_string(signed_id2.value().registered_at);
+  bad.params["expires_at"] = std::to_string(signed_id2.value().expires_at);
+  bad.params["version"] = std::to_string(signed_id2.value().version);
+  bad.params["nonce_hex"] = hex(signed_id2.value().registration_nonce);
+  bad.params["signature_hex"] = hex(signed_id2.value().signature);
+  bad.params["ownership_wallet_pubkey_hex"] = hex(tampered.wallet_pubkey);
+  bad.params["ownership_operator_signature_hex"] = hex(tampered.operator_signature);
+  bad.params["ownership_wallet_signature_hex"] = hex(tampered.wallet_signature);
+  auto rejected = server.call(bad, 4);
+  PHX_EXPECT(!rejected.ok);
+  PHX_EXPECT(rejected.error_message.find("anti_sybil_rejected") != std::string::npos);
+
   { std::error_code ec; fs::remove_all(tmp, ec); }
 }
 

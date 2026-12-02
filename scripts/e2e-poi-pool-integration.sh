@@ -451,6 +451,7 @@ async function poolPost(pathName, body) {
       signature,
     });
     if (!att || !att.status) fail('maturity attestation failed at ' + canonicalHeight + ': ' + JSON.stringify(att));
+    if (att.finalized !== 'true') fail('maturity attestation did not reach quorum at ' + canonicalHeight + ': ' + JSON.stringify(att));
     let finalized;
     for (let i = 0; i < 60; i++) {
       finalized = await coreRpc('getfinalityinfo');

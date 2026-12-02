@@ -1296,8 +1296,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return true;
 #endif
   };
-  auto save_anti_sybil = [anti_sybil, anti_sybil_mu, anti_sybil_path, durable_write_file]() {
-    if (!anti_sybil || anti_sybil_path.empty()) return;
+  auto save_anti_sybil = [anti_sybil, anti_sybil_mu, anti_sybil_path, durable_write_file]() -> bool {
+    if (!anti_sybil || anti_sybil_path.empty()) return true;
     std::string snap;
     {
       if (anti_sybil_mu) {
@@ -1307,7 +1307,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         snap = anti_sybil->snapshot_json();
       }
     }
-    (void)durable_write_file(anti_sybil_path, snap);
+    return durable_write_file(anti_sybil_path, snap);
   };
   auto save_pool_ledger = [&pool, pool_ledger_path, durable_write_file]() -> bool {
     if (pool_ledger_path.empty()) return true;
@@ -1356,6 +1356,25 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                " signals=" + (codes.empty() ? "none" : codes));
   };
 
+  auto anti_sybil_mutation_reject = [anti_sybil](const RpcRequest& req, const std::string& ctx,
+                                                  const std::string& node_key, const std::string& operator_key,
+                                                  const std::string& endpoint, const std::string& reason) -> RpcResponse {
+    if (anti_sybil) {
+      phantomx::poi::AntiSybilAuditEvent ev;
+      ev.ts = static_cast<std::uint64_t>(std::time(nullptr));
+      ev.context = ctx;
+      ev.node_key = node_key;
+      ev.operator_key = operator_key;
+      ev.endpoint = endpoint;
+      ev.risk_score = 100;
+      ev.signals = "enforcement_failure";
+      ev.decision = "reject";
+      anti_sybil->record_audit(ev); // caller must hold anti_sybil_mu
+    }
+    return err(req.id, RpcErrorCode::kForbidden,
+               "anti_sybil_rejected: " + ctx + " enforcement failed: " + reason);
+  };
+
   auto anti_sybil_challenge_ok = [anti_sybil](const std::string& identity_pubkey_hex) -> bool {
     if (!anti_sybil) return true;
     if (!anti_sybil->config().require_challenge_response) return true;
@@ -1367,8 +1386,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return now <= it->second + 3600;
   };
 
-  auto register_verified_anti_sybil_claim = [anti_sybil, anti_sybil_mu, save_anti_sybil](const std::string& participant, const std::string& owner, const std::string& identity_pubkey_hex, const std::string& source_ip) {
-    if (!anti_sybil) return;
+  auto register_verified_anti_sybil_claim = [anti_sybil, anti_sybil_mu, save_anti_sybil](const std::string& participant, const std::string& owner, const std::string& identity_pubkey_hex, const std::string& source_ip) -> phantomx::Result<void> {
+    if (!anti_sybil) return phantomx::Result<void>{};
     const std::uint64_t now = static_cast<std::uint64_t>(std::time(nullptr));
     phantomx::poi::SimpleParticipant sp;
     sp.node_key = participant;
@@ -1381,9 +1400,13 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     {
       std::unique_lock<std::mutex> lk;
       if (anti_sybil_mu) lk = std::unique_lock<std::mutex>(*anti_sybil_mu);
-      (void)anti_sybil->register_simple(sp, now, !source_ip.empty());
+      auto rr = anti_sybil->register_simple(sp, now, !source_ip.empty());
+      if (!rr.ok()) return rr;
     }
-    save_anti_sybil();
+    if (!save_anti_sybil()) {
+      return phantomx::MakeError(phantomx::ErrorCode::kInternalError, "anti-sybil state persistence failed");
+    }
+    return phantomx::Result<void>{};
   };
 
   // Node status
@@ -2622,7 +2645,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         phantomx::poi::AntiSybilAssessment a; a.allow_contribution=false; a.risk_score=100; a.signals.push_back({"challenge_required","verified challenge-response required",150});
         std::scoped_lock lk(*anti_sybil_mu);
         auto rej = anti_sybil_reject(req, a, "poi_submit_attestation", pkhex, "", g_rpc_remote_ip.empty()?"":(g_rpc_remote_ip+":0"));
-        if (rej) { save_anti_sybil(); return *rej; }
+        if (rej) { (void)save_anti_sybil(); return *rej; }
       }
     }
     const std::string block_hash_hex = bhIt->second;
@@ -3380,7 +3403,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   // an ordinary dev node because it requires the fail-closed pool mode.
   server.register_method("produce_attested_block", [&chain, verify_session_certificate,
                                                     select_attested_allocation, mine_one,
-                                                    checkpoint_resync_error](const RpcRequest& req) {
+                                                    checkpoint_resync_error, save_poi_attestations](const RpcRequest& req) {
     if (auto blocked = checkpoint_resync_error(req)) return *blocked;
     if (!g_poi_master.requireActivePoolSession || !g_poi_master.poolAuthorizedProduction) {
       return err(req.id, RpcErrorCode::kForbidden, "pool-authorized production is not active");
@@ -3429,6 +3452,12 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     const auto mined = mine_one(selection->reward_address, false, &*selection);
     if (!mined.ok()) return err(req.id, RpcErrorCode::kInternalError, mined.error().to_string());
     const auto hash_hex = to_hex_local(mined.value());
+    g_poi_blocks_found.fetch_add(1);
+    g_poi_last_block_at.store(static_cast<std::uint64_t>(std::time(nullptr)));
+    {
+      std::scoped_lock lk(g_poi_mu);
+      g_poi_last_block_hash = hash_hex;
+    }
     auto tip = chain.tip();
     const auto height = (tip.ok() && tip.value().has_value()) ? tip.value()->height : 0ULL;
     json_t* binding = json_object();
@@ -3458,6 +3487,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     if (!binding_saved.ok()) {
       return err(req.id, RpcErrorCode::kInternalError,
                  "block was produced but binding metadata failed: " + binding_saved.error().to_string());
+    }
+    if (!save_poi_attestations()) {
+      return err(req.id, RpcErrorCode::kInternalError,
+                 "block was produced but POI state metadata failed");
     }
     return ok(req.id, {{"hash", hash_hex}, {"height", std::to_string(height)},
                        {"reward_address", poolReward},
@@ -3713,8 +3746,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
           }
         }
       }
-      if (reject) { save_anti_sybil(); return *reject; }
-      save_anti_sybil();
+      if (reject) { (void)save_anti_sybil(); return *reject; }
+      if (!save_anti_sybil()) return err(req.id, RpcErrorCode::kInternalError, "anti-sybil state persistence failed");
     }
 
     std::scoped_lock pool_lk(g_pool_mu);
@@ -3724,7 +3757,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status", "registered"}, {"worker_id", wit->second}});
   });
 
-  server.register_method("pool_submit_share", [&pool, parse_id32, anti_sybil, anti_sybil_mu, save_anti_sybil, save_pool_ledger, anti_sybil_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
+  server.register_method("pool_submit_share", [&pool, parse_id32, anti_sybil, anti_sybil_mu, save_anti_sybil, save_pool_ledger, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
     if (g_pool_ledger_quarantined.load()) return err(req.id, RpcErrorCode::kInternalError, "pool ledger quarantined due to integrity failure; operator intervention required");
     const auto wit = req.params.find("worker_id");
     const auto eit = req.params.find("epoch");
@@ -3760,17 +3793,25 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         if (anti_sybil && !anti_sybil_challenge_ok(sp.identity_pubkey_hex)) { phantomx::poi::AntiSybilAssessment ca; ca.allow_contribution=false; ca.risk_score=100; ca.signals.push_back({"challenge_required","verified challenge-response required",150}); a = ca; }
         reject = anti_sybil_reject(req, a, "pool_submit_share", wit->second, req.params.count("operator_id") ? req.params.at("operator_id") : wit->second, g_rpc_remote_ip);
         if (!reject) {
-          auto rc = anti_sybil->record_contribution_by_key(wit->second, s.units);
-          if (!rc.ok()) {
-            // unknown key: register minimally, then record
+          if (!anti_sybil->has_simple_key(wit->second)) {
             sp.operator_key = req.params.count("operator_id") ? req.params.at("operator_id") : wit->second;
-            (void)anti_sybil->register_simple(sp, now, !g_rpc_remote_ip.empty());
-            (void)anti_sybil->record_contribution_by_key(wit->second, s.units);
+            auto rr = anti_sybil->register_simple(sp, now, !g_rpc_remote_ip.empty());
+            if (!rr.ok()) {
+              reject = anti_sybil_mutation_reject(req, "pool_submit_share", wit->second, sp.operator_key,
+                                                  g_rpc_remote_ip, rr.error().to_string());
+            }
+          }
+          if (!reject) {
+            auto rc = anti_sybil->record_contribution_by_key(wit->second, s.units);
+            if (!rc.ok()) {
+              reject = anti_sybil_mutation_reject(req, "pool_submit_share", wit->second,
+                                                  sp.operator_key, g_rpc_remote_ip, rc.error().to_string());
+            }
           }
         }
       }
-      if (reject) { save_anti_sybil(); return *reject; }
-      save_anti_sybil();
+      if (reject) { (void)save_anti_sybil(); return *reject; }
+      if (!save_anti_sybil()) return err(req.id, RpcErrorCode::kInternalError, "anti-sybil state persistence failed");
     }
 
     std::scoped_lock pool_lk(g_pool_mu);
@@ -3906,6 +3947,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       {"enforce_contribution_window", cfg.enforce_contribution_window ? "true" : "false"},
       {"require_verified_identity_remote", cfg.require_verified_identity_remote ? "true" : "false"},
       {"require_full_signed_identity_remote", cfg.require_full_signed_identity_remote ? "true" : "false"},
+      {"require_operator_wallet_proof", cfg.require_operator_wallet_proof ? "true" : "false"},
       {"require_challenge_response", cfg.require_challenge_response ? "true" : "false"},
       {"require_operator_policy", cfg.require_operator_policy ? "true" : "false"},
       {"require_bond_or_stake", cfg.require_bond_or_stake ? "true" : "false"},
@@ -3919,37 +3961,239 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     });
   });
 
-  server.register_method("anti_sybil_register_identity", [anti_sybil, anti_sybil_mu, save_anti_sybil, parse_id32](const RpcRequest& req) {
-    if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
-    auto get = [&](const char* k) -> std::string { auto it = req.params.find(k); return it == req.params.end() ? "" : it->second; };
-    phantomx::poi::NodeIdentity id;
-    if (!parse_id32(get("node_pubkey_hex"), id.node_pubkey)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid node_pubkey_hex");
-    if (!parse_id32(get("operator_pubkey_hex"), id.operator_pubkey)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid operator_pubkey_hex");
+  auto parse_anti_sybil_identity = [parse_id32](const RpcRequest& req,
+                                                 phantomx::poi::NodeIdentity& id) -> std::string {
+    auto get = [&](const char* key) -> std::string {
+      auto it = req.params.find(key);
+      return it == req.params.end() ? "" : it->second;
+    };
+    auto parse_u64 = [](const std::string& value, std::uint64_t& out) {
+      if (value.empty()) return false;
+      if (!std::all_of(value.begin(), value.end(), [](unsigned char ch) {
+            return ch >= '0' && ch <= '9';
+          })) return false;
+      try {
+        std::size_t parsed = 0;
+        const auto result = std::stoull(value, &parsed);
+        if (parsed != value.size()) return false;
+        out = static_cast<std::uint64_t>(result);
+        return true;
+      } catch (...) {
+        return false;
+      }
+    };
+
+    if (!parse_id32(get("node_pubkey_hex"), id.node_pubkey)) return "invalid node_pubkey_hex";
+    if (!parse_id32(get("operator_pubkey_hex"), id.operator_pubkey)) return "invalid operator_pubkey_hex";
     id.wallet_address = get("wallet_address");
     id.network_endpoint = get("network_endpoint");
-    try { id.registered_at = std::stoull(get("registered_at")); } catch (...) { id.registered_at = static_cast<std::uint64_t>(std::time(nullptr)); }
-    try { id.expires_at = std::stoull(get("expires_at")); } catch (...) { id.expires_at = id.registered_at + 86400 * 30; }
-    try { id.version = std::stoull(get("version")); } catch (...) { id.version = 1; }
+    if (id.wallet_address.size() > 128) return "wallet_address is too long";
+    if (id.network_endpoint.empty() || id.network_endpoint.size() > 256) return "invalid network_endpoint";
+    if (!parse_u64(get("registered_at"), id.registered_at) || id.registered_at == 0) return "invalid registered_at";
+    if (!parse_u64(get("expires_at"), id.expires_at) || id.expires_at <= id.registered_at) return "invalid expires_at";
+    if (!parse_u64(get("version"), id.version) || id.version != 1) return "unsupported identity version";
+
     std::vector<std::uint8_t> nonce_b, sig_b;
-    if (!from_hex(get("nonce_hex"), nonce_b) || nonce_b.size() != 32) return err(req.id, RpcErrorCode::kInvalidParams, "invalid nonce_hex");
-    if (!from_hex(get("signature_hex"), sig_b) || sig_b.size() != 64) return err(req.id, RpcErrorCode::kInvalidParams, "invalid signature_hex");
+    if (!from_hex(get("nonce_hex"), nonce_b) || nonce_b.size() != 32) return "invalid nonce_hex";
+    if (!from_hex(get("signature_hex"), sig_b) || sig_b.size() != 64) return "invalid signature_hex";
     std::copy(nonce_b.begin(), nonce_b.end(), id.registration_nonce.begin());
     std::copy(sig_b.begin(), sig_b.end(), id.signature.begin());
+    return {};
+  };
+
+  // Optional operator/wallet ownership proof carried alongside a signed
+  // identity. The proof reuses the identity's registration nonce and time
+  // window, so only the wallet public key and the two signatures are extra
+  // wire fields. This keeps the existing NodeIdentity encoding unchanged.
+  auto parse_anti_sybil_ownership = [](const RpcRequest& req,
+                                       const phantomx::poi::NodeIdentity& id)
+      -> phantomx::Result<std::optional<phantomx::poi::OwnershipProof>> {
+    auto get = [&](const char* key) -> std::string {
+      auto it = req.params.find(key);
+      return it == req.params.end() ? "" : it->second;
+    };
+    const std::string wallet_pub_hex = get("ownership_wallet_pubkey_hex");
+    const std::string operator_sig_hex = get("ownership_operator_signature_hex");
+    const std::string wallet_sig_hex = get("ownership_wallet_signature_hex");
+    const bool any_present = !wallet_pub_hex.empty() || !operator_sig_hex.empty() || !wallet_sig_hex.empty();
+    if (!any_present) return std::optional<phantomx::poi::OwnershipProof>{};
+    if (wallet_pub_hex.empty() || operator_sig_hex.empty() || wallet_sig_hex.empty()) {
+      return phantomx::MakeError(phantomx::ErrorCode::kInvalidArgument,
+                                 "incomplete operator/wallet ownership proof");
+    }
+    std::vector<std::uint8_t> wallet_pub, operator_sig, wallet_sig;
+    if (!phantomx::from_hex(wallet_pub_hex, wallet_pub) || wallet_pub.size() != 32) {
+      return phantomx::MakeError(phantomx::ErrorCode::kInvalidArgument, "invalid ownership_wallet_pubkey_hex");
+    }
+    if (!phantomx::from_hex(operator_sig_hex, operator_sig) || operator_sig.size() != 64) {
+      return phantomx::MakeError(phantomx::ErrorCode::kInvalidArgument, "invalid ownership_operator_signature_hex");
+    }
+    if (!phantomx::from_hex(wallet_sig_hex, wallet_sig) || wallet_sig.size() != 64) {
+      return phantomx::MakeError(phantomx::ErrorCode::kInvalidArgument, "invalid ownership_wallet_signature_hex");
+    }
+    phantomx::crypto::PublicKey wallet_pubkey{};
+    std::copy(wallet_pub.begin(), wallet_pub.end(), wallet_pubkey.bytes.begin());
+    auto proof = phantomx::poi::ownership_proof_template(id, wallet_pubkey);
+    std::copy(operator_sig.begin(), operator_sig.end(), proof.operator_signature.begin());
+    std::copy(wallet_sig.begin(), wallet_sig.end(), proof.wallet_signature.begin());
+    return std::optional<phantomx::poi::OwnershipProof>(std::move(proof));
+  };
+
+  server.register_method("anti_sybil_register_identity", [anti_sybil, anti_sybil_mu, save_anti_sybil, parse_anti_sybil_identity, parse_anti_sybil_ownership](const RpcRequest& req) {
+    if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
+    phantomx::poi::NodeIdentity id;
+    const auto parse_error = parse_anti_sybil_identity(req, id);
+    if (!parse_error.empty()) return err(req.id, RpcErrorCode::kInvalidParams, parse_error);
+    auto parsed_proof = parse_anti_sybil_ownership(req, id);
+    if (!parsed_proof.ok()) return err(req.id, RpcErrorCode::kInvalidParams, parsed_proof.error().to_string());
+    const bool require_ownership = anti_sybil->config().require_operator_wallet_proof;
+    if (require_ownership && !parsed_proof.value().has_value()) {
+      return err(req.id, RpcErrorCode::kForbidden,
+                 "anti_sybil_rejected: operator/wallet ownership proof required");
+    }
     const auto now = static_cast<std::uint64_t>(std::time(nullptr));
-    Result<void> rr;
+    bool registered = false;
+    bool already_registered = false;
+    std::string rejection;
     {
       std::scoped_lock lk(*anti_sybil_mu);
-      rr = anti_sybil->register_identity(id, now);
-      if (!rr.ok()) {
+      const auto* existing = anti_sybil->find(id.node_pubkey);
+      if (existing) {
+        const bool identity_matches =
+            !existing->suspended &&
+            phantomx::poi::serialize_identity(existing->identity) == phantomx::poi::serialize_identity(id) &&
+            phantomx::poi::verify_identity(id) &&
+            phantomx::poi::identity_fresh(id, now, anti_sybil->config().identity_max_age_seconds);
+        if (!identity_matches) {
+          rejection = "duplicate identity or identity is no longer valid";
+        } else {
+          bool proven = existing->operator_proven && existing->wallet_proven;
+          // An exact replay may attach a valid ownership proof to an identity
+          // that was registered before the policy required it. A supplied
+          // proof is always verified, even when the identity is already
+          // proven: an invalid one is rejected rather than silently ignored.
+          if (parsed_proof.value().has_value()) {
+            auto proof_result = anti_sybil->record_ownership_proof(id.node_pubkey, *parsed_proof.value(), now);
+            if (proof_result.ok()) {
+              proven = true;
+            } else {
+              rejection = proof_result.error().to_string();
+            }
+          }
+          if (rejection.empty() && (!require_ownership || proven)) {
+            already_registered = true;
+          } else if (rejection.empty()) {
+            rejection = "operator/wallet ownership proof required";
+          }
+        }
+        registered = already_registered;
+      } else {
+        phantomx::Result<void> result;
+        if (parsed_proof.value().has_value()) {
+          result = anti_sybil->register_identity_with_ownership(id, *parsed_proof.value(), now);
+        } else {
+          result = anti_sybil->register_identity(id, now);
+        }
+        registered = result.ok();
+        if (!registered) rejection = result.error().to_string();
+      }
+      if (!registered) {
         phantomx::poi::AntiSybilAuditEvent ev;
-        ev.ts = now; ev.context = "anti_sybil_register_identity"; ev.node_key = get("node_pubkey_hex"); ev.operator_key = get("operator_pubkey_hex"); ev.endpoint = id.network_endpoint;
+        ev.ts = now; ev.context = "anti_sybil_register_identity";
+        ev.node_key = to_hex_local(id.node_pubkey); ev.operator_key = to_hex_local(id.operator_pubkey); ev.endpoint = id.network_endpoint;
         ev.risk_score = 100; ev.signals = "register_identity"; ev.decision = "reject";
         anti_sybil->record_audit(ev);
       }
     }
-    if (!rr.ok()) { save_anti_sybil(); return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: " + rr.error().to_string()); }
-    save_anti_sybil();
-    return ok(req.id, {{"status","registered"},{"verified","true"},{"mode","full_node_identity"}});
+    if (!registered) {
+      (void)save_anti_sybil();
+      return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: " + rejection);
+    }
+    if (!save_anti_sybil()) {
+      return err(req.id, RpcErrorCode::kInternalError, "anti-sybil state persistence failed");
+    }
+    return ok(req.id, {{"status", already_registered ? "already_registered" : "registered"},
+                       {"verified","true"},{"mode","full_node_identity"},
+                       {"operator_proven", (anti_sybil->has_operator_wallet_proof(to_hex_local(id.node_pubkey)) ? "true" : "false")},
+                       {"node_pubkey_hex", to_hex_local(id.node_pubkey)}});
+  });
+
+  server.register_method("anti_sybil_verify_identity", [anti_sybil, anti_sybil_mu, save_anti_sybil, parse_anti_sybil_identity](const RpcRequest& req) {
+    if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
+    phantomx::poi::NodeIdentity id;
+    const auto parse_error = parse_anti_sybil_identity(req, id);
+    if (!parse_error.empty()) return err(req.id, RpcErrorCode::kInvalidParams, parse_error);
+    const auto now = static_cast<std::uint64_t>(std::time(nullptr));
+    bool verified = false;
+    {
+      std::scoped_lock lk(*anti_sybil_mu);
+      const auto* record = anti_sybil->find(id.node_pubkey);
+      verified = record && !record->suspended &&
+          phantomx::poi::serialize_identity(record->identity) == phantomx::poi::serialize_identity(id) &&
+          phantomx::poi::verify_identity(id) &&
+          phantomx::poi::identity_fresh(id, now, anti_sybil->config().identity_max_age_seconds) &&
+          (!anti_sybil->config().require_operator_wallet_proof ||
+           (record->operator_proven && record->wallet_proven));
+      if (!verified) {
+        phantomx::poi::AntiSybilAuditEvent ev;
+        ev.ts = now; ev.context = "anti_sybil_verify_identity";
+        ev.node_key = to_hex_local(id.node_pubkey); ev.operator_key = to_hex_local(id.operator_pubkey); ev.endpoint = id.network_endpoint;
+        ev.risk_score = 100; ev.signals = "identity_unregistered_or_mismatch"; ev.decision = "reject";
+        anti_sybil->record_audit(ev);
+      }
+    }
+    if (!verified) {
+      (void)save_anti_sybil();
+      return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: identity is not currently registered and valid");
+    }
+    return ok(req.id, {{"status","verified"},{"verified","true"},{"mode","full_node_identity"},
+                       {"node_pubkey_hex", to_hex_local(id.node_pubkey)}});
+  });
+
+  // Attach (or refresh) the operator/wallet ownership proof for an identity
+  // that was already registered. Signatures are verified before any state
+  // change, and the updated proof is persisted before success is returned.
+  server.register_method("anti_sybil_prove_ownership", [anti_sybil, anti_sybil_mu, save_anti_sybil, parse_anti_sybil_identity, parse_anti_sybil_ownership](const RpcRequest& req) {
+    if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
+    phantomx::poi::NodeIdentity id;
+    const auto parse_error = parse_anti_sybil_identity(req, id);
+    if (!parse_error.empty()) return err(req.id, RpcErrorCode::kInvalidParams, parse_error);
+    auto parsed_proof = parse_anti_sybil_ownership(req, id);
+    if (!parsed_proof.ok()) return err(req.id, RpcErrorCode::kInvalidParams, parsed_proof.error().to_string());
+    if (!parsed_proof.value().has_value()) {
+      return err(req.id, RpcErrorCode::kInvalidParams, "missing operator/wallet ownership proof");
+    }
+    const auto now = static_cast<std::uint64_t>(std::time(nullptr));
+    std::string rejection;
+    {
+      std::scoped_lock lk(*anti_sybil_mu);
+      const auto* record = anti_sybil->find(id.node_pubkey);
+      if (!record || record->suspended ||
+          phantomx::poi::serialize_identity(record->identity) != phantomx::poi::serialize_identity(id) ||
+          !phantomx::poi::verify_identity(id)) {
+        rejection = "identity is not currently registered and valid";
+      } else {
+        auto rr = anti_sybil->record_ownership_proof(id.node_pubkey, *parsed_proof.value(), now);
+        if (!rr.ok()) rejection = rr.error().to_string();
+      }
+      if (!rejection.empty()) {
+        phantomx::poi::AntiSybilAuditEvent ev;
+        ev.ts = now; ev.context = "anti_sybil_prove_ownership";
+        ev.node_key = to_hex_local(id.node_pubkey); ev.operator_key = to_hex_local(id.operator_pubkey); ev.endpoint = id.network_endpoint;
+        ev.risk_score = 100; ev.signals = "ownership_proof"; ev.decision = "reject";
+        anti_sybil->record_audit(ev);
+      }
+    }
+    if (!rejection.empty()) {
+      (void)save_anti_sybil();
+      return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: " + rejection);
+    }
+    if (!save_anti_sybil()) {
+      return err(req.id, RpcErrorCode::kInternalError, "anti-sybil state persistence failed");
+    }
+    return ok(req.id, {{"status","verified"},{"verified","true"},
+                       {"operator_proven","true"},{"wallet_proven","true"},
+                       {"node_pubkey_hex", to_hex_local(id.node_pubkey)}});
   });
 
   auto anti_sybil_admin_ok = [&](const RpcRequest& req) -> bool {
@@ -3963,7 +4207,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     const std::string reason = req.params.count("reason") ? req.params.at("reason") : "manual_suspend";
     Result<void> r; { std::scoped_lock lk(*anti_sybil_mu); r = anti_sybil->suspend_key(it->second, reason); }
     if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
-    save_anti_sybil();
+    if (!save_anti_sybil()) return err(req.id, RpcErrorCode::kInternalError, "anti-sybil state persistence failed");
     return ok(req.id, {{"status","suspended"},{"node_key",it->second}});
   });
 
@@ -3973,7 +4217,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     auto it = req.params.find("node_key"); if (it == req.params.end() || it->second.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "missing node_key");
     Result<void> r; { std::scoped_lock lk(*anti_sybil_mu); r = anti_sybil->unsuspend_key(it->second); }
     if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
-    save_anti_sybil();
+    if (!save_anti_sybil()) return err(req.id, RpcErrorCode::kInternalError, "anti-sybil state persistence failed");
     return ok(req.id, {{"status","unsuspended"},{"node_key",it->second}});
   });
 
@@ -3986,7 +4230,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     const std::string reason = req.params.count("reason") ? req.params.at("reason") : "";
     Result<void> r; { std::scoped_lock lk(*anti_sybil_mu); r = anti_sybil->set_policy_state(it->second, policy_ok, bond_ok, reason); }
     if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
-    save_anti_sybil();
+    if (!save_anti_sybil()) return err(req.id, RpcErrorCode::kInternalError, "anti-sybil state persistence failed");
     return ok(req.id, {{"status","updated"},{"node_key",it->second},{"policy_ok",policy_ok?"true":"false"},{"bond_or_stake_ok",bond_ok?"true":"false"}});
   });
 
@@ -4036,7 +4280,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       }
     }
     if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
-    save_anti_sybil();
+    if (!save_anti_sybil()) return err(req.id, RpcErrorCode::kInternalError, "anti-sybil state persistence failed");
     return ok(req.id, {{"status","recorded"},{"node_key",rec.node_key},{"source",rec.source},{"finality_confirmed",rec.finality_confirmed?"true":"false"},{"authoritative","configured_verifier_mode"}});
   });
 
@@ -4106,7 +4350,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       }
     }
     if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
-    save_anti_sybil();
+    if (!save_anti_sybil()) return err(req.id, RpcErrorCode::kInternalError, "anti-sybil state persistence failed");
     return ok(req.id, {{"status","revoked"},{"node_key",it->second}});
   });
 
@@ -4211,7 +4455,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status","recorded"},{"worker_id",wit->second},{"epoch",std::to_string(p.epoch)},{"amount_atoms",std::to_string(p.amount_atoms)},{"finalized_epoch",std::to_string(finalized_epoch)},{"idempotency_key",p.idempotency_key}});
   });
 
-  server.register_method("submitpoievidence", [&pool, parse_id32, anti_sybil, anti_sybil_mu, save_anti_sybil, save_pool_ledger, anti_sybil_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
+  server.register_method("submitpoievidence", [&pool, parse_id32, anti_sybil, anti_sybil_mu, save_anti_sybil, save_pool_ledger, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
     if (g_pool_ledger_quarantined.load()) return err(req.id, RpcErrorCode::kInternalError, "pool ledger quarantined due to integrity failure; operator intervention required");
     // Convenience alias: accepts worker_id, epoch, evidence_hash, bandwidth, uptime, latency, relay (milli 0..100000)
     const auto wit = req.params.find("worker_id");
@@ -4252,12 +4496,21 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         if (anti_sybil && !anti_sybil_challenge_ok(sp.identity_pubkey_hex)) { phantomx::poi::AntiSybilAssessment ca; ca.allow_contribution=false; ca.risk_score=100; ca.signals.push_back({"challenge_required","verified challenge-response required",150}); a = ca; }
         reject = anti_sybil_reject(req, a, "submitpoievidence", wit->second, req.params.count("operator_id") ? req.params.at("operator_id") : wit->second, g_rpc_remote_ip);
         if (!reject) {
-          (void)anti_sybil->register_simple(sp, now, !g_rpc_remote_ip.empty());
-          (void)anti_sybil->record_contribution_by_key(wit->second, s.units);
+          auto rr = anti_sybil->register_simple(sp, now, !g_rpc_remote_ip.empty());
+          if (!rr.ok()) {
+            reject = anti_sybil_mutation_reject(req, "submitpoievidence", wit->second, sp.operator_key,
+                                                g_rpc_remote_ip, rr.error().to_string());
+          } else {
+            auto rc = anti_sybil->record_contribution_by_key(wit->second, s.units);
+            if (!rc.ok()) {
+              reject = anti_sybil_mutation_reject(req, "submitpoievidence", wit->second, sp.operator_key,
+                                                  g_rpc_remote_ip, rc.error().to_string());
+            }
+          }
         }
       }
-      if (reject) { save_anti_sybil(); return *reject; }
-      save_anti_sybil();
+      if (reject) { (void)save_anti_sybil(); return *reject; }
+      if (!save_anti_sybil()) return err(req.id, RpcErrorCode::kInternalError, "anti-sybil state persistence failed");
     }
 
     {
@@ -4732,7 +4985,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     r["score_formula"] = "100*(0.30*bw+0.20*lat+0.25*uptime+0.15*relay+0.10*network); bw=B/(B+500Mbps), lat=1/(1+L/100ms), uptime=verified_online/window, missing components reweighted and never treated as perfect";
     return ok(req.id, std::move(r));
   });
-  server.register_method("poi_session_heartbeat", [verify_session_certificate, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
+  server.register_method("poi_session_heartbeat", [verify_session_certificate, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
     if (!g_poi_master.requireActivePoolSession) {
       return ok(req.id, {{"status", "not_required"}});
     }
@@ -4814,13 +5067,23 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         if (anti_sybil && !anti_sybil_challenge_ok(sp.identity_pubkey_hex)) { phantomx::poi::AntiSybilAssessment ca; ca.allow_contribution=false; ca.risk_score=100; ca.signals.push_back({"challenge_required","verified challenge-response required",150}); a = ca; }
         reject = anti_sybil_reject(req, a, "poi_session_heartbeat", workerId, reward, g_rpc_remote_ip);
         if (!reject) {
-          (void)anti_sybil->register_simple(sp, now, !g_rpc_remote_ip.empty());
+          auto rr = anti_sybil->register_simple(sp, now, !g_rpc_remote_ip.empty());
+          if (!rr.ok()) {
+            reject = anti_sybil_mutation_reject(req, "poi_session_heartbeat", workerId, reward,
+                                                g_rpc_remote_ip, rr.error().to_string());
+          }
           const std::uint64_t unit_int = units > 0.0 ? static_cast<std::uint64_t>(units) : 0ULL;
-          if (unit_int > 0) (void)anti_sybil->record_contribution_by_key(workerId, unit_int);
+          if (!reject && unit_int > 0) {
+            auto rc = anti_sybil->record_contribution_by_key(workerId, unit_int);
+            if (!rc.ok()) {
+              reject = anti_sybil_mutation_reject(req, "poi_session_heartbeat", workerId, reward,
+                                                  g_rpc_remote_ip, rc.error().to_string());
+            }
+          }
         }
       }
-      if (reject) { save_anti_sybil(); return *reject; }
-      save_anti_sybil();
+      if (reject) { (void)save_anti_sybil(); return *reject; }
+      if (!save_anti_sybil()) return err(req.id, RpcErrorCode::kInternalError, "anti-sybil state persistence failed");
     }
 
     {
@@ -4857,7 +5120,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   // The MiningPool is the only producer of verified throughput. Its MAC binds
   // the sample to a worker, epoch, reward address and evidence hash; no value
   // supplied by the wallet is accepted here.
-  server.register_method("poi_measurement_attest", [anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
+  server.register_method("poi_measurement_attest", [anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
     const auto param = [&req](const char* key) -> std::string {
       const auto it = req.params.find(key);
       return it == req.params.end() ? std::string{} : it->second;
@@ -4924,10 +5187,16 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         auto a = anti_sybil->assess_simple(sp, now);
         if (anti_sybil && !anti_sybil_challenge_ok(sp.identity_pubkey_hex)) { phantomx::poi::AntiSybilAssessment ca; ca.allow_contribution=false; ca.risk_score=100; ca.signals.push_back({"challenge_required","verified challenge-response required",150}); a = ca; }
         reject = anti_sybil_reject(req, a, "poi_measurement_attest", workerId, reward, g_rpc_remote_ip);
-        if (!reject) (void)anti_sybil->register_simple(sp, now, !g_rpc_remote_ip.empty());
+        if (!reject) {
+          auto rr = anti_sybil->register_simple(sp, now, !g_rpc_remote_ip.empty());
+          if (!rr.ok()) {
+            reject = anti_sybil_mutation_reject(req, "poi_measurement_attest", workerId, reward,
+                                                g_rpc_remote_ip, rr.error().to_string());
+          }
+        }
       }
-      if (reject) { save_anti_sybil(); return *reject; }
-      save_anti_sybil();
+      if (reject) { (void)save_anti_sybil(); return *reject; }
+      if (!save_anti_sybil()) return err(req.id, RpcErrorCode::kInternalError, "anti-sybil state persistence failed");
     }
 
     {
@@ -4990,7 +5259,11 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       if (!idv.ok()) return err(req.id, idv.error().code() == ErrorCode::kUnauthorized ? RpcErrorCode::kUnauthorized : RpcErrorCode::kForbidden, idv.error().to_string());
     }
     if (auto pk_it = req.params.find("identity_pubkey"); pk_it != req.params.end() && !pk_it->second.empty()) {
-      register_verified_anti_sybil_claim(participant, owner, pk_it->second, g_rpc_remote_ip);
+      auto claim = register_verified_anti_sybil_claim(participant, owner, pk_it->second, g_rpc_remote_ip);
+      if (!claim.ok()) {
+        return err(req.id, RpcErrorCode::kForbidden,
+                   "anti_sybil_rejected: startpoi identity claim failed: " + claim.error().to_string());
+      }
     }
     if (auto it = req.params.find("reward_address"); it != req.params.end() && !it->second.empty()) {
       std::scoped_lock lk(g_poi_mu);
@@ -5029,8 +5302,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
           }
         }
       }
-      if (reject) { save_anti_sybil(); return *reject; }
-      save_anti_sybil();
+      if (reject) { (void)save_anti_sybil(); return *reject; }
+      if (!save_anti_sybil()) return err(req.id, RpcErrorCode::kInternalError, "anti-sybil state persistence failed");
     }
 
     {
@@ -5125,7 +5398,9 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       auto idv = poi_verify_identity_claim(req.params, owner, machine, participant, now_sec);
       if (!idv.ok()) return err(req.id, idv.error().code() == ErrorCode::kUnauthorized ? RpcErrorCode::kUnauthorized : RpcErrorCode::kForbidden, idv.error().to_string());
       if (auto pk_it = req.params.find("identity_pubkey"); pk_it != req.params.end() && !pk_it->second.empty()) {
-        register_verified_anti_sybil_claim(participant, owner, pk_it->second, g_rpc_remote_ip);
+        // Offboarding must not be blocked by anti-sybil bookkeeping. A failed
+        // claim is already fail-closed for future contribution admission.
+        (void)register_verified_anti_sybil_claim(participant, owner, pk_it->second, g_rpc_remote_ip);
       }
       if (!itp->second.owner_address.empty() && !owner.empty() && itp->second.owner_address != owner) {
         return err(req.id, RpcErrorCode::kForbidden, "owner mismatch for participant");
@@ -5229,11 +5504,11 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       ev.ts = now; ev.context = "poi_challenge_verify"; ev.node_key = itpk->second; ev.risk_score = 0; ev.signals = "challenge_verified"; ev.decision = "allow";
       anti_sybil->record_audit(ev);
     }
-    save_anti_sybil();
+    if (!save_anti_sybil()) return err(req.id, RpcErrorCode::kInternalError, "anti-sybil state persistence failed");
     return ok(req.id, {{"status","verified"},{"identity_pubkey",itpk->second},{"nonce",itn->second}});
   });
 
-  server.register_method("poi_heartbeat", [p2p, save_poi_participants, count_online_verifiers, poi_required_quorum, register_verified_anti_sybil_claim, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
+  server.register_method("poi_heartbeat", [p2p, save_poi_participants, count_online_verifiers, poi_required_quorum, register_verified_anti_sybil_claim, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
     std::string participant = "local";
     if (auto it = req.params.find("participant"); it != req.params.end() && !it->second.empty()) participant = it->second;
     else if (auto it2 = req.params.find("address"); it2 != req.params.end() && !it2->second.empty()) participant = it2->second;
@@ -5253,7 +5528,11 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       auto idv = poi_verify_identity_claim(req.params, owner, machine, participant, now_sec);
       if (!idv.ok()) return err(req.id, idv.error().code() == ErrorCode::kUnauthorized ? RpcErrorCode::kUnauthorized : RpcErrorCode::kForbidden, idv.error().to_string());
       if (auto pk_it = req.params.find("identity_pubkey"); pk_it != req.params.end() && !pk_it->second.empty()) {
-        register_verified_anti_sybil_claim(participant, owner, pk_it->second, g_rpc_remote_ip);
+        auto claim = register_verified_anti_sybil_claim(participant, owner, pk_it->second, g_rpc_remote_ip);
+        if (!claim.ok()) {
+          return err(req.id, RpcErrorCode::kForbidden,
+                     "anti_sybil_rejected: heartbeat identity claim failed: " + claim.error().to_string());
+        }
       }
       std::string conflict;
       if (poi_ip_reject_conflict(g_rpc_remote_ip, owner, participant, conflict)) {
@@ -5278,10 +5557,16 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         auto a = anti_sybil->assess_simple(sp, now_sec);
         if (anti_sybil && !anti_sybil_challenge_ok(sp.identity_pubkey_hex)) { phantomx::poi::AntiSybilAssessment ca; ca.allow_contribution=false; ca.risk_score=100; ca.signals.push_back({"challenge_required","verified challenge-response required",150}); a = ca; }
         reject = anti_sybil_reject(req, a, "poi_heartbeat", sp.node_key, sp.operator_key, sp.network_endpoint);
-        if (!reject) (void)anti_sybil->register_simple(sp, now_sec, !g_rpc_remote_ip.empty());
+        if (!reject) {
+          auto rr = anti_sybil->register_simple(sp, now_sec, !g_rpc_remote_ip.empty());
+          if (!rr.ok()) {
+            reject = anti_sybil_mutation_reject(req, "poi_heartbeat", sp.node_key, sp.operator_key,
+                                                sp.network_endpoint, rr.error().to_string());
+          }
+        }
       }
-      if (reject) { save_anti_sybil(); return *reject; }
-      save_anti_sybil();
+      if (reject) { (void)save_anti_sybil(); return *reject; }
+      if (!save_anti_sybil()) return err(req.id, RpcErrorCode::kInternalError, "anti-sybil state persistence failed");
     }
     std::uint64_t bw = g_poi_bandwidth_bytes.load();
     if (auto it = req.params.find("bandwidth_bytes"); it != req.params.end()) { try { bw = std::stoull(it->second); } catch (...) {} }
@@ -5331,7 +5616,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     aggregate = poi_owner_aggregate_score(owner, now_sec, sr.score);
     return ok(req.id, {{"status","ok"},{"participant",participant},{"owner_address",owner},{"machine_id",machine},{"source_ip",g_rpc_remote_ip},{"active_miners",std::to_string(active_miners)},{"epoch",std::to_string(epoch)},{"score", sr.available ? std::to_string(static_cast<int>(std::lround(sr.score))) : "Not Available"},{"aggregate_score", sr.available ? std::to_string(static_cast<int>(std::lround(aggregate))) : "Not Available"},{"score_partial", sr.partial ? "true" : "false"},{"score_bandwidth", sr.bandwidth_component},{"score_latency", sr.latency_component},{"score_uptime", sr.uptime_component},{"score_relay", sr.relay_component},{"score_network", sr.network_component},{"score_weights","bandwidth=0.30,latency=0.20,uptime=0.25,relay=0.15,network=0.10"},{"score_formula_version","v2"}});
   });
-  server.register_method("poicapacitysubmit", [anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_challenge_ok, register_verified_anti_sybil_claim](const RpcRequest& req) {
+  server.register_method("poicapacitysubmit", [anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok, register_verified_anti_sybil_claim](const RpcRequest& req) {
     std::string participant = "local";
     if (auto it = req.params.find("participant"); it != req.params.end() && !it->second.empty()) participant = it->second;
     const std::string owner = req.params.count("owner_address") ? req.params.at("owner_address") : std::string{};
@@ -5361,11 +5646,23 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         auto a = anti_sybil->assess_simple(sp, now_sec);
         if (anti_sybil && !anti_sybil_challenge_ok(sp.identity_pubkey_hex)) { phantomx::poi::AntiSybilAssessment ca; ca.allow_contribution=false; ca.risk_score=100; ca.signals.push_back({"challenge_required","verified challenge-response required",150}); a = ca; }
         reject = anti_sybil_reject(req, a, "poicapacitysubmit", sp.node_key, sp.operator_key, sp.network_endpoint);
-        if (!reject) (void)anti_sybil->register_simple(sp, now_sec, !g_rpc_remote_ip.empty());
+        if (!reject) {
+          auto rr = anti_sybil->register_simple(sp, now_sec, !g_rpc_remote_ip.empty());
+          if (!rr.ok()) {
+            reject = anti_sybil_mutation_reject(req, "poicapacitysubmit", sp.node_key, sp.operator_key,
+                                                sp.network_endpoint, rr.error().to_string());
+          }
+        }
       }
-      if (reject) { save_anti_sybil(); return *reject; }
-      save_anti_sybil();
-      if (!sp.identity_pubkey_hex.empty()) register_verified_anti_sybil_claim(participant, owner, sp.identity_pubkey_hex, g_rpc_remote_ip);
+      if (reject) { (void)save_anti_sybil(); return *reject; }
+      if (!save_anti_sybil()) return err(req.id, RpcErrorCode::kInternalError, "anti-sybil state persistence failed");
+      if (!sp.identity_pubkey_hex.empty()) {
+        auto claim = register_verified_anti_sybil_claim(participant, owner, sp.identity_pubkey_hex, g_rpc_remote_ip);
+        if (!claim.ok()) {
+          return err(req.id, RpcErrorCode::kForbidden,
+                     "anti_sybil_rejected: capacity identity claim failed: " + claim.error().to_string());
+        }
+      }
     }
     std::scoped_lock lk(g_poi_mu);
     auto itp = g_poi_participants.find(participant);
@@ -6036,6 +6333,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         if (scored > 0) avg_score = g_poi_avg_score_ema;
 
         const auto target_ms = poi_configured_target_block_interval_ms(avg_score, epoch);
+        const auto last_block_at = g_poi_last_block_at.load();
+        if (last_block_at > 0) {
+          last_produced_ms = std::max(last_produced_ms, last_block_at * static_cast<std::uint64_t>(1000));
+        }
         if (last_produced_ms != 0 && now_ms < last_produced_ms + target_ms) continue;
 
         // Pool-authorized candidate: contribution evidence, epoch, and verifier

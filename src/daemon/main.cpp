@@ -373,6 +373,7 @@ int main(int argc, char* argv[]) {
   anti_sybil_cfg.enforce_collusion_signals = cfg_bool("anti_sybil.enforce_collusion_signals", true);
   anti_sybil_cfg.require_verified_identity_remote = cfg_bool("anti_sybil.require_verified_identity_remote", production_network);
   anti_sybil_cfg.require_full_signed_identity_remote = cfg_bool("anti_sybil.require_full_signed_identity_remote", production_network);
+  anti_sybil_cfg.require_operator_wallet_proof = cfg_bool("anti_sybil.require_operator_wallet_proof", false);
   anti_sybil_cfg.require_challenge_response = cfg_bool("anti_sybil.require_challenge_response", false);
   anti_sybil_cfg.require_operator_policy = cfg_bool("anti_sybil.require_operator_policy", false);
   anti_sybil_cfg.require_bond_or_stake = cfg_bool("anti_sybil.require_bond_or_stake", false);
@@ -401,7 +402,14 @@ int main(int argc, char* argv[]) {
         std::error_code ec;
         std::filesystem::rename(anti_sybil_path, quarantine, ec);
         logger.error("anti_sybil_restore_failed_quarantined", {{"error", rr.error().to_string()}, {"quarantine", quarantine}, {"rename_ok", ec ? "false" : "true"}});
-        // Fail closed for security-sensitive anti-sybil decisions; consensus remains unaffected.
+        // Production must not silently run with lost anti-sybil state: caps,
+        // suspensions, proofs and the audit chain would all reset. Refuse to
+        // start and require an operator to rebuild/recover the registry.
+        if (production_network) {
+          logger.error("anti_sybil_restore_refusing_startup", {{"path", anti_sybil_path}});
+          return 1;
+        }
+        // Regtest/test may continue so consensus work is not blocked.
       } else {
         logger.info("anti_sybil_loaded", {{"path", anti_sybil_path}});
       }

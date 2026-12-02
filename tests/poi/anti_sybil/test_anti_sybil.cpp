@@ -8,6 +8,7 @@
 #include "phantomx/poi/challenge/challenge.hpp"
 #include "phantomx/poi/evidence/evidence.hpp"
 #include "phantomx/poi/identity/identity.hpp"
+#include "phantomx/primitives/bech32m.hpp"
 #include "phantomx/primitives/hash.hpp"
 
 namespace {
@@ -25,6 +26,16 @@ phantomx::poi::NodeIdentity make_identity(const phantomx::crypto::KeyPair& node,
   auto signed_id = phantomx::poi::sign_identity(id, node.sec);
   PHX_EXPECT(signed_id.ok());
   return signed_id.value();
+}
+
+std::string wallet_address_for(const phantomx::crypto::PublicKey& pub) {
+  auto encoded = phantomx::encode_phantomx_address("rphx", 0, pub.bytes);
+  PHX_EXPECT(encoded.ok());
+  return encoded.ok() ? encoded.value() : std::string{};
+}
+
+std::string node_key_hex(const phantomx::poi::NodeIdentity& id) {
+  return phantomx::to_hex(std::span<const std::uint8_t>(id.node_pubkey.data(), id.node_pubkey.size()));
 }
 
 }  // namespace
@@ -184,9 +195,9 @@ PHX_TEST(anti_sybil_audit_ring_buffer) {
   phantomx::poi::AntiSybilConfig cfg;
   cfg.max_audit_events = 2;
   phantomx::poi::AntiSybilRegistry reg(cfg);
-  for (int i = 0; i < 3; ++i) {
+  for (std::uint64_t i = 0; i < std::uint64_t{3}; ++i) {
     phantomx::poi::AntiSybilAuditEvent ev;
-    ev.ts = 100 + i;
+    ev.ts = std::uint64_t{100} + i;
     ev.context = "test";
     ev.node_key = "n" + std::to_string(i);
     ev.decision = "reject";
@@ -332,6 +343,140 @@ PHX_TEST(anti_sybil_restore_tamper_is_atomic) {
   PHX_EXPECT(!target.restore_json(snap).ok());
   PHX_EXPECT(target.has_simple_key("existing"));
   PHX_EXPECT(!target.has_simple_key("original"));
+}
+
+PHX_TEST(anti_sybil_contribution_cap_rejection_is_atomic) {
+  phantomx::poi::AntiSybilConfig cfg;
+  cfg.enforce_contribution_caps = true;
+  cfg.max_contribution_per_node = 5;
+  cfg.max_contribution_per_operator = 100;
+  cfg.max_contribution_per_wallet = 100;
+  cfg.enforce_contribution_window = true;
+  cfg.contribution_window_seconds = 60;
+  cfg.max_contribution_per_window = 10;
+  phantomx::poi::AntiSybilRegistry reg(cfg);
+
+  phantomx::poi::SimpleParticipant participant;
+  participant.node_key = "worker";
+  participant.operator_key = "operator";
+  participant.wallet_address = "wallet";
+  participant.registered_at = 100;
+  PHX_EXPECT(reg.register_simple(participant, 100, false).ok());
+
+  PHX_EXPECT(!reg.record_contribution_by_key("worker", 6, 100).ok());
+  PHX_EXPECT(reg.unsuspend_key("worker").ok());
+  PHX_EXPECT(reg.record_contribution_by_key("worker", 5, 101).ok());
+  PHX_EXPECT(!reg.record_contribution_by_key("worker", 1, 102).ok());
+}
+
+PHX_TEST(anti_sybil_ipv6_endpoint_prefix_groups_by_64) {
+  using R = phantomx::poi::AntiSybilRegistry;
+  // Same /64, whether bracketed with a port or given as a bare literal.
+  PHX_EXPECT(R::endpoint_prefix("2001:db8:1:2::1:8742") ==
+             R::endpoint_prefix("[2001:db8:1:2::abcd]:8742"));
+  PHX_EXPECT(R::endpoint_prefix("2001:db8:1:2::1") ==
+             R::endpoint_prefix("2001:db8:1:2:ffff:ffff:ffff:ffff"));
+  // A different /64 must not collapse into the same bucket.
+  PHX_EXPECT(R::endpoint_prefix("2001:db8:1:2::1") !=
+             R::endpoint_prefix("2001:db8:1:3::1"));
+  // IPv4-mapped IPv6 is grouped by the embedded IPv4 /24.
+  PHX_EXPECT(R::endpoint_prefix("::ffff:192.0.2.10") == "192.0.2.0/24");
+  PHX_EXPECT(R::endpoint_prefix("[::ffff:192.0.2.99]:8742") == "192.0.2.0/24");
+  PHX_EXPECT(R::endpoint_prefix("10.1.2.3:8742") == "10.1.2.0/24");
+  PHX_EXPECT(R::endpoint_prefix("[2001:db8::1]:8742") == "2001:0db8:0000:0000::/64");
+}
+
+PHX_TEST(anti_sybil_operator_wallet_ownership_proof) {
+  auto node = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kNodeIdentity);
+  auto op = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kNodeIdentity);
+  auto wallet = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kWalletSigning);
+  PHX_EXPECT(node.ok() && op.ok() && wallet.ok());
+  auto id = make_identity(node.value(), op.value(), wallet_address_for(wallet.value().pub),
+                          "2001:db8::1:8742", 100);
+
+  auto proof = phantomx::poi::ownership_proof_template(id, wallet.value().pub);
+  auto signed_proof = phantomx::poi::sign_ownership_proof(proof, op.value().sec, wallet.value().sec);
+  PHX_EXPECT(signed_proof.ok());
+  PHX_EXPECT(phantomx::poi::verify_ownership_proof(signed_proof.value()));
+  PHX_EXPECT(phantomx::poi::ownership_proof_binds_identity(signed_proof.value(), id));
+  PHX_EXPECT(phantomx::poi::ownership_proof_fresh(signed_proof.value(), 150));
+
+  phantomx::poi::AntiSybilRegistry reg;
+  PHX_EXPECT(reg.register_identity_with_ownership(id, signed_proof.value(), 100).ok());
+  PHX_EXPECT(reg.has_operator_wallet_proof(node_key_hex(id)));
+
+  // A plain identity registration must not claim ownership.
+  auto node2 = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kNodeIdentity);
+  PHX_EXPECT(node2.ok());
+  auto id2 = make_identity(node2.value(), op.value(), wallet_address_for(wallet.value().pub),
+                           "2001:db8::2:8742", 100);
+  PHX_EXPECT(reg.register_identity(id2, 100).ok());
+  PHX_EXPECT(!reg.has_operator_wallet_proof(node_key_hex(id2)));
+
+  // Any network HRP is accepted when the address payload is the wallet key.
+  auto node3 = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kNodeIdentity);
+  PHX_EXPECT(node3.ok());
+  auto custom_addr = phantomx::encode_phantomx_address("xphx", 0, wallet.value().pub.bytes);
+  PHX_EXPECT(custom_addr.ok());
+  auto id3 = make_identity(node3.value(), op.value(), custom_addr.value(),
+                           "2001:db8::3:8742", 100);
+  auto proof3 = phantomx::poi::ownership_proof_template(id3, wallet.value().pub);
+  auto signed_proof3 = phantomx::poi::sign_ownership_proof(proof3, op.value().sec, wallet.value().sec);
+  PHX_EXPECT(signed_proof3.ok());
+  PHX_EXPECT(phantomx::poi::verify_ownership_proof(signed_proof3.value()));
+}
+
+PHX_TEST(anti_sybil_ownership_proof_tamper_and_binding_rejected) {
+  auto node = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kNodeIdentity);
+  auto op = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kNodeIdentity);
+  auto wallet = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kWalletSigning);
+  PHX_EXPECT(node.ok() && op.ok() && wallet.ok());
+  auto id = make_identity(node.value(), op.value(), wallet_address_for(wallet.value().pub),
+                          "10.0.0.20:8742", 100);
+  auto proof = phantomx::poi::ownership_proof_template(id, wallet.value().pub);
+  auto signed_proof = phantomx::poi::sign_ownership_proof(proof, op.value().sec, wallet.value().sec);
+  PHX_EXPECT(signed_proof.ok());
+
+  auto tampered = signed_proof.value();
+  tampered.wallet_signature[0] ^= 0x01;
+  PHX_EXPECT(!phantomx::poi::verify_ownership_proof(tampered));
+  phantomx::poi::AntiSybilRegistry reg;
+  PHX_EXPECT(!reg.register_identity_with_ownership(id, tampered, 100).ok());
+  PHX_EXPECT(!reg.has_identity(id.node_pubkey));
+
+  // A proof signed for a different nonce must not bind this identity.
+  auto unbound = signed_proof.value();
+  unbound.nonce[0] ^= 0xFF;
+  PHX_EXPECT(!phantomx::poi::ownership_proof_binds_identity(unbound, id));
+  PHX_EXPECT(!reg.register_identity_with_ownership(id, unbound, 100).ok());
+
+  // The wallet address must be derived from the wallet public key.
+  auto mismatched = phantomx::poi::ownership_proof_template(id, wallet.value().pub);
+  mismatched.wallet_address = wallet_address_for(op.value().pub);
+  auto mismatched_signed = phantomx::poi::sign_ownership_proof(
+      mismatched, op.value().sec, wallet.value().sec);
+  PHX_EXPECT(mismatched_signed.ok());
+  PHX_EXPECT(!phantomx::poi::verify_ownership_proof(mismatched_signed.value()));
+}
+
+PHX_TEST(anti_sybil_ownership_proof_snapshot_roundtrip) {
+  auto node = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kNodeIdentity);
+  auto op = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kNodeIdentity);
+  auto wallet = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kWalletSigning);
+  PHX_EXPECT(node.ok() && op.ok() && wallet.ok());
+  auto id = make_identity(node.value(), op.value(), wallet_address_for(wallet.value().pub),
+                          "10.0.0.30:8742", 100);
+  auto proof = phantomx::poi::ownership_proof_template(id, wallet.value().pub);
+  auto signed_proof = phantomx::poi::sign_ownership_proof(proof, op.value().sec, wallet.value().sec);
+  PHX_EXPECT(signed_proof.ok());
+
+  phantomx::poi::AntiSybilRegistry reg;
+  PHX_EXPECT(reg.register_identity_with_ownership(id, signed_proof.value(), 100).ok());
+  phantomx::poi::AntiSybilRegistry restored;
+  PHX_EXPECT(restored.restore_json(reg.snapshot_json()).ok());
+  PHX_EXPECT(restored.has_operator_wallet_proof(node_key_hex(id)));
+  const auto* rec = restored.find(id.node_pubkey);
+  PHX_EXPECT(rec && rec->operator_proven && rec->wallet_proven);
 }
 
 int main() { return phantomx::test::run_all(); }

@@ -1,7 +1,10 @@
 #include "phantomx/poi/anti_sybil/anti_sybil.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <ctime>
+#include <iomanip>
+#include <limits>
 #include <sstream>
 #include <unordered_set>
 
@@ -14,13 +17,171 @@ namespace {
 std::string hex_key(const std::array<std::uint8_t, 32>& pk) {
   return to_hex(std::span<const std::uint8_t>(pk.data(), pk.size()));
 }
+
+std::uint64_t saturating_add(std::uint64_t current, std::uint64_t increment) {
+  if (increment > std::numeric_limits<std::uint64_t>::max() - current) {
+    return std::numeric_limits<std::uint64_t>::max();
+  }
+  return current + increment;
+}
+
+bool exceeds_cap(std::uint64_t current, std::uint64_t increment, std::uint64_t cap) {
+  return current > cap || increment > cap - current;
+}
+
+std::string lower_ascii(std::string value) {
+  std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
+    return static_cast<char>(std::tolower(ch));
+  });
+  return value;
+}
+
+std::string trim_ascii(const std::string& value) {
+  const auto first = value.find_first_not_of(" \t\r\n");
+  if (first == std::string::npos) return {};
+  const auto last = value.find_last_not_of(" \t\r\n");
+  return value.substr(first, last - first + 1);
+}
+
+bool parse_ipv4_host(const std::string& host, std::array<std::uint8_t, 4>& out) {
+  std::size_t start = 0;
+  for (int part = 0; part < 4; ++part) {
+    const auto dot = host.find('.', start);
+    const bool last = part == 3;
+    if (last != (dot == std::string::npos)) return false;
+    const std::string piece = host.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
+    if (piece.empty() || piece.size() > 3) return false;
+    int value = 0;
+    for (const char ch : piece) {
+      if (ch < '0' || ch > '9') return false;
+      value = value * 10 + (ch - '0');
+    }
+    if (value > 255) return false;
+    out[static_cast<std::size_t>(part)] = static_cast<std::uint8_t>(value);
+    start = dot == std::string::npos ? host.size() : dot + 1;
+  }
+  return start == host.size();
+}
+
+bool parse_ipv6_host(const std::string& input, std::array<std::uint16_t, 8>& out) {
+  std::string host = input;
+  // Normalize an embedded IPv4 suffix (e.g. ::ffff:192.0.2.1) to two hextets.
+  if (host.find('.') != std::string::npos) {
+    const auto colon = host.rfind(':');
+    if (colon == std::string::npos) return false;
+    std::array<std::uint8_t, 4> v4{};
+    if (!parse_ipv4_host(host.substr(colon + 1), v4)) return false;
+    const auto high = (static_cast<std::uint16_t>(v4[0]) << 8) | v4[1];
+    const auto low = (static_cast<std::uint16_t>(v4[2]) << 8) | v4[3];
+    std::ostringstream hex_groups;
+    hex_groups << std::hex << high << ':' << low;
+    host = host.substr(0, colon + 1) + hex_groups.str();
+  }
+  const auto double_colon = host.find("::");
+  if (double_colon != std::string::npos && host.find("::", double_colon + 2) != std::string::npos) return false;
+  auto parse_groups = [](const std::string& text, std::vector<std::uint16_t>& groups) -> bool {
+    if (text.empty()) return true;
+    std::size_t start = 0;
+    while (start <= text.size()) {
+      const auto colon = text.find(':', start);
+      const std::string piece = text.substr(start, colon == std::string::npos ? std::string::npos : colon - start);
+      if (piece.empty() || piece.size() > 4) return false;
+      std::uint32_t value = 0;
+      for (const char ch : piece) {
+        int digit = -1;
+        if (ch >= '0' && ch <= '9') digit = ch - '0';
+        else if (ch >= 'a' && ch <= 'f') digit = ch - 'a' + 10;
+        else if (ch >= 'A' && ch <= 'F') digit = ch - 'A' + 10;
+        if (digit < 0) return false;
+        value = (value << 4) | static_cast<std::uint32_t>(digit);
+      }
+      if (value > 0xffffu) return false;
+      groups.push_back(static_cast<std::uint16_t>(value));
+      if (colon == std::string::npos) break;
+      start = colon + 1;
+    }
+    return true;
+  };
+
+  std::vector<std::uint16_t> left;
+  std::vector<std::uint16_t> right;
+  if (double_colon == std::string::npos) {
+    if (!parse_groups(host, left) || left.size() != 8) return false;
+  } else {
+    if (!parse_groups(host.substr(0, double_colon), left) ||
+        !parse_groups(host.substr(double_colon + 2), right) ||
+        left.size() + right.size() >= 8) return false;
+    left.insert(left.end(), 8 - left.size() - right.size(), 0);
+    left.insert(left.end(), right.begin(), right.end());
+  }
+  std::copy(left.begin(), left.end(), out.begin());
+  return true;
+}
+
+std::string host_from_endpoint(const std::string& endpoint) {
+  std::string value = trim_ascii(endpoint);
+  const auto scheme = value.find("://");
+  if (scheme != std::string::npos) value = value.substr(scheme + 3);
+  const auto path = value.find_first_of("/?#");
+  if (path != std::string::npos) value = value.substr(0, path);
+  const auto at = value.rfind('@');
+  if (at != std::string::npos) value = value.substr(at + 1);
+  if (!value.empty() && value.front() == '[') {
+    const auto close = value.find(']');
+    return close == std::string::npos ? value.substr(1) : value.substr(1, close - 1);
+  }
+  const auto first_colon = value.find(':');
+  const auto last_colon = value.rfind(':');
+  if (first_colon == std::string::npos) return value;
+  if (first_colon == last_colon) return value.substr(0, first_colon); // host:port
+  // Multiple colons: either a bare IPv6 literal or an unbracketed IPv6:port.
+  std::array<std::uint16_t, 8> groups{};
+  if (parse_ipv6_host(value, groups)) return value;
+  const auto port_colon = last_colon;
+  if (port_colon != std::string::npos && port_colon + 1 < value.size()) {
+    const std::string port = value.substr(port_colon + 1);
+    const bool numeric_port = !port.empty() && std::all_of(port.begin(), port.end(), [](unsigned char ch) {
+      return ch >= '0' && ch <= '9';
+    });
+    const std::string candidate = value.substr(0, port_colon);
+    if (numeric_port && parse_ipv6_host(candidate, groups)) return candidate;
+  }
+  return value;
+}
 }  // namespace
 
 std::string AntiSybilRegistry::endpoint_prefix(const std::string& endpoint) {
-  // Very simple prefix extraction for diversity signal only; NOT identity.
-  // IPv4: first 3 octets, IPv6/host: first token up to ':' or '.' group.
-  auto colon = endpoint.rfind(':');
-  std::string host = colon == std::string::npos ? endpoint : endpoint.substr(0, colon);
+  // Endpoint/network prefix is a diversity signal only; it is NOT identity.
+  // IPv4 is grouped by /24, IPv6 (including IPv4-mapped) by /64. Normalizing
+  // the host avoids reporting different strings for the same address.
+  std::string host = lower_ascii(host_from_endpoint(endpoint));
+  while (!host.empty() && host.back() == '.') host.pop_back();
+  if (host.empty()) return {};
+
+  std::array<std::uint8_t, 4> v4{};
+  if (parse_ipv4_host(host, v4)) {
+    return std::to_string(v4[0]) + "." + std::to_string(v4[1]) + "." + std::to_string(v4[2]) + ".0/24";
+  }
+
+  std::array<std::uint16_t, 8> v6{};
+  if (parse_ipv6_host(host, v6)) {
+    if (v6[0] == 0 && v6[1] == 0 && v6[2] == 0 && v6[3] == 0 && v6[4] == 0 && v6[5] == 0xffff) {
+      std::array<std::uint8_t, 4> mapped{{
+          static_cast<std::uint8_t>(v6[6] >> 8), static_cast<std::uint8_t>(v6[6] & 0xff),
+          static_cast<std::uint8_t>(v6[7] >> 8), static_cast<std::uint8_t>(v6[7] & 0xff)}};
+      return std::to_string(mapped[0]) + "." + std::to_string(mapped[1]) + "." +
+             std::to_string(mapped[2]) + ".0/24";
+    }
+    std::ostringstream prefix;
+    for (std::size_t i = 0; i < 4; ++i) {
+      if (i != 0) prefix << ':';
+      prefix << std::hex << std::setw(4) << std::setfill('0') << v6[i];
+    }
+    prefix << "::/64";
+    return prefix.str();
+  }
+
+  // Hostname or unrecognized endpoint: keep the old best-effort grouping.
   int dots = 0;
   for (std::size_t i = 0; i < host.size(); ++i) {
     if (host[i] == '.') {
@@ -53,6 +214,49 @@ Result<void> AntiSybilRegistry::register_identity(const NodeIdentity& id, std::u
   return Result<void>{};
 }
 
+Result<void> AntiSybilRegistry::register_identity_with_ownership(const NodeIdentity& id, const OwnershipProof& proof,
+                                                                 std::uint64_t now) {
+  if (!ownership_proof_binds_identity(proof, id)) {
+    return MakeError(ErrorCode::kInvalidArgument, "ownership proof does not bind the identity commitment");
+  }
+  if (!ownership_proof_fresh(proof, now)) {
+    return MakeError(ErrorCode::kInvalidArgument, "ownership proof is not fresh");
+  }
+  if (!verify_ownership_proof(proof)) {
+    return MakeError(ErrorCode::kUnauthorized, "invalid operator or wallet ownership signature");
+  }
+  auto result = register_identity(id, now);
+  if (!result.ok()) return result;
+  auto it = records_.find(hex_key(id.node_pubkey));
+  if (it == records_.end()) return MakeError(ErrorCode::kInternalError, "identity disappeared during registration");
+  it->second.operator_proven = true;
+  it->second.wallet_proven = true;
+  return Result<void>{};
+}
+
+Result<void> AntiSybilRegistry::record_ownership_proof(const std::array<std::uint8_t, 32>& node_pubkey,
+                                                       const OwnershipProof& proof, std::uint64_t now) {
+  auto it = records_.find(hex_key(node_pubkey));
+  if (it == records_.end()) return MakeError(ErrorCode::kNotFound, "identity not found");
+  if (!ownership_proof_binds_identity(proof, it->second.identity)) {
+    return MakeError(ErrorCode::kInvalidArgument, "ownership proof does not bind the identity commitment");
+  }
+  if (!ownership_proof_fresh(proof, now)) {
+    return MakeError(ErrorCode::kInvalidArgument, "ownership proof is not fresh");
+  }
+  if (!verify_ownership_proof(proof)) {
+    return MakeError(ErrorCode::kUnauthorized, "invalid operator or wallet ownership signature");
+  }
+  it->second.operator_proven = true;
+  it->second.wallet_proven = true;
+  return Result<void>{};
+}
+
+bool AntiSybilRegistry::has_operator_wallet_proof(const std::string& node_pubkey_hex) const {
+  auto it = records_.find(lower_ascii(node_pubkey_hex));
+  return it != records_.end() && it->second.operator_proven && it->second.wallet_proven;
+}
+
 Result<void> AntiSybilRegistry::rotate_identity(const IdentityRotation& rotation, const NodeIdentity& new_identity, std::uint64_t now) {
   if (!verify_rotation(rotation)) return MakeError(ErrorCode::kInvalidArgument, "invalid rotation signature");
   if (!verify_identity(new_identity)) return MakeError(ErrorCode::kInvalidArgument, "invalid new identity signature");
@@ -63,6 +267,11 @@ Result<void> AntiSybilRegistry::rotate_identity(const IdentityRotation& rotation
   if (it == records_.end()) return MakeError(ErrorCode::kNotFound, "old identity not found");
   RegistrationRecord rec = it->second;
   rec.identity = new_identity;
+  // The ownership proof is bound to the old identity commitment (node key,
+  // operator key, wallet address, and nonce). A rotated identity must prove
+  // ownership again before it is treated as operator/wallet-proven.
+  rec.operator_proven = false;
+  rec.wallet_proven = false;
   rec.last_seen = now;
   records_.erase(it);
   records_[hex_key(rotation.new_node_pubkey)] = std::move(rec);
@@ -128,7 +337,7 @@ AntiSybilAssessment AntiSybilRegistry::assess(const NodeIdentity& id, std::uint6
 
   std::uint64_t op_units = 0;
   for (const auto& [_, r] : records_) {
-    if (r.identity.operator_pubkey == id.operator_pubkey) op_units += r.contribution_units;
+    if (r.identity.operator_pubkey == id.operator_pubkey) op_units = saturating_add(op_units, r.contribution_units);
   }
   if (op_units > cfg_.max_contribution_per_operator) {
     a.signals.push_back({"contribution_cap_operator", "operator contribution cap exceeded", 65});
@@ -144,6 +353,9 @@ AntiSybilAssessment AntiSybilRegistry::assess(const NodeIdentity& id, std::uint6
 Result<void> AntiSybilRegistry::record_contribution(const std::array<std::uint8_t, 32>& node_pubkey, std::uint64_t units) {
   auto it = records_.find(hex_key(node_pubkey));
   if (it == records_.end()) return MakeError(ErrorCode::kNotFound, "identity not found");
+  if (units > std::numeric_limits<std::uint64_t>::max() - it->second.contribution_units) {
+    return MakeError(ErrorCode::kInvalidArgument, "contribution units overflow");
+  }
   it->second.contribution_units += units;
   return Result<void>{};
 }
@@ -352,8 +564,8 @@ AntiSybilAssessment AntiSybilRegistry::assess_simple(const SimpleParticipant& p,
   std::uint64_t op_units = 0;
   std::uint64_t wallet_units = 0;
   for (const auto& [_, r] : simple_records_) {
-    if (!p.operator_key.empty() && r.participant.operator_key == p.operator_key) op_units += r.contribution_units;
-    if (!p.wallet_address.empty() && r.participant.wallet_address == p.wallet_address) wallet_units += r.contribution_units;
+    if (!p.operator_key.empty() && r.participant.operator_key == p.operator_key) op_units = saturating_add(op_units, r.contribution_units);
+    if (!p.wallet_address.empty() && r.participant.wallet_address == p.wallet_address) wallet_units = saturating_add(wallet_units, r.contribution_units);
   }
   auto it = simple_records_.find(p.node_key);
   if (it != simple_records_.end()) {
@@ -395,23 +607,29 @@ Result<void> AntiSybilRegistry::record_contribution_by_key(const std::string& no
   if (cfg_.require_operator_policy && !r.policy_ok) return MakeError(ErrorCode::kForbidden, "operator policy not satisfied");
   if (cfg_.require_bond_or_stake && !r.bond_or_stake_ok && !has_valid_stake(node_key, now, 0)) return MakeError(ErrorCode::kForbidden, "bond or stake required");
 
+  std::uint64_t window_start = r.contribution_window_start;
+  std::uint64_t window_units = r.contribution_in_window;
   if (cfg_.enforce_contribution_window && cfg_.contribution_window_seconds > 0) {
     if (now == 0) now = static_cast<std::uint64_t>(std::time(nullptr));
-    if (r.contribution_window_start == 0 || now < r.contribution_window_start || (now - r.contribution_window_start) >= cfg_.contribution_window_seconds) {
-      r.contribution_window_start = now;
-      r.contribution_in_window = 0;
+    if (window_start == 0 || now < window_start || (now - window_start) >= cfg_.contribution_window_seconds) {
+      window_start = now;
+      window_units = 0;
     }
-    if (r.contribution_in_window + units > cfg_.max_contribution_per_window) {
+    if (exceeds_cap(window_units, units, cfg_.max_contribution_per_window)) {
       r.quarantined = true;
       r.status_reason = "contribution_window_exceeded";
       return MakeError(ErrorCode::kForbidden, "contribution window exceeded");
     }
-    r.contribution_in_window += units;
   }
 
-  r.contribution_units += units;
+  if (units > std::numeric_limits<std::uint64_t>::max() - r.contribution_units) {
+    r.quarantined = true;
+    r.status_reason = "contribution_units_overflow";
+    return MakeError(ErrorCode::kForbidden, "contribution units overflow");
+  }
+
   if (cfg_.enforce_contribution_caps) {
-    if (r.contribution_units > cfg_.max_contribution_per_node) {
+    if (exceeds_cap(r.contribution_units, units, cfg_.max_contribution_per_node)) {
       r.quarantined = true;
       r.status_reason = "contribution_cap_node";
       return MakeError(ErrorCode::kForbidden, "node contribution cap exceeded");
@@ -419,17 +637,23 @@ Result<void> AntiSybilRegistry::record_contribution_by_key(const std::string& no
     std::uint64_t op_units = 0;
     std::uint64_t wallet_units = 0;
     for (const auto& [_, o] : simple_records_) {
-      if (o.participant.operator_key == r.participant.operator_key) op_units += o.contribution_units;
-      if (!r.participant.wallet_address.empty() && o.participant.wallet_address == r.participant.wallet_address) wallet_units += o.contribution_units;
+      if (o.participant.operator_key == r.participant.operator_key) op_units = saturating_add(op_units, o.contribution_units);
+      if (!r.participant.wallet_address.empty() && o.participant.wallet_address == r.participant.wallet_address) wallet_units = saturating_add(wallet_units, o.contribution_units);
     }
-    if (op_units > cfg_.max_contribution_per_operator) {
+    if (exceeds_cap(op_units, units, cfg_.max_contribution_per_operator)) {
       r.quarantined = true; r.status_reason = "contribution_cap_operator";
       return MakeError(ErrorCode::kForbidden, "operator contribution cap exceeded");
     }
-    if (!r.participant.wallet_address.empty() && wallet_units > cfg_.max_contribution_per_wallet) {
+    if (!r.participant.wallet_address.empty() && exceeds_cap(wallet_units, units, cfg_.max_contribution_per_wallet)) {
       r.quarantined = true; r.status_reason = "contribution_cap_wallet";
       return MakeError(ErrorCode::kForbidden, "wallet contribution cap exceeded");
     }
+  }
+
+  r.contribution_units += units;
+  if (cfg_.enforce_contribution_window && cfg_.contribution_window_seconds > 0) {
+    r.contribution_window_start = window_start;
+    r.contribution_in_window = window_units + units;
   }
   return Result<void>{};
 }
@@ -580,6 +804,8 @@ std::string AntiSybilRegistry::snapshot_json() const {
     json_object_set_new(o, "last_seen", json_integer(static_cast<json_int_t>(r.last_seen)));
     json_object_set_new(o, "contribution_units", json_integer(static_cast<json_int_t>(r.contribution_units)));
     json_object_set_new(o, "suspended", r.suspended ? json_true() : json_false());
+    json_object_set_new(o, "operator_proven", r.operator_proven ? json_true() : json_false());
+    json_object_set_new(o, "wallet_proven", r.wallet_proven ? json_true() : json_false());
     json_array_append_new(full_records, o);
   }
   json_t* audit = json_array();
@@ -730,6 +956,10 @@ Result<void> AntiSybilRegistry::restore_json(const std::string& json_text) {
       rr.contribution_units = gi("contribution_units");
       json_t* sus = json_object_get(o, "suspended");
       rr.suspended = sus && json_is_true(sus);
+      json_t* op_proven = json_object_get(o, "operator_proven");
+      rr.operator_proven = op_proven && json_is_true(op_proven);
+      json_t* w_proven = json_object_get(o, "wallet_proven");
+      rr.wallet_proven = w_proven && json_is_true(w_proven);
       restored_full[gs("node_pubkey")] = std::move(rr);
     }
   }
