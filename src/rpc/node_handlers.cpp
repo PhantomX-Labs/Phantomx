@@ -2904,7 +2904,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"verifier_json", vjson}});
   });
 
-  auto mine_one = [&chain, &mempool, pick_rolling_verifier, network](
+  auto mine_one = [&chain, &mempool, pick_rolling_verifier, network, p2p](
       const std::string& reward_address,
       bool dev_generate = false,
       const PoiAttestedAllocation* allocation = nullptr) -> Result<Hash256Bytes> {
@@ -3094,6 +3094,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       }
       for (const auto& id : stale) mempool.remove(id);
     }
+    if (p2p) (void)p2p->broadcast_block(block);
     return block_hash(block.header);
   };
 
