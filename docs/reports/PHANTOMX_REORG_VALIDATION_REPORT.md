@@ -36,3 +36,30 @@ Phase 7 controlled fork test failed to converge: nodes stayed on divergent forks
 
 ## Security note
 Fix is narrow (broadcast only). No P2P security weakening. Chain reorg requires careful consensus design/review before implementation.
+
+
+## 2026-12-03 RC2 controlled reorg acceptance (PASS)
+
+- Code: `6606680` H2 chainwork fork-choice/reorg engine (D01-D10), deployed to VPS regtest nodes.
+- VPS backup: `/var/backups/phantomx/rc2-predeploy-1796233542.tgz`.
+- Nodes: phantomxd-regtest/regtest1 (18740/18741), regtest config, same RPC token.
+
+### Scenario
+1. Both at h7 `5bfcb1b4b527de02cc979253133ca87e1727f4492417c01e78dee9e82ffb060b`.
+2. Stopped N1. Mined A on N0 -> h8 `4357a380c7e7620b85c5e10028953a9464bb2b11c58ab41ac1602d63982a0c70`.
+3. Started N1 isolated (no connect, PHANTOMX_POI_MASTER_CONF set). N1 stayed h7.
+4. Mined 2 on N1 -> B h9 `52aab329dec60bc9a9311b8a30dfa9df11384771f3ec589720fdd3586f8eb36a`.
+5. Stopped N1, restarted N1 with service (connect 127.0.0.1:18750). Waited 12s.
+
+### Result: PASS
+- N0 final: h9 `52aab329dec60bc9a9311b8a30dfa9df11384771f3ec589720fdd3586f8eb36a`
+- N1 final: h9 `52aab329dec60bc9a9311b8a30dfa9df11384771f3ec589720fdd3586f8eb36a`
+- N0 log: `{"event":"rc2_reorg_attempt","depth":1,"fork_height":7,"old_tip":"4357a380c7e7620b85c5e10028953a9464bb2b11c58ab41ac1602d63982a0c70","new_tip":"52aab329dec60bc9a9311b8a30dfa9df11384771f3ec589720fdd3586f8eb36a"}`
+- N0 log: `{"event":"rc2_reorg_committed","depth":1,"fork_height":7,"disconnected":1,"connected":2}`
+
+### Remaining for full RC2 closure
+- Stake reorg invalidation end-to-end: NOT_RUN in this test.
+- Crash recovery during reorg: unit/logic covered by journal+fail-closed, not crash-injected.
+- Deeper adversarial reorg (max depth boundary, finalized boundary, invalid fork): unit tests pass; VPS adversarial run limited.
+- Mempool reconciliation on reorg: implemented in P2P path; not explicitly asserted in this test.
+- Public testnet/multi-node adversarial: NOT_RUN.

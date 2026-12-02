@@ -222,3 +222,25 @@ Validated: VALID; wrong vout INVALID; wrong amount INVALID; wrong script INVALID
 ## RC2 Decision Gate Cleared (2026-12-03)
 - D04 approved by owner: `existing_poi_bft_finality_metadata_advisory; enforcement=reject_reorg_at_or_below_finalized_height_metadata_per_D05; no_new_finality_feature_until_RC2_consensus_enforcement_implemented`.
 - D01-D10 all APPROVED. Decision gate cleared; no consensus code/schema changes made yet. Phase 2 implementation may proceed only after readiness checklist/design/backup plan completed.
+
+
+## RC2 Controlled Reorg Acceptance (2026-12-03)
+
+- **Code:** `6606680` H2 chainwork fork-choice/reorg engine per D01-D10. Unit tests 194/194 pass; ctest 9/9 pass.
+- **VPS deploy:** RC2 binary deployed to 4 regtest nodes; backup `/var/backups/phantomx/rc2-predeploy-1796233542.tgz`.
+- **Controlled reorg (VPS regtest): PASS.** N0 at h8 A reorged to N1's longer B h9 after reconnect. Logs: `rc2_reorg_attempt depth=1 fork_height=7 ...` and `rc2_reorg_committed depth=1 disconnected=1 connected=2`. Final both nodes: h9 `52aab329dec60bc9a9311b8a30dfa9df11384771f3ec589720fdd3586f8eb36a`.
+- **Not yet complete:** stake reorg invalidation end-to-end NOT_RUN; crash-injection during reorg NOT_RUN; deep adversarial/mempool reconciliation explicit VPS assertion limited; public testnet/multi-node adversarial NOT_RUN.
+
+## Status (post-RC2 acceptance, 2026-12-03)
+- DEVELOPMENT: GO
+- REGTEST: GO
+- RC2_REORG (controlled scenario): PASS
+- RC2_FULL_CLOSURE (stake reorg invalidation, crash injection, adversarial): INCOMPLETE
+- STAKE_REORG_INVALIDATION: NOT_VALIDATED
+- WORM: BLOCKED_EXTERNAL
+- HSM/KMS: BLOCKED_EXTERNAL
+- MANAGED_CA: BLOCKED_EXTERNAL
+- PUBLIC_TESTNET_DEPLOYMENT: NOT_DEPLOYED
+- PUBLIC_TESTNET_ACCEPTANCE: NOT_RUN
+- MAINNET: NO-GO
+- PRODUCTION_READY: NO
