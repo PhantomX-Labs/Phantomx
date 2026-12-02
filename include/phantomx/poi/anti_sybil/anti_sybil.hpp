@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -98,6 +99,19 @@ struct AntiSybilConfig {
   bool require_operator_policy = false;
   bool require_bond_or_stake = false;
   std::string stake_verifier_mode = "none"; // none|attestation|rpc (rpc requires external integration)
+
+  // External audit sink (fail-closed when required).
+  bool audit_sink_enabled = false;
+  bool require_audit_sink = false;
+  std::string audit_sink_url;
+  std::string audit_sink_ca_file;
+  std::string audit_sink_cert_file;
+  std::string audit_sink_key_file;
+  std::string audit_spool_path;
+  std::string audit_state_path;
+  std::uint64_t audit_flush_interval_ms = 1000;
+  std::uint64_t audit_max_retry_ms = 60000;
+  std::size_t audit_spool_max_events = 100000;
 };
 
 struct SimpleParticipant {
@@ -110,9 +124,12 @@ struct SimpleParticipant {
   std::string identity_pubkey_hex; // verified identity pubkey when available
 };
 
+class ExternalAuditSink;
+
 class AntiSybilRegistry {
  public:
-  explicit AntiSybilRegistry(AntiSybilConfig cfg = {}) : cfg_(cfg) {}
+  explicit AntiSybilRegistry(AntiSybilConfig cfg = {});
+  ~AntiSybilRegistry();
 
   [[nodiscard]] Result<void> register_identity(const NodeIdentity& id, std::uint64_t now);
   [[nodiscard]] Result<void> register_identity_with_ownership(const NodeIdentity& id, const OwnershipProof& proof,
@@ -140,11 +157,15 @@ class AntiSybilRegistry {
   [[nodiscard]] bool has_valid_stake(const std::string& node_key, std::uint64_t now, std::uint64_t min_amount_atoms = 0) const;
   [[nodiscard]] bool has_simple_key(const std::string& node_key) const;
   [[nodiscard]] bool has_full_identity(const std::string& node_pubkey_hex) const;
-  void record_audit(const AntiSybilAuditEvent& ev);
+  [[nodiscard]] Result<void> record_audit(const AntiSybilAuditEvent& ev);
   [[nodiscard]] std::vector<AntiSybilAuditEvent> audit_events(std::size_t limit = 50) const;
   [[nodiscard]] std::size_t audit_size() const;
   [[nodiscard]] std::string snapshot_json() const;
   [[nodiscard]] Result<void> restore_json(const std::string& json);
+
+  [[nodiscard]] Result<void> configure_external_audit_sink();
+  void flush_external_audit_sink();
+  [[nodiscard]] bool external_audit_sink_required() const noexcept { return cfg_.audit_sink_enabled && cfg_.require_audit_sink; }
 
   [[nodiscard]] std::size_t size() const noexcept { return records_.size() + simple_records_.size(); }
   [[nodiscard]] const AntiSybilConfig& config() const noexcept { return cfg_; }
@@ -173,6 +194,7 @@ class AntiSybilRegistry {
   std::unordered_map<std::string, SimpleRecord> simple_records_;
   std::unordered_map<std::string, StakeVerificationRecord> stake_records_; // key = node_key
   std::deque<AntiSybilAuditEvent> audit_;
+  std::unique_ptr<ExternalAuditSink> external_audit_sink_;
 };
 
 [[nodiscard]] bool evidence_fresh(std::uint64_t evidence_timestamp, std::uint64_t now, std::uint64_t max_age_seconds);

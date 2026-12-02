@@ -378,6 +378,27 @@ int main(int argc, char* argv[]) {
   anti_sybil_cfg.require_operator_policy = cfg_bool("anti_sybil.require_operator_policy", false);
   anti_sybil_cfg.require_bond_or_stake = cfg_bool("anti_sybil.require_bond_or_stake", false);
   anti_sybil_cfg.stake_verifier_mode = cfg_or("anti_sybil.stake_verifier_mode", "none");
+
+  anti_sybil_cfg.audit_sink_enabled = cfg_bool("anti_sybil.audit_sink_enabled", false);
+  anti_sybil_cfg.require_audit_sink = cfg_bool("anti_sybil.require_audit_sink", false);
+  anti_sybil_cfg.audit_sink_url = cfg_or("anti_sybil.audit_sink_url", "");
+  anti_sybil_cfg.audit_sink_ca_file = cfg_or("anti_sybil.audit_sink_ca_file", "");
+  anti_sybil_cfg.audit_sink_cert_file = cfg_or("anti_sybil.audit_sink_cert_file", "");
+  anti_sybil_cfg.audit_sink_key_file = cfg_or("anti_sybil.audit_sink_key_file", "");
+  anti_sybil_cfg.audit_spool_path = cfg_or("anti_sybil.audit_spool_path", (datadir / "anti_sybil_audit_spool.jsonl").string());
+  anti_sybil_cfg.audit_state_path = cfg_or("anti_sybil.audit_state_path", (datadir / "anti_sybil_audit_state.json").string());
+  try { anti_sybil_cfg.audit_flush_interval_ms = std::max<std::uint64_t>(100, std::stoull(cfg_or("anti_sybil.audit_flush_interval_ms", "1000"))); } catch (...) {}
+  try { anti_sybil_cfg.audit_max_retry_ms = std::max<std::uint64_t>(1000, std::stoull(cfg_or("anti_sybil.audit_max_retry_ms", "60000"))); } catch (...) {}
+  try { anti_sybil_cfg.audit_spool_max_events = std::max<std::size_t>(100, static_cast<std::size_t>(std::stoull(cfg_or("anti_sybil.audit_spool_max_events", "100000")))); } catch (...) {}
+  if (anti_sybil_cfg.require_audit_sink) anti_sybil_cfg.audit_sink_enabled = true;
+  if (production_network && anti_sybil_cfg.audit_sink_enabled) {
+    if (anti_sybil_cfg.audit_sink_url.empty() || anti_sybil_cfg.audit_sink_ca_file.empty() ||
+        anti_sybil_cfg.audit_sink_cert_file.empty() || anti_sybil_cfg.audit_sink_key_file.empty()) {
+      logger.error("security_config_rejected", {{"reason", "anti-sybil audit sink enabled on production requires url/ca/cert/key"}});
+      return 1;
+    }
+  }
+
   if (production_network) {
     if (!anti_sybil_cfg.require_verified_identity_remote || !anti_sybil_cfg.require_full_signed_identity_remote) {
       logger.error("security_config_rejected", {{"reason", "production requires anti_sybil.require_verified_identity_remote=true and anti_sybil.require_full_signed_identity_remote=true"}});
@@ -415,6 +436,16 @@ int main(int argc, char* argv[]) {
       }
     }
   }
+  {
+    auto ar = anti_sybil_registry.configure_external_audit_sink();
+    if (!ar.ok()) {
+      logger.error("anti_sybil_audit_sink_start_failed", {{"error", ar.error().to_string()}});
+      if (anti_sybil_cfg.require_audit_sink) return 1;
+    } else if (anti_sybil_cfg.audit_sink_enabled) {
+      logger.info("anti_sybil_audit_sink_enabled", {{"url", anti_sybil_cfg.audit_sink_url}});
+    }
+  }
+
   phantomx::aggregator::AggregationEngine aggregator;
   std::unique_ptr<phantomx::consensus::BftEngine> bft;
   std::recursive_mutex engine_mu;

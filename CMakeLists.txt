@@ -159,6 +159,7 @@ add_library(phantomx_common
   src/poi/simulator.cpp
   src/poi/identity/identity.cpp
   src/poi/anti_sybil/anti_sybil.cpp
+  src/poi/anti_sybil/audit_sink.cpp
   src/poi/verifier_eligibility.cpp
   src/poi/service.cpp
   src/verifier/registry.cpp

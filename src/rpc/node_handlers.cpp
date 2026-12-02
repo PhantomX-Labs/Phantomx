@@ -898,9 +898,16 @@ void load_poi_master_config() {
   (void)token;
   // Invariant 4: local autoproduce and daemon-state production are removed,
   // not merely disabled. Config keys are accepted for compatibility but never
-  // grant production authority.
+  // grant production authority on production networks. Regtest may explicitly
+  // enable block generation RPC for local validation/smoke workflows.
   g_poi_master.disableBlockGeneration = true;
   g_poi_master.bftBlockCreation = false;
+  if (g_poi_master.network == Network::kRegtest &&
+      values.count("rpc.disable_block_generation") &&
+      !bool_from_conf(values, "rpc.disable_block_generation", true)) {
+    g_poi_master.disableBlockGeneration = false;
+    std::clog << "{\"event\":\"regtest_block_generation_enabled\"}" << std::endl;
+  }
   if (values.count("bft.block_creation_enabled") &&
       bool_from_conf(values, "bft.block_creation_enabled", false)) {
     std::clog << "{\"event\":\"bft_block_creation_override_ignored\"}" << std::endl;
@@ -1349,7 +1356,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       ev.risk_score = a.risk_score;
       ev.signals = codes;
       ev.decision = "reject";
-      anti_sybil->record_audit(ev); // caller must hold anti_sybil_mu
+      auto ar = anti_sybil->record_audit(ev); // caller must hold anti_sybil_mu
+      if (!ar.ok()) {
+        return err(req.id, RpcErrorCode::kInternalError, "anti_sybil_audit_failed: " + ar.error().to_string());
+      }
     }
     return err(req.id, RpcErrorCode::kForbidden,
                "anti_sybil_rejected: " + ctx + " risk_score=" + std::to_string(a.risk_score) +
@@ -1369,7 +1379,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       ev.risk_score = 100;
       ev.signals = "enforcement_failure";
       ev.decision = "reject";
-      anti_sybil->record_audit(ev); // caller must hold anti_sybil_mu
+      auto ar = anti_sybil->record_audit(ev); // caller must hold anti_sybil_mu
+      if (!ar.ok()) {
+        return err(req.id, RpcErrorCode::kInternalError, "anti_sybil_audit_failed: " + ar.error().to_string());
+      }
     }
     return err(req.id, RpcErrorCode::kForbidden,
                "anti_sybil_rejected: " + ctx + " enforcement failed: " + reason);
@@ -3741,8 +3754,9 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
             phantomx::poi::AntiSybilAuditEvent ev;
             ev.ts = now; ev.context = "pool_register_worker"; ev.node_key = wit->second; ev.operator_key = oit->second; ev.endpoint = g_rpc_remote_ip;
             ev.risk_score = 100; ev.signals = "register_simple"; ev.decision = "reject";
-            anti_sybil->record_audit(ev);
-            reject = err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: " + rr.error().to_string());
+            auto ar = anti_sybil->record_audit(ev);
+            if (!ar.ok()) reject = err(req.id, RpcErrorCode::kInternalError, "anti_sybil_audit_failed: " + ar.error().to_string());
+            else reject = err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: " + rr.error().to_string());
           }
         }
       }
@@ -4102,7 +4116,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         ev.ts = now; ev.context = "anti_sybil_register_identity";
         ev.node_key = to_hex_local(id.node_pubkey); ev.operator_key = to_hex_local(id.operator_pubkey); ev.endpoint = id.network_endpoint;
         ev.risk_score = 100; ev.signals = "register_identity"; ev.decision = "reject";
-        anti_sybil->record_audit(ev);
+        auto ar = anti_sybil->record_audit(ev);
+        if (!ar.ok()) return err(req.id, RpcErrorCode::kInternalError, "anti_sybil_audit_failed: " + ar.error().to_string());
       }
     }
     if (!registered) {
@@ -4139,7 +4154,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         ev.ts = now; ev.context = "anti_sybil_verify_identity";
         ev.node_key = to_hex_local(id.node_pubkey); ev.operator_key = to_hex_local(id.operator_pubkey); ev.endpoint = id.network_endpoint;
         ev.risk_score = 100; ev.signals = "identity_unregistered_or_mismatch"; ev.decision = "reject";
-        anti_sybil->record_audit(ev);
+        auto ar = anti_sybil->record_audit(ev);
+        if (!ar.ok()) return err(req.id, RpcErrorCode::kInternalError, "anti_sybil_audit_failed: " + ar.error().to_string());
       }
     }
     if (!verified) {
@@ -4181,7 +4197,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         ev.ts = now; ev.context = "anti_sybil_prove_ownership";
         ev.node_key = to_hex_local(id.node_pubkey); ev.operator_key = to_hex_local(id.operator_pubkey); ev.endpoint = id.network_endpoint;
         ev.risk_score = 100; ev.signals = "ownership_proof"; ev.decision = "reject";
-        anti_sybil->record_audit(ev);
+        auto ar = anti_sybil->record_audit(ev);
+        if (!ar.ok()) return err(req.id, RpcErrorCode::kInternalError, "anti_sybil_audit_failed: " + ar.error().to_string());
       }
     }
     if (!rejection.empty()) {
@@ -4276,7 +4293,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         phantomx::poi::AntiSybilAuditEvent ev;
         ev.ts = rec.verified_at; ev.context = "anti_sybil_set_stake"; ev.node_key = rec.node_key; ev.operator_key = rec.owner;
         ev.risk_score = 0; ev.signals = rec.finality_confirmed ? "stake_recorded" : "stake_unconfirmed"; ev.decision = "recorded";
-        anti_sybil->record_audit(ev);
+        auto ar = anti_sybil->record_audit(ev);
+        if (!ar.ok()) return err(req.id, RpcErrorCode::kInternalError, "anti_sybil_audit_failed: " + ar.error().to_string());
       }
     }
     if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
@@ -4346,7 +4364,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         phantomx::poi::AntiSybilAuditEvent ev;
         ev.ts = static_cast<std::uint64_t>(std::time(nullptr));
         ev.context = "anti_sybil_revoke"; ev.node_key = it->second; ev.risk_score = 100; ev.signals = "revoked"; ev.decision = "reject";
-        anti_sybil->record_audit(ev);
+        auto ar = anti_sybil->record_audit(ev);
+        if (!ar.ok()) return err(req.id, RpcErrorCode::kInternalError, "anti_sybil_audit_failed: " + ar.error().to_string());
       }
     }
     if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
@@ -4387,9 +4406,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         phantomx::poi::AntiSybilAuditEvent ev;
         ev.ts = static_cast<std::uint64_t>(std::time(nullptr));
         ev.context = "pool_record_payout"; ev.node_key = wit->second; ev.risk_score = as.risk_score; ev.signals = codes; ev.decision = "reject";
-        anti_sybil->record_audit(ev);
+        auto ar = anti_sybil->record_audit(ev);
         lk.unlock();
         save_anti_sybil();
+        if (!ar.ok()) return err(req.id, RpcErrorCode::kInternalError, "anti_sybil_audit_failed: " + ar.error().to_string());
         return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: pool_record_payout risk_score=" + std::to_string(as.risk_score) + " signals=" + (codes.empty()?"none":codes));
       }
       if (cfg.max_payout_per_worker_epoch_atoms > 0 || cfg.max_payout_per_operator_epoch_atoms > 0) {
@@ -4424,18 +4444,20 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
           phantomx::poi::AntiSybilAuditEvent ev;
           ev.ts = static_cast<std::uint64_t>(std::time(nullptr));
           ev.context = "pool_record_payout"; ev.node_key = wit->second; ev.risk_score = 100; ev.signals = "payout_worker_epoch_cap"; ev.decision = "reject";
-          anti_sybil->record_audit(ev);
+          auto ar = anti_sybil->record_audit(ev);
           lk.unlock();
           save_anti_sybil();
+          if (!ar.ok()) return err(req.id, RpcErrorCode::kInternalError, "anti_sybil_audit_failed: " + ar.error().to_string());
           return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: payout worker epoch cap exceeded");
         }
         if (cfg.max_payout_per_operator_epoch_atoms > 0 && operator_total > cfg.max_payout_per_operator_epoch_atoms) {
           phantomx::poi::AntiSybilAuditEvent ev;
           ev.ts = static_cast<std::uint64_t>(std::time(nullptr));
           ev.context = "pool_record_payout"; ev.node_key = wit->second; ev.operator_key = operator_id_hex; ev.risk_score = 100; ev.signals = "payout_operator_epoch_cap"; ev.decision = "reject";
-          anti_sybil->record_audit(ev);
+          auto ar = anti_sybil->record_audit(ev);
           lk.unlock();
           save_anti_sybil();
+          if (!ar.ok()) return err(req.id, RpcErrorCode::kInternalError, "anti_sybil_audit_failed: " + ar.error().to_string());
           return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: payout operator epoch cap exceeded");
         }
       }
@@ -5297,8 +5319,9 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
             phantomx::poi::AntiSybilAuditEvent ev;
             ev.ts = now; ev.context = "startpoi"; ev.node_key = participant; ev.operator_key = owner.empty() ? participant : owner; ev.endpoint = g_rpc_remote_ip;
             ev.risk_score = 100; ev.signals = "register_simple"; ev.decision = "reject";
-            anti_sybil->record_audit(ev);
-            reject = err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: " + rr.error().to_string());
+            auto ar = anti_sybil->record_audit(ev);
+            if (!ar.ok()) reject = err(req.id, RpcErrorCode::kInternalError, "anti_sybil_audit_failed: " + ar.error().to_string());
+            else reject = err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: " + rr.error().to_string());
           }
         }
       }
@@ -5502,7 +5525,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       std::scoped_lock lk(*anti_sybil_mu);
       phantomx::poi::AntiSybilAuditEvent ev;
       ev.ts = now; ev.context = "poi_challenge_verify"; ev.node_key = itpk->second; ev.risk_score = 0; ev.signals = "challenge_verified"; ev.decision = "allow";
-      anti_sybil->record_audit(ev);
+      auto ar = anti_sybil->record_audit(ev);
+      if (!ar.ok()) return err(req.id, RpcErrorCode::kInternalError, "anti_sybil_audit_failed: " + ar.error().to_string());
     }
     if (!save_anti_sybil()) return err(req.id, RpcErrorCode::kInternalError, "anti-sybil state persistence failed");
     return ok(req.id, {{"status","verified"},{"identity_pubkey",itpk->second},{"nonce",itn->second}});

@@ -1,4 +1,5 @@
 #include "phantomx/poi/anti_sybil/anti_sybil.hpp"
+#include "phantomx/poi/anti_sybil/audit_sink.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -742,15 +743,53 @@ bool AntiSybilRegistry::has_full_identity(const std::string& node_pubkey_hex) co
   return records_.find(node_pubkey_hex) != records_.end();
 }
 
-void AntiSybilRegistry::record_audit(const AntiSybilAuditEvent& ev) {
+AntiSybilRegistry::AntiSybilRegistry(AntiSybilConfig cfg) : cfg_(std::move(cfg)) {}
+
+AntiSybilRegistry::~AntiSybilRegistry() {
+  if (external_audit_sink_) external_audit_sink_->stop();
+}
+
+Result<void> AntiSybilRegistry::configure_external_audit_sink() {
+  if (!cfg_.audit_sink_enabled) return Result<void>{};
+  ExternalAuditSinkConfig sc;
+  sc.enabled = cfg_.audit_sink_enabled;
+  sc.required = cfg_.require_audit_sink;
+  sc.url = cfg_.audit_sink_url;
+  sc.ca_file = cfg_.audit_sink_ca_file;
+  sc.cert_file = cfg_.audit_sink_cert_file;
+  sc.key_file = cfg_.audit_sink_key_file;
+  sc.spool_path = cfg_.audit_spool_path;
+  sc.state_path = cfg_.audit_state_path;
+  sc.flush_interval_ms = cfg_.audit_flush_interval_ms;
+  sc.max_retry_ms = cfg_.audit_max_retry_ms;
+  sc.max_spool_events = cfg_.audit_spool_max_events;
+  sc.source = "phantomxd-anti-sybil";
+  external_audit_sink_ = std::make_unique<ExternalAuditSink>(std::move(sc));
+  return external_audit_sink_->start();
+}
+
+void AntiSybilRegistry::flush_external_audit_sink() {
+  if (external_audit_sink_) external_audit_sink_->flush();
+}
+
+Result<void> AntiSybilRegistry::record_audit(const AntiSybilAuditEvent& ev) {
   AntiSybilAuditEvent e = ev;
   e.seq = audit_.empty() ? 1 : (audit_.back().seq + 1);
   e.prev_hash = audit_.empty() ? std::string(64, '0') : audit_.back().event_hash;
   const std::string material = std::to_string(e.seq) + "|" + std::to_string(e.ts) + "|" + e.context + "|" + e.node_key + "|" + e.operator_key + "|" + e.endpoint + "|" + std::to_string(e.risk_score) + "|" + e.signals + "|" + e.decision + "|" + e.prev_hash;
   const auto h = sha256d(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(material.data()), material.size()));
   e.event_hash = to_hex(std::span<const std::uint8_t>(h.data(), h.size()));
+
+  if (external_audit_sink_ && cfg_.audit_sink_enabled) {
+    auto enq = external_audit_sink_->enqueue(e);
+    if (!enq.ok() && cfg_.require_audit_sink) {
+      return enq;
+    }
+  }
+
   audit_.push_back(std::move(e));
   while (audit_.size() > cfg_.max_audit_events) audit_.pop_front();
+  return Result<void>{};
 }
 
 std::vector<AntiSybilAuditEvent> AntiSybilRegistry::audit_events(std::size_t limit) const {
