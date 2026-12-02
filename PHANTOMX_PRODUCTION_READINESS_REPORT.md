@@ -203,3 +203,8 @@ Validated: VALID; wrong vout INVALID; wrong amount INVALID; wrong script INVALID
 - **No code/consensus/schema change made.**
 - Findings: fork-choice not implemented; BlockIndexEntry has no chainwork; finality is partially enforced (disconnect_block checks finalized_height metadata) but largely metadata/RPC reporting; getfinalityinfo is reporting; stake verifier finality is policy-dependent on RPC.
 - RC2 remains **BLOCKED_PENDING_OWNER_DECISION** on fork-choice rule, deterministic tie-break, max reorg depth, finality boundary/enforcement, migration/rollout.
+
+## RC2 Consensus Decision Gate (2026-12-03, docs only)
+- Added `PHANTOMX_RC2_OWNER_DECISIONS.md` (H1/H2/H3 specs, D01-D10 decision matrix, PENDING_OWNER_APPROVAL) and `PHANTOMX_RC2_PHASE2_READINESS.md` (NOT_READY gate checklist).
+- No consensus/fork-choice/schema/chain behavior changes made.
+- Phase 2 implementation remains blocked until D01-D10 explicitly owner-approved.
