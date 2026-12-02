@@ -53,6 +53,14 @@ struct BlockUndoData {
   std::vector<UndoEntry> spent;
 };
 
+struct ReorgResult {
+  bool reorged = false;
+  std::vector<Hash256Bytes> disconnected;
+  std::vector<Hash256Bytes> connected;
+  std::uint32_t fork_height = 0;
+  std::string reason;
+};
+
 class ChainDatabase {
  public:
   ChainDatabase() = default;
@@ -73,8 +81,11 @@ class ChainDatabase {
 
   // Validation/apply/disconnect
   [[nodiscard]] Result<void> validate_block(const Block& block) const;
+  [[nodiscard]] Result<void> validate_block_structure(const Block& block) const;
   [[nodiscard]] Result<void> apply_block(const Block& block);
   [[nodiscard]] Result<void> disconnect_block(const Hash256Bytes& hash, bool allow_finalized = false);
+  [[nodiscard]] Result<ReorgResult> consider_block_for_reorg(const Block& block);
+  static constexpr std::uint32_t kMaxReorgDepth = 100; // D03
 
   // State
   [[nodiscard]] Result<std::optional<ChainTip>> tip() const;
@@ -207,6 +218,8 @@ class ChainDatabase {
   [[nodiscard]] Result<void> apply_genesis_if_needed();
   [[nodiscard]] Result<void> migrate_chainwork_if_needed();
   [[nodiscard]] Result<void> apply_block_internal(const Block& block);
+  [[nodiscard]] Result<void> disconnect_tip_in_tx(const Hash256Bytes& hash, bool allow_finalized = false);
+  [[nodiscard]] Result<void> connect_block_in_tx(const Block& block);
   [[nodiscard]] Result<void> trigger_resync(std::string_view reason);
   [[nodiscard]] bool resync_required_unlocked() const;
   [[nodiscard]] bool resync_allows_block_unlocked(const Block& block) const;

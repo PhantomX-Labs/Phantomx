@@ -491,18 +491,8 @@ void P2PNode::handle_message(PeerPtr peer, const Message& msg) {
       const bool is_bft_block = msg.type == MessageType::kBftBlock;
       auto blk = deserialize_block(msg.payload);
       if (!blk.ok()) { score_peer(peer, kScoreInvalidMessage, true, false, false); return; }
-      // During a checkpoint resync only the contiguous tip extension is
-      // accepted; stale locator/history blocks are ignored until replay
-      // reaches the trusted checkpoint heights.
       const auto allowed = chain_->resync_allows_block(blk.value());
       if (!allowed.ok() || !allowed.value()) return;
-      auto apply_imported_block = [&]() {
-        auto applied = chain_->apply_block(blk.value());
-        if (!applied.ok()) {
-          const auto required = chain_->resync_required();
-          if (required.ok() && required.value() && mempool_) mempool_->clear();
-        }
-      };
       {
         std::scoped_lock lock(mu_);
         if (blk.value().header.height > peer->info.observed_height) {
@@ -511,18 +501,48 @@ void P2PNode::handle_message(PeerPtr peer, const Message& msg) {
       }
       const auto h = block_hash(blk.value().header);
       if (!seen_or_mark(h)) { score_peer(peer, kScoreGoodMessage); return; }
-      auto r = chain_->write_block(blk.value());
-      if (r.ok()) {
-        // BFT blocks are persisted but stay unapplied until a finality
-        // certificate is observed; ordinary blocks extend the tip immediately.
-        auto tip = chain_->tip();
-        if (tip.ok() && tip.value().has_value()) {
-          if (!is_bft_block && blk.value().header.prev_hash == tip.value()->hash && blk.value().header.height == tip.value()->height + 1) {
-            apply_imported_block();
+
+      bool block_ok = false;
+      if (is_bft_block) {
+        auto r = chain_->write_block(blk.value());
+        block_ok = r.ok();
+        if (!block_ok) score_peer(peer, kScoreInvalidMessage, true, false, false);
+      } else {
+        auto rr = chain_->consider_block_for_reorg(blk.value());
+        if (!rr.ok()) {
+          const auto required = chain_->resync_required();
+          if (required.ok() && required.value() && mempool_) mempool_->clear();
+          // Invalid block: penalize. Orphan/fork stored as non-better is ok (rr would be ok).
+          if (rr.error().code() == ErrorCode::kInvalidArgument || rr.error().code() == ErrorCode::kParseError) {
+            score_peer(peer, kScoreInvalidMessage, true, false, false);
           }
-        } else if (!is_bft_block && blk.value().header.height == 0) {
-          apply_imported_block();
+          block_ok = false;
+        } else {
+          block_ok = true;
+          if (rr.value().reorged && mempool_) {
+            // RC2 mempool reconciliation: remove txs in connected blocks, re-add txs from disconnected blocks.
+            for (const auto& ch : rr.value().connected) {
+              auto cb = chain_->read_block(ch);
+              if (!cb.ok()) continue;
+              for (size_t ti = 1; ti < cb.value().transactions.size(); ++ti) {
+                mempool_->remove(txid(cb.value().transactions[ti]));
+              }
+            }
+            auto utxos_r = chain_->load_utxo_set();
+            if (utxos_r.ok()) {
+              for (auto it = rr.value().disconnected.rbegin(); it != rr.value().disconnected.rend(); ++it) {
+                auto dbk = chain_->read_block(*it);
+                if (!dbk.ok()) continue;
+                for (size_t ti = 1; ti < dbk.value().transactions.size(); ++ti) {
+                  (void)mempool_->add(dbk.value().transactions[ti], utxos_r.value(), true, 0xFFFFFFFFu);
+                }
+              }
+            }
+          }
         }
+      }
+
+      if (block_ok) {
         score_peer(peer, kScoreGoodMessage);
         std::vector<InventoryItem> inv{{InventoryType::kBlock, h}};
         auto out = is_bft_block
@@ -533,8 +553,6 @@ void P2PNode::handle_message(PeerPtr peer, const Message& msg) {
           if (id == peer->id || p->info.state != PeerState::kReady) continue;
           (void)send_message(p, out);
         }
-      } else {
-        score_peer(peer, kScoreInvalidMessage, true, false, false);
       }
       break;
     }

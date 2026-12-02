@@ -25,6 +25,8 @@
 #include "phantomx/utxo/commitment.hpp"
 #include "phantomx/utxo/validation.hpp"
 
+#include <iostream>
+
 namespace phantomx::blockchain {
 namespace {
 
@@ -599,20 +601,12 @@ Result<std::optional<Hash256Bytes>> ChainDatabase::get_hash_by_height(std::uint3
   auto h = hash_from_hex(st.value().column_text(0)); if (!h.ok()) return h.error();
   return std::optional<Hash256Bytes>{h.value()};
 }
-Result<void> ChainDatabase::validate_block(const Block& block) const {
+Result<void> ChainDatabase::validate_block_structure(const Block& block) const {
   std::scoped_lock lk(*mu_);
   if (block.transactions.empty()) return MakeError(ErrorCode::kInvalidArgument, "missing_block");
-  auto current_tip = tip();
-  if (!current_tip.ok()) return current_tip.error();
-  if (current_tip.value().has_value()) {
-    if (block.header.prev_hash != current_tip.value()->hash) return MakeError(ErrorCode::kInvalidArgument, "bad_prev_hash");
-    if (block.header.height != current_tip.value()->height + 1) return MakeError(ErrorCode::kInvalidArgument, "bad_height");
-    if (block.header.timestamp <  current_tip.value()->height /* deterministic lower-bound guard */) return MakeError(ErrorCode::kInvalidArgument, "bad_timestamp");
-  }
   if (block.transactions[0].kind != kTxKindCoinbase) return MakeError(ErrorCode::kInvalidArgument, "bad_coinbase");
   if (block.transactions[0].inputs.empty() || block.transactions[0].inputs[0].prevout.vout != 0xffffffffu)
     return MakeError(ErrorCode::kInvalidArgument, "bad_coinbase");
-  // Consensus rule: generatetoaddress/dev coinbase marker is allowed only up to height 100.
   if (block.header.height > 100) {
     const auto& ss = block.transactions[0].inputs[0].script_sig;
     const std::string prefix = "PhantomX-";
@@ -620,7 +614,6 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
       return MakeError(ErrorCode::kInvalidArgument, "generatetoaddress not allowed above height 100");
     }
   }
-
   std::vector<Hash256Bytes> txids;
   txids.reserve(block.transactions.size());
   for (const auto& tx : block.transactions) {
@@ -630,9 +623,20 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
   }
   const auto mr = merkle_root(std::move(txids));
   if (mr != block.header.merkle_root) return MakeError(ErrorCode::kInvalidArgument, "bad_merkle");
+  return Result<void>{};
+}
 
-  // Contextual validation against current UTXO set for active tip's child only is handled by apply path.
-  // For explicit validation, we check txs against current utxos.
+Result<void> ChainDatabase::validate_block(const Block& block) const {
+  std::scoped_lock lk(*mu_);
+  auto s = validate_block_structure(block);
+  if (!s.ok()) return s;
+  auto current_tip = tip();
+  if (!current_tip.ok()) return current_tip.error();
+  if (current_tip.value().has_value()) {
+    if (block.header.prev_hash != current_tip.value()->hash) return MakeError(ErrorCode::kInvalidArgument, "bad_prev_hash");
+    if (block.header.height != current_tip.value()->height + 1) return MakeError(ErrorCode::kInvalidArgument, "bad_height");
+    if (block.header.timestamp <  current_tip.value()->height /* deterministic lower-bound guard */) return MakeError(ErrorCode::kInvalidArgument, "bad_timestamp");
+  }
   auto utxos_r = load_utxo_set();
   if (!utxos_r.ok()) return utxos_r.error();
   const auto& utxos = utxos_r.value();
@@ -672,116 +676,8 @@ Result<BlockUndoData> ChainDatabase::build_undo(const Block& block) const {
   return undo;
 }
 
-Result<void> ChainDatabase::apply_block_internal(const Block& block) {
-  std::scoped_lock lk(*mu_);
-  const auto hash = block_hash(block.header);
-  auto existing = get_block_index(hash);
-  if (!existing.ok()) return existing.error();
-
-  // Validate structural and contextual
-  auto val = validate_block(block);
-  if (!val.ok()) return val;
-
-  // Ensure parent is current tip or genesis
-  auto tip_r = tip();
-  if (!tip_r.ok()) return tip_r.error();
-  if (tip_r.value().has_value()) {
-    if (block.header.prev_hash != tip_r.value()->hash) return MakeError(ErrorCode::kInvalidArgument, "block prev_hash does not match tip");
-    if (block.header.height != tip_r.value()->height + 1) return MakeError(ErrorCode::kInvalidArgument, "block height mismatch");
-  } else {
-    // only genesis allowed
-    bool is_genesis = block.header.height == 0 && std::all_of(block.header.prev_hash.begin(), block.header.prev_hash.end(), [](std::uint8_t b){return b==0;});
-    if (!is_genesis) return MakeError(ErrorCode::kInvalidArgument, "first applied block must be genesis");
-  }
-
-  // H2 chainwork: parent_chainwork + work(block.bits)
-  consensus::ChainWork parent_work = consensus::ChainWork::zero();
-  if (tip_r.value().has_value()) {
-    auto prev_idx = get_block_index(block.header.prev_hash);
-    if (!prev_idx.ok()) return prev_idx.error();
-    if (prev_idx.value().has_value()) parent_work = prev_idx.value()->chainwork;
-  }
-  auto block_work = consensus::work_from_compact_bits(block.header.bits);
-  if (!block_work.ok()) return block_work.error();
-  auto total_work = consensus::chainwork_add(parent_work, block_work.value());
-  if (!total_work.ok()) return total_work.error();
-
-  auto undo_r = build_undo(block);
-  if (!undo_r.ok()) return undo_r.error();
-  auto undo_blob = encode_undo(undo_r.value());
-
-  db::TransactionGuard tx(db_);
-  auto begin = tx.begin(); if (!begin.ok()) return begin;
-
-  if (!existing.value().has_value()) {
-    auto w = write_block(block); if (!w.ok()) { tx.rollback(); return w; }
-  }
-
-  // Mark active + chainwork
-  auto st_active = db_.prepare("UPDATE blocks SET active=1, chainwork=? WHERE hash=?;");
-  if (!st_active.ok()) { tx.rollback(); return st_active.error(); }
-  auto ba_cw = st_active.value().bind_text(1, total_work.value().hex()); if (!ba_cw.ok()) { tx.rollback(); return ba_cw; }
-  auto ba = st_active.value().bind_text(2, hex_hash(hash)); if (!ba.ok()) { tx.rollback(); return ba; }
-  auto ea = st_active.value().execute(); if (!ea.ok()) { tx.rollback(); return ea; }
-
-  // Spend inputs
-  for (std::size_t i = 1; i < block.transactions.size(); ++i) {
-    for (const auto& in : block.transactions[i].inputs) {
-      auto st = db_.prepare("DELETE FROM utxos WHERE txid=? AND vout=?;");
-      if (!st.ok()) { tx.rollback(); return st.error(); }
-      auto b1 = st.value().bind_text(1, hex_hash(in.prevout.txid)); if (!b1.ok()) { tx.rollback(); return b1; }
-      auto b2 = st.value().bind_u32(2, in.prevout.vout); if (!b2.ok()) { tx.rollback(); return b2; }
-      auto ex = st.value().execute(); if (!ex.ok()) { tx.rollback(); return ex; }
-    }
-  }
-
-  // Add outputs
-  for (const auto& txobj : block.transactions) {
-    const auto tid = txid(txobj);
-    for (std::uint32_t vout = 0; vout < txobj.outputs.size(); ++vout) {
-      const auto& out = txobj.outputs[vout];
-      auto st = db_.prepare("INSERT OR REPLACE INTO utxos(txid,vout,amount,coinbase,height,script_pubkey) VALUES(?,?,?,?,?,?);");
-      if (!st.ok()) { tx.rollback(); return st.error(); }
-      auto b1 = st.value().bind_text(1, hex_hash(tid)); if (!b1.ok()) { tx.rollback(); return b1; }
-      auto b2 = st.value().bind_u32(2, vout); if (!b2.ok()) { tx.rollback(); return b2; }
-      auto b3 = st.value().bind_u64(3, out.amount_atoms); if (!b3.ok()) { tx.rollback(); return b3; }
-      auto b4 = st.value().bind_int(4, txobj.kind == kTxKindCoinbase ? 1 : 0); if (!b4.ok()) { tx.rollback(); return b4; }
-      auto b5 = st.value().bind_u32(5, block.header.height); if (!b5.ok()) { tx.rollback(); return b5; }
-      auto b6 = st.value().bind_blob(6, out.script_pubkey); if (!b6.ok()) { tx.rollback(); return b6; }
-      auto ex = st.value().execute(); if (!ex.ok()) { tx.rollback(); return ex; }
-    }
-  }
-
-  // Tx index
-  for (std::uint32_t i = 0; i < block.transactions.size(); ++i) {
-    const auto tid = txid(block.transactions[i]);
-    auto st = db_.prepare("INSERT OR REPLACE INTO tx_index(txid,block_hash,tx_index) VALUES(?,?,?);");
-    if (!st.ok()) { tx.rollback(); return st.error(); }
-    auto b1 = st.value().bind_text(1, hex_hash(tid)); if (!b1.ok()) { tx.rollback(); return b1; }
-    auto b2 = st.value().bind_text(2, hex_hash(hash)); if (!b2.ok()) { tx.rollback(); return b2; }
-    auto b3 = st.value().bind_u32(3, i); if (!b3.ok()) { tx.rollback(); return b3; }
-    auto ex = st.value().execute(); if (!ex.ok()) { tx.rollback(); return ex; }
-  }
-
-  // Undo data
-  auto st_undo = db_.prepare("INSERT OR REPLACE INTO undo(block_hash,undo_blob) VALUES(?,?);");
-  if (!st_undo.ok()) { tx.rollback(); return st_undo.error(); }
-  auto u1 = st_undo.value().bind_text(1, hex_hash(hash)); if (!u1.ok()) { tx.rollback(); return u1; }
-  auto u2 = st_undo.value().bind_blob(2, undo_blob); if (!u2.ok()) { tx.rollback(); return u2; }
-  auto ue = st_undo.value().execute(); if (!ue.ok()) { tx.rollback(); return ue; }
-
-  auto sm1 = set_metadata("tip_hash", hex_hash(hash)); if (!sm1.ok()) { tx.rollback(); return sm1; }
-  auto sm2 = set_metadata("tip_height", std::to_string(block.header.height)); if (!sm2.ok()) { tx.rollback(); return sm2; }
-
-  auto c = tx.commit(); if (!c.ok()) return c;
-  return Result<void>{};
-}
-
-Result<void> ChainDatabase::disconnect_block(const Hash256Bytes& hash, bool allow_finalized) {
-  std::scoped_lock lk(*mu_);
-  if (resync_required_unlocked()) {
-    return MakeError(ErrorCode::kForbidden, "resync_required: checkpoint mismatch; full resync from genesis pending");
-  }
+// RC2 H2/D03/D04/D05. Assumes mu_ held. Must be called inside caller DB transaction.
+Result<void> ChainDatabase::disconnect_tip_in_tx(const Hash256Bytes& hash, bool allow_finalized) {
   auto tip_r = tip();
   if (!tip_r.ok()) return tip_r.error();
   if (!tip_r.value().has_value()) return MakeError(ErrorCode::kInvalidArgument, "no tip to disconnect");
@@ -810,57 +706,335 @@ Result<void> ChainDatabase::disconnect_block(const Hash256Bytes& hash, bool allo
   if (!undo_r.ok()) return undo_r.error();
   const auto& undo = undo_r.value();
 
-  db::TransactionGuard tx(db_);
-  auto begin = tx.begin(); if (!begin.ok()) return begin;
-
-  // Remove outputs created by this block
   for (const auto& txobj : block.transactions) {
     const auto tid = txid(txobj);
     for (std::uint32_t vout = 0; vout < txobj.outputs.size(); ++vout) {
       auto st = db_.prepare("DELETE FROM utxos WHERE txid=? AND vout=?;");
-      if (!st.ok()) { tx.rollback(); return st.error(); }
-      auto b1 = st.value().bind_text(1, hex_hash(tid)); if (!b1.ok()) { tx.rollback(); return b1; }
-      auto b2 = st.value().bind_u32(2, vout); if (!b2.ok()) { tx.rollback(); return b2; }
-      auto ex = st.value().execute(); if (!ex.ok()) { tx.rollback(); return ex; }
+      if (!st.ok()) return st.error();
+      auto b1 = st.value().bind_text(1, hex_hash(tid)); if (!b1.ok()) return b1;
+      auto b2 = st.value().bind_u32(2, vout); if (!b2.ok()) return b2;
+      auto ex = st.value().execute(); if (!ex.ok()) return ex;
+    }
+  }
+  for (const auto& e : undo.spent) {
+    auto st = db_.prepare("INSERT OR REPLACE INTO utxos(txid,vout,amount,coinbase,height,script_pubkey) VALUES(?,?,?,?,?,?);");
+    if (!st.ok()) return st.error();
+    auto b1 = st.value().bind_text(1, hex_hash(e.outpoint.txid)); if (!b1.ok()) return b1;
+    auto b2 = st.value().bind_u32(2, e.outpoint.vout); if (!b2.ok()) return b2;
+    auto b3 = st.value().bind_u64(3, e.utxo.amount_atoms); if (!b3.ok()) return b3;
+    auto b4 = st.value().bind_int(4, e.utxo.coinbase ? 1 : 0); if (!b4.ok()) return b4;
+    auto b5 = st.value().bind_u32(5, e.utxo.height); if (!b5.ok()) return b5;
+    auto b6 = st.value().bind_blob(6, e.utxo.script_pubkey); if (!b6.ok()) return b6;
+    auto ex = st.value().execute(); if (!ex.ok()) return ex;
+  }
+  auto st_del_tx = db_.prepare("DELETE FROM tx_index WHERE block_hash=?;");
+  if (!st_del_tx.ok()) return st_del_tx.error();
+  auto dt1 = st_del_tx.value().bind_text(1, hex_hash(hash)); if (!dt1.ok()) return dt1;
+  auto dte = st_del_tx.value().execute(); if (!dte.ok()) return dte;
+  auto st_inactive = db_.prepare("UPDATE blocks SET active=0 WHERE hash=?;");
+  if (!st_inactive.ok()) return st_inactive.error();
+  auto ia = st_inactive.value().bind_text(1, hex_hash(hash)); if (!ia.ok()) return ia;
+  auto ie = st_inactive.value().execute(); if (!ie.ok()) return ie;
+  if (block.header.height == 0) {
+    auto d1 = db_.exec("DELETE FROM metadata WHERE key='tip_hash';"); if (!d1.ok()) return d1;
+    auto d2 = db_.exec("DELETE FROM metadata WHERE key='tip_height';"); if (!d2.ok()) return d2;
+  } else {
+    auto sm1 = set_metadata("tip_hash", hex_hash(block.header.prev_hash)); if (!sm1.ok()) return sm1;
+    auto sm2 = set_metadata("tip_height", std::to_string(block.header.height - 1)); if (!sm2.ok()) return sm2;
+  }
+  return Result<void>{};
+}
+
+Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
+  const auto hash = block_hash(block.header);
+  auto existing = get_block_index(hash);
+  if (!existing.ok()) return existing.error();
+
+  auto tip_r = tip();
+  if (!tip_r.ok()) return tip_r.error();
+  if (tip_r.value().has_value()) {
+    if (block.header.prev_hash != tip_r.value()->hash) return MakeError(ErrorCode::kInvalidArgument, "block prev_hash does not match tip");
+    if (block.header.height != tip_r.value()->height + 1) return MakeError(ErrorCode::kInvalidArgument, "block height mismatch");
+  } else {
+    bool is_genesis = block.header.height == 0 && std::all_of(block.header.prev_hash.begin(), block.header.prev_hash.end(), [](std::uint8_t b){return b==0;});
+    if (!is_genesis) return MakeError(ErrorCode::kInvalidArgument, "first applied block must be genesis");
+  }
+
+  auto s = validate_block_structure(block);
+  if (!s.ok()) return s;
+
+  auto utxos_r = load_utxo_set();
+  if (!utxos_r.ok()) return utxos_r.error();
+  const auto& utxos = utxos_r.value();
+  std::uint64_t fees = 0;
+  for (std::size_t i = 1; i < block.transactions.size(); ++i) {
+    auto v = validate_transaction(block.transactions[i], utxos, true, block.header.height);
+    if (!v.ok) return v.error;
+    if (UINT64_MAX - fees < v.fee_atoms) return MakeError(ErrorCode::kInvalidArgument, "fee overflow");
+    fees += v.fee_atoms;
+  }
+
+  consensus::ChainWork parent_work = consensus::ChainWork::zero();
+  if (tip_r.value().has_value()) {
+    auto prev_idx = get_block_index(block.header.prev_hash);
+    if (!prev_idx.ok()) return prev_idx.error();
+    if (prev_idx.value().has_value()) parent_work = prev_idx.value()->chainwork;
+  }
+  auto block_work = consensus::work_from_compact_bits(block.header.bits);
+  if (!block_work.ok()) return block_work.error();
+  auto total_work = consensus::chainwork_add(parent_work, block_work.value());
+  if (!total_work.ok()) return total_work.error();
+
+  auto undo_r = build_undo(block);
+  if (!undo_r.ok()) return undo_r.error();
+  auto undo_blob = encode_undo(undo_r.value());
+
+  if (!existing.value().has_value()) {
+    auto w = write_block(block); if (!w.ok()) return w;
+  }
+
+  auto st_active = db_.prepare("UPDATE blocks SET active=1, chainwork=? WHERE hash=?;");
+  if (!st_active.ok()) return st_active.error();
+  auto ba_cw = st_active.value().bind_text(1, total_work.value().hex()); if (!ba_cw.ok()) return ba_cw;
+  auto ba = st_active.value().bind_text(2, hex_hash(hash)); if (!ba.ok()) return ba;
+  auto ea = st_active.value().execute(); if (!ea.ok()) return ea;
+
+  for (std::size_t i = 1; i < block.transactions.size(); ++i) {
+    for (const auto& in : block.transactions[i].inputs) {
+      auto st = db_.prepare("DELETE FROM utxos WHERE txid=? AND vout=?;");
+      if (!st.ok()) return st.error();
+      auto b1 = st.value().bind_text(1, hex_hash(in.prevout.txid)); if (!b1.ok()) return b1;
+      auto b2 = st.value().bind_u32(2, in.prevout.vout); if (!b2.ok()) return b2;
+      auto ex = st.value().execute(); if (!ex.ok()) return ex;
+    }
+  }
+  for (const auto& txobj : block.transactions) {
+    const auto tid = txid(txobj);
+    for (std::uint32_t vout = 0; vout < txobj.outputs.size(); ++vout) {
+      const auto& out = txobj.outputs[vout];
+      auto st = db_.prepare("INSERT OR REPLACE INTO utxos(txid,vout,amount,coinbase,height,script_pubkey) VALUES(?,?,?,?,?,?);");
+      if (!st.ok()) return st.error();
+      auto b1 = st.value().bind_text(1, hex_hash(tid)); if (!b1.ok()) return b1;
+      auto b2 = st.value().bind_u32(2, vout); if (!b2.ok()) return b2;
+      auto b3 = st.value().bind_u64(3, out.amount_atoms); if (!b3.ok()) return b3;
+      auto b4 = st.value().bind_int(4, txobj.kind == kTxKindCoinbase ? 1 : 0); if (!b4.ok()) return b4;
+      auto b5 = st.value().bind_u32(5, block.header.height); if (!b5.ok()) return b5;
+      auto b6 = st.value().bind_blob(6, out.script_pubkey); if (!b6.ok()) return b6;
+      auto ex = st.value().execute(); if (!ex.ok()) return ex;
+    }
+  }
+  for (std::uint32_t i = 0; i < block.transactions.size(); ++i) {
+    const auto tid = txid(block.transactions[i]);
+    auto st = db_.prepare("INSERT OR REPLACE INTO tx_index(txid,block_hash,tx_index) VALUES(?,?,?);");
+    if (!st.ok()) return st.error();
+    auto b1 = st.value().bind_text(1, hex_hash(tid)); if (!b1.ok()) return b1;
+    auto b2 = st.value().bind_text(2, hex_hash(hash)); if (!b2.ok()) return b2;
+    auto b3 = st.value().bind_u32(3, i); if (!b3.ok()) return b3;
+    auto ex = st.value().execute(); if (!ex.ok()) return ex;
+  }
+  auto st_undo = db_.prepare("INSERT OR REPLACE INTO undo(block_hash,undo_blob) VALUES(?,?);");
+  if (!st_undo.ok()) return st_undo.error();
+  auto u1 = st_undo.value().bind_text(1, hex_hash(hash)); if (!u1.ok()) return u1;
+  auto u2 = st_undo.value().bind_blob(2, undo_blob); if (!u2.ok()) return u2;
+  auto ue = st_undo.value().execute(); if (!ue.ok()) return ue;
+  auto sm1 = set_metadata("tip_hash", hex_hash(hash)); if (!sm1.ok()) return sm1;
+  auto sm2 = set_metadata("tip_height", std::to_string(block.header.height)); if (!sm2.ok()) return sm2;
+  return Result<void>{};
+}
+
+Result<void> ChainDatabase::apply_block_internal(const Block& block) {
+  std::scoped_lock lk(*mu_);
+  db::TransactionGuard tx(db_);
+  auto begin = tx.begin(); if (!begin.ok()) return begin;
+  auto c = connect_block_in_tx(block);
+  if (!c.ok()) { tx.rollback(); return c; }
+  auto cm = tx.commit(); if (!cm.ok()) return cm;
+  return Result<void>{};
+}
+
+Result<void> ChainDatabase::disconnect_block(const Hash256Bytes& hash, bool allow_finalized) {
+  std::scoped_lock lk(*mu_);
+  if (resync_required_unlocked()) {
+    return MakeError(ErrorCode::kForbidden, "resync_required: checkpoint mismatch; full resync from genesis pending");
+  }
+  db::TransactionGuard tx(db_);
+  auto begin = tx.begin(); if (!begin.ok()) return begin;
+  auto d = disconnect_tip_in_tx(hash, allow_finalized);
+  if (!d.ok()) { tx.rollback(); return d; }
+  auto c = tx.commit(); if (!c.ok()) return c;
+  return Result<void>{};
+}
+
+Result<ReorgResult> ChainDatabase::consider_block_for_reorg(const Block& block) {
+  std::scoped_lock lk(*mu_);
+  ReorgResult rr;
+  if (resync_required_unlocked()) {
+    return MakeError(ErrorCode::kForbidden, "resync_required: checkpoint mismatch; full resync from genesis pending");
+  }
+  const auto hash = block_hash(block.header);
+
+  // Ensure block is stored
+  auto existing = get_block_index(hash);
+  if (!existing.ok()) return existing.error();
+  if (!existing.value().has_value()) {
+    auto w = write_block(block);
+    if (!w.ok()) return w.error();
+  } else if (existing.value()->active) {
+    rr.reason = "already_active";
+    return rr;
+  }
+
+  auto tip_r = tip();
+  if (!tip_r.ok()) return tip_r.error();
+  if (!tip_r.value().has_value()) {
+    // No tip - try apply (genesis)
+    auto a = apply_block(block);
+    if (!a.ok()) return a.error();
+    rr.reorged = false;
+    rr.connected.push_back(hash);
+    return rr;
+  }
+  const auto cur_tip = *tip_r.value();
+
+  // Normal tip extension
+  if (block.header.prev_hash == cur_tip.hash && block.header.height == cur_tip.height + 1) {
+    auto a = apply_block(block);
+    if (!a.ok()) return a.error();
+    rr.connected.push_back(hash);
+    return rr;
+  }
+
+  // Build candidate branch back to active chain
+  std::vector<Block> branch; // from fork child up to candidate tip (block)
+  Block cur = block;
+  std::set<std::string> seen;
+  while (true) {
+    const auto ch = block_hash(cur.header);
+    const auto ch_hex = hex_hash(ch);
+    if (!seen.insert(ch_hex).second) return MakeError(ErrorCode::kInvalidArgument, "cycle in candidate branch");
+    branch.push_back(cur);
+    auto pidx = get_block_index(cur.header.prev_hash);
+    if (!pidx.ok()) return pidx.error();
+    if (!pidx.value().has_value()) {
+      rr.reason = "orphan_parent_unknown";
+      return rr; // store only
+    }
+    if (pidx.value()->active) break; // found fork point (prev is on active chain)
+    // walk further back on stored non-active chain
+    auto pb = read_block(cur.header.prev_hash);
+    if (!pb.ok()) { rr.reason = "missing_branch_block"; return rr; }
+    cur = pb.value();
+    if (branch.size() > kMaxReorgDepth + 2) { rr.reason = "candidate_branch_too_deep"; return rr; }
+  }
+  std::reverse(branch.begin(), branch.end()); // fork child -> ... -> candidate tip
+
+  // Compute candidate chainwork
+  auto fork_hash = branch.front().header.prev_hash;
+  auto fork_idx = get_block_index(fork_hash);
+  if (!fork_idx.ok()) return fork_idx.error();
+  if (!fork_idx.value().has_value()) { rr.reason = "fork_not_found"; return rr; }
+  consensus::ChainWork cw = fork_idx.value()->chainwork;
+  for (const auto& b : branch) {
+    auto bw = consensus::work_from_compact_bits(b.header.bits);
+    if (!bw.ok()) return bw.error();
+    auto nw = consensus::chainwork_add(cw, bw.value());
+    if (!nw.ok()) return nw.error();
+    cw = nw.value();
+  }
+
+  // Current tip chainwork
+  auto tip_idx = get_block_index(cur_tip.hash);
+  if (!tip_idx.ok()) return tip_idx.error();
+  consensus::ChainWork tip_cw = tip_idx.value().has_value() ? tip_idx.value()->chainwork : consensus::ChainWork::zero();
+
+  // H2 comparison: greater chainwork wins; D02 tie-break lower tip hash (big-endian)
+  bool candidate_better = false;
+  if (cw > tip_cw) candidate_better = true;
+  else if (cw == tip_cw) {
+    const auto cand_hash = block_hash(branch.back().header);
+    // lower hash wins
+    bool cand_lower = false; bool equal = true;
+    for (size_t i = 0; i < 32; ++i) {
+      if (cand_hash[i] < cur_tip.hash[i]) { cand_lower = true; equal = false; break; }
+      if (cand_hash[i] > cur_tip.hash[i]) { equal = false; break; }
+    }
+    if (cand_lower && !equal) candidate_better = true;
+  }
+  if (!candidate_better) { rr.reason = "not_better_than_current_tip"; return rr; }
+
+  // D03 max reorg depth
+  const std::uint32_t fork_height = fork_idx.value()->height;
+  if (cur_tip.height < fork_height) return MakeError(ErrorCode::kInternalError, "fork above tip");
+  const std::uint32_t depth = cur_tip.height - fork_height;
+  if (depth > kMaxReorgDepth) {
+    std::clog << "{\"event\":\"rc2_reorg_rejected\",\"reason\":\"max_depth_exceeded\",\"depth\":" << depth << ",\"max\":" << kMaxReorgDepth << ",\"fork_height\":" << fork_height << ",\"tip_height\":" << cur_tip.height << "}" << std::endl;
+    rr.reason = "max_reorg_depth_exceeded";
+    return rr;
+  }
+
+  // D04/D05 finality: cannot disconnect at/below finalized_height metadata
+  auto fin = get_metadata("finalized_height");
+  if (!fin.ok()) return fin.error();
+  if (fin.value().has_value()) {
+    std::uint32_t fh = 0;
+    try { fh = static_cast<std::uint32_t>(std::stoul(*fin.value())); } catch (...) { fh = 0; }
+    if (fork_height < fh) {
+      std::clog << "{\"event\":\"rc2_reorg_rejected\",\"reason\":\"finality_boundary\",\"fork_height\":" << fork_height << ",\"finalized_height\":" << fh << "}" << std::endl;
+      rr.reason = "finality_boundary";
+      return rr;
     }
   }
 
-  // Restore spent inputs
-  for (const auto& e : undo.spent) {
-    auto st = db_.prepare("INSERT OR REPLACE INTO utxos(txid,vout,amount,coinbase,height,script_pubkey) VALUES(?,?,?,?,?,?);");
-    if (!st.ok()) { tx.rollback(); return st.error(); }
-    auto b1 = st.value().bind_text(1, hex_hash(e.outpoint.txid)); if (!b1.ok()) { tx.rollback(); return b1; }
-    auto b2 = st.value().bind_u32(2, e.outpoint.vout); if (!b2.ok()) { tx.rollback(); return b2; }
-    auto b3 = st.value().bind_u64(3, e.utxo.amount_atoms); if (!b3.ok()) { tx.rollback(); return b3; }
-    auto b4 = st.value().bind_int(4, e.utxo.coinbase ? 1 : 0); if (!b4.ok()) { tx.rollback(); return b4; }
-    auto b5 = st.value().bind_u32(5, e.utxo.height); if (!b5.ok()) { tx.rollback(); return b5; }
-    auto b6 = st.value().bind_blob(6, e.utxo.script_pubkey); if (!b6.ok()) { tx.rollback(); return b6; }
-    auto ex = st.value().execute(); if (!ex.ok()) { tx.rollback(); return ex; }
+  // Build disconnect list (tip down to fork child)
+  std::vector<Hash256Bytes> disconnects;
+  for (std::uint32_t h = cur_tip.height; h > fork_height; --h) {
+    auto hh = get_hash_by_height(h);
+    if (!hh.ok()) return hh.error();
+    if (!hh.value().has_value()) return MakeError(ErrorCode::kInternalError, "missing active hash during reorg plan");
+    disconnects.push_back(*hh.value());
+    if (h == 0) break;
   }
 
-  // Remove tx index entries
-  auto st_del_tx = db_.prepare("DELETE FROM tx_index WHERE block_hash=?;");
-  if (!st_del_tx.ok()) { tx.rollback(); return st_del_tx.error(); }
-  auto dt1 = st_del_tx.value().bind_text(1, hex_hash(hash)); if (!dt1.ok()) { tx.rollback(); return dt1; }
-  auto dte = st_del_tx.value().execute(); if (!dte.ok()) { tx.rollback(); return dte; }
+  std::clog << "{\"event\":\"rc2_reorg_attempt\",\"depth\":" << depth << ",\"fork_height\":" << fork_height << ",\"old_tip\":\"" << hex_hash(cur_tip.hash) << "\",\"new_tip\":\"" << hex_hash(block_hash(branch.back().header)) << "\"}" << std::endl;
 
-  // Mark block inactive
-  auto st_inactive = db_.prepare("UPDATE blocks SET active=0 WHERE hash=?;");
-  if (!st_inactive.ok()) { tx.rollback(); return st_inactive.error(); }
-  auto ia = st_inactive.value().bind_text(1, hex_hash(hash)); if (!ia.ok()) { tx.rollback(); return ia; }
-  auto ie = st_inactive.value().execute(); if (!ie.ok()) { tx.rollback(); return ie; }
+  // Atomic reorg tx with journal
+  db::TransactionGuard tx(db_);
+  auto begin = tx.begin(); if (!begin.ok()) return begin.error();
+  auto j1 = set_metadata("reorg_in_progress", "1"); if (!j1.ok()) { tx.rollback(); return j1.error(); }
+  auto j2 = set_metadata("reorg_old_tip", hex_hash(cur_tip.hash)); if (!j2.ok()) { tx.rollback(); return j2.error(); }
+  auto j3 = set_metadata("reorg_new_tip", hex_hash(block_hash(branch.back().header))); if (!j3.ok()) { tx.rollback(); return j3.error(); }
+  auto j4 = set_metadata("reorg_fork_height", std::to_string(fork_height)); if (!j4.ok()) { tx.rollback(); return j4.error(); }
 
-  // Update tip to prev
-  if (block.header.height == 0) {
-    auto d1 = db_.exec("DELETE FROM metadata WHERE key='tip_hash';"); if (!d1.ok()) { tx.rollback(); return d1; }
-    auto d2 = db_.exec("DELETE FROM metadata WHERE key='tip_height';"); if (!d2.ok()) { tx.rollback(); return d2; }
-  } else {
-    auto sm1 = set_metadata("tip_hash", hex_hash(block.header.prev_hash)); if (!sm1.ok()) { tx.rollback(); return sm1; }
-    auto sm2 = set_metadata("tip_height", std::to_string(block.header.height - 1)); if (!sm2.ok()) { tx.rollback(); return sm2; }
+  for (const auto& dh : disconnects) {
+    auto dr = disconnect_tip_in_tx(dh, false);
+    if (!dr.ok()) {
+      std::clog << "{\"event\":\"rc2_reorg_failed\",\"stage\":\"disconnect\",\"error\":\"" << dr.error().message() << "\"}" << std::endl;
+      tx.rollback();
+      return dr.error();
+    }
+    rr.disconnected.push_back(dh);
+  }
+  for (const auto& cb : branch) {
+    auto cr = connect_block_in_tx(cb);
+    if (!cr.ok()) {
+      std::clog << "{\"event\":\"rc2_reorg_failed\",\"stage\":\"connect\",\"height\":" << cb.header.height << ",\"error\":\"" << cr.error().message() << "\"}" << std::endl;
+      tx.rollback();
+      return cr.error();
+    }
+    rr.connected.push_back(block_hash(cb.header));
   }
 
-  auto c = tx.commit(); if (!c.ok()) return c;
-  return Result<void>{};
+  auto c1 = set_metadata("reorg_in_progress", "0"); if (!c1.ok()) { tx.rollback(); return c1.error(); }
+  auto c2 = set_metadata("last_reorg_depth", std::to_string(depth)); if (!c2.ok()) { tx.rollback(); return c2.error(); }
+  auto c3 = set_metadata("last_reorg_fork_height", std::to_string(fork_height)); if (!c3.ok()) { tx.rollback(); return c3.error(); }
+  auto cm = tx.commit();
+  if (!cm.ok()) return cm.error();
+
+  rr.reorged = true;
+  rr.fork_height = fork_height;
+  rr.reason = "reorged";
+  std::clog << "{\"event\":\"rc2_reorg_committed\",\"depth\":" << depth << ",\"fork_height\":" << fork_height << ",\"disconnected\":" << rr.disconnected.size() << ",\"connected\":" << rr.connected.size() << "}" << std::endl;
+  return rr;
 }
 
 Result<void> ChainDatabase::apply_block(const Block& block) {
@@ -1318,6 +1492,10 @@ Result<void> ChainDatabase::recover_after_crash() {
   // SQLite WAL+FULL synchronous gives atomicity; recovery ensures metadata consistency.
   auto ic = db_.integrity_check();
   if (!ic.ok()) return ic.error();
+  auto rip = get_metadata("reorg_in_progress");
+  if (rip.ok() && rip.value().has_value() && *rip.value() == "1") {
+    return MakeError(ErrorCode::kIoError, "reorg_in_progress: chainstate may be inconsistent; manual owner-approved resync required (D06)");
+  }
   // Ensure tip metadata points to an active block if present.
   auto tip_r = tip();
   if (!tip_r.ok()) return tip_r.error();

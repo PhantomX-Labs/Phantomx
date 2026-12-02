@@ -61,9 +61,8 @@ Result<ChainWork> work_from_compact_bits(std::uint32_t compact_bits) {
   auto target = target_from_compact_checked(compact_bits, ok);
   if (!ok) return MakeError(ErrorCode::kInvalidArgument, "invalid compact bits for work");
 
-  // divisor = target + 1 (256-bit)
-  std::array<std::uint8_t, 33> divisor{}; // 33-byte for easy compare
-  divisor[0] = 0;
+  // divisor = target + 1 as 33-byte big-endian (index 0 = MSB)
+  std::array<std::uint8_t, 33> divisor{};
   std::copy(target.begin(), target.end(), divisor.begin() + 1);
   unsigned carry = 1;
   for (int i = 32; i >= 1; --i) {
@@ -77,22 +76,18 @@ Result<ChainWork> work_from_compact_bits(std::uint32_t compact_bits) {
     ChainWork w; w.bytes[31] = 1; return w;
   }
 
-  // dividend = 2^256 represented as 1 followed by 32 zero bytes (33 bytes)
-  std::array<std::uint8_t, 33> rem{};
-  rem[0] = 1;
-  for (int i = 1; i <= 32; ++i) rem[i] = 0;
-
-  // long division: quotient 256 bits
+  // dividend = 2^256: bit 256 set, bits 255..0 zero. Quotient is 256 bits.
+  std::array<std::uint8_t, 33> rem{}; // zero
   ChainWork q;
-  for (int bit = 255; bit >= 0; --bit) {
-    // remainder << 1
-    unsigned c = 0;
+  for (int bit = 256; bit >= 0; --bit) {
+    // rem = rem*2 + dividend_bit
+    unsigned c = (bit == 256) ? 1u : 0u; // bring in dividend bit
     for (int i = 32; i >= 0; --i) {
       unsigned v = (static_cast<unsigned>(rem[i]) << 1) | c;
       rem[i] = static_cast<std::uint8_t>(v & 0xffu);
       c = (v >> 8) & 1u;
     }
-    // if rem >= divisor, rem -= divisor, set quotient bit
+    // if rem >= divisor: rem -= divisor; if bit < 256 set quotient bit
     bool ge = true;
     for (int i = 0; i <= 32; ++i) {
       if (rem[i] > divisor[i]) { ge = true; break; }
@@ -106,11 +101,14 @@ Result<ChainWork> work_from_compact_bits(std::uint32_t compact_bits) {
         if (d < 0) { d += 256; borrow = 1; } else borrow = 0;
         rem[i] = static_cast<std::uint8_t>(d);
       }
-      int byteIdx = 31 - (bit / 8);
-      int bitInByte = 7 - (bit % 8);
-      q.bytes[byteIdx] |= static_cast<std::uint8_t>(1u << bitInByte);
+      if (bit < 256) {
+        int byteIdx = 31 - (bit / 8);
+        int bitInByte = bit % 8; // LSB at bit 0 within byte? big-endian 256-bit: bytes[31] is least significant
+        q.bytes[byteIdx] |= static_cast<std::uint8_t>(1u << bitInByte);
+      }
     }
   }
+  // q must fit in 256 bits; bit 256 would mean >=2^256 impossible given divisor>=2
   return q;
 }
 

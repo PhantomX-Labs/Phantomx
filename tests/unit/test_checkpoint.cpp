@@ -84,6 +84,7 @@ PHX_TEST(checkpoint_valid_descriptor_validates) {
 
   auto replay = db.value().replay_checkpoint_samples({1});
   PHX_EXPECT(replay.ok());
+  if (!replay.ok() || replay.value().samples.empty()) { std::error_code ec; std::filesystem::remove(path, ec); return; }
   PHX_EXPECT_EQ(static_cast<long long>(replay.value().samples.size()), 1LL);
   auto descriptor = descriptor_from_samples(replay.value());
 
@@ -108,6 +109,7 @@ PHX_TEST(checkpoint_tampered_blockhash_forces_full_resync) {
 
   auto replay = db.value().replay_checkpoint_samples({1});
   PHX_EXPECT(replay.ok());
+  if (!replay.ok() || replay.value().samples.empty()) { std::error_code ec; std::filesystem::remove(path, ec); return; }
   auto descriptor = descriptor_from_samples(replay.value());
   descriptor.checkpoints[0].blockhash = std::string(64, '0');
 

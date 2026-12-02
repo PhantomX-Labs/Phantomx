@@ -18,6 +18,7 @@ add_executable(phantomx_unit_tests
   unit/test_pool_allocation.cpp
   unit/test_d14_regtest.cpp
   unit/test_rpc.cpp
+  unit/test_reorg.cpp
 )
 target_link_libraries(phantomx_unit_tests PRIVATE PhantomX::common)
 target_include_directories(phantomx_unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
