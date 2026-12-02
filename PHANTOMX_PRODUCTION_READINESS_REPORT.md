@@ -197,3 +197,9 @@ Validated: VALID; wrong vout INVALID; wrong amount INVALID; wrong script INVALID
 
 ### Overall
 **NOT PRODUCTION_READY.** Testnet GO/READY, VPS UNFROZEN/READY, Mainnet NO-GO. Software-side stake/audit hardening improved and regtest-validated; adversarial reorg/spend/ownership/distributed-state and all external infra/public-testnet gates remain incomplete.
+
+## RC2 Fork-Choice/Finality Analysis (2026-12-03, docs only)
+- Added `PHANTOMX_FORK_CHOICE_COMPARISON.md` (H1/H2/H3), `PHANTOMX_FINALITY_ENFORCEMENT_AUDIT.md`, `PHANTOMX_REORG_DEPTH_ANALYSIS.md`, `PHANTOMX_CHAINWORK_MIGRATION_ANALYSIS.md`.
+- **No code/consensus/schema change made.**
+- Findings: fork-choice not implemented; BlockIndexEntry has no chainwork; finality is partially enforced (disconnect_block checks finalized_height metadata) but largely metadata/RPC reporting; getfinalityinfo is reporting; stake verifier finality is policy-dependent on RPC.
+- RC2 remains **BLOCKED_PENDING_OWNER_DECISION** on fork-choice rule, deterministic tie-break, max reorg depth, finality boundary/enforcement, migration/rollout.
