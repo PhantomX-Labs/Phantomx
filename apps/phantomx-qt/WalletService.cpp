@@ -276,11 +276,18 @@ void WalletService::loadConfig(bool preserve_network) {
   poi_running_ = mining_.enabled;
   treasury_address_ = s.value("wallet/treasury_address", "").toString().trimmed();
   auto_sweep_treasury_ = s.value("wallet/auto_sweep_treasury", false).toBool();
+  const QString savedRpc = s.value("node/rpc", "").toString().trimmed();
 
   const auto cfgPath = std::filesystem::path(config_path_.toStdString());
-  if (!std::filesystem::exists(cfgPath)) return;
+  if (!std::filesystem::exists(cfgPath)) {
+    if (!savedRpc.isEmpty()) node_rpc_ = savedRpc;
+    return;
+  }
   auto loaded = phantomx::Config::load_file(cfgPath);
-  if (!loaded.ok()) return;
+  if (!loaded.ok()) {
+    if (!savedRpc.isEmpty()) node_rpc_ = savedRpc;
+    return;
+  }
   const auto& cfg = loaded.value();
   auto testnet = cfg.get("testnet");
   auto regtest = cfg.get("regtest");
@@ -308,6 +315,7 @@ void WalletService::loadConfig(bool preserve_network) {
   auto rb = cfg.get("rpcbind");
   const auto host = rb.has_value() && *rb != "0.0.0.0" ? QString::fromStdString(*rb) : QStringLiteral("127.0.0.1");
   if (rp.has_value()) node_rpc_ = QString("http://%1:%2").arg(host, QString::fromStdString(*rp));
+  if (!savedRpc.isEmpty()) node_rpc_ = savedRpc;
   if (auto rt = cfg.get("rpctoken"); rt.has_value() && !rt->empty()) rpc_token_ = QString::fromStdString(*rt);
   else if (auto pw = cfg.get("rpcpassword"); pw.has_value() && !pw->empty()) rpc_token_ = QString::fromStdString(*pw);
   if (auto tr = cfg.get("treasury"); tr.has_value() && treasury_address_.isEmpty()) treasury_address_ = QString::fromStdString(*tr);
@@ -389,6 +397,7 @@ void WalletService::setNetwork(const QString& network) {
   {
     QSettings s(QString::fromStdString((std::filesystem::path(datadir_.toStdString()) / "qt-wallet.ini").string()), QSettings::IniFormat);
     s.setValue("network/name", network_);
+    s.remove("node/rpc");
   }
   {
     const auto mainIni = phantomx::default_datadir(phantomx::Network::kMainnet) / "qt-wallet.ini";
@@ -403,8 +412,14 @@ void WalletService::setNetwork(const QString& network) {
 }
 
 void WalletService::setNodeRpc(const QString& rpc) {
-  if (rpc.trimmed().isEmpty() || node_rpc_ == rpc.trimmed()) return;
-  node_rpc_ = rpc.trimmed();
+  const QString trimmed = rpc.trimmed();
+  if (trimmed.isEmpty() || node_rpc_ == trimmed) return;
+  node_rpc_ = trimmed;
+  std::error_code ec;
+  std::filesystem::create_directories(std::filesystem::path(datadir_.toStdString()), ec);
+  QSettings s(QString::fromStdString((std::filesystem::path(datadir_.toStdString()) / "qt-wallet.ini").string()), QSettings::IniFormat);
+  s.setValue("node/rpc", node_rpc_);
+  s.sync();
   rebuildWallet();
   (void)ensureWallet();
   audit("set_rpc", node_rpc_);

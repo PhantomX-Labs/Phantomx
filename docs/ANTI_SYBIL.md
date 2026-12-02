@@ -22,6 +22,7 @@ This module provides identity and anti-Sybil foundation for PoI. It is **not** a
 | Identity key | `NodeIdentity.node_pubkey` (Ed25519) | Node key signs identity |
 | Signed identity | `sign_identity` / `verify_identity` | Domain-separated hash `PHX/poi/identity/v1` |
 | Operator/wallet ownership proof | `OwnershipProof`, `sign_ownership_proof`, `verify_ownership_proof` | Operator and wallet keys co-sign the same identity commitment with domain separation; wallet key must derive `wallet_address` |
+| Stake ownership binding | `AntiSybilRegistry::verify_stake_bind_proof` | Optional policy gate; verifies the stake-owner key controls the committed script and signs the configured chain/network, outpoint, and matching node key; rejects future-issued or expired proofs |
 | Pool identity handoff | `anti_sybil_register_identity` / `anti_sybil_verify_identity` / `anti_sybil_prove_ownership` | The pool sends the complete signed identity to Core and stores only its verified node-key binding per worker |
 | Challenge nonce | `registration_nonce`, PoI challenge nonce registry | Replay prevention |
 | Identity rotation | `IdentityRotation`, `sign_rotation`, `verify_rotation`, `rotate_identity` | Requires old+new key signatures and new signed identity |
@@ -102,7 +103,9 @@ The regtest regression `scripts/e2e-anti-sybil-contribution-cap-regtest.sh`
 checks that an over-cap share is rejected and is not added to the pool ledger.
 `scripts/e2e-anti-sybil-identity-regtest.sh` covers signed identity
 registration, ownership-proof requirement/tamper rejection, idempotent replay,
-and the live pool handoff.
+and the live pool handoff. The `phantomx.poi.anti_sybil` unit target also checks
+stake-binding proof acceptance, node-key mismatch rejection, and future-issued
+proof rejection.
 
 ## Limitations
 

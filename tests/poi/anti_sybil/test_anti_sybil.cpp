@@ -38,6 +38,51 @@ std::string node_key_hex(const phantomx::poi::NodeIdentity& id) {
   return phantomx::to_hex(std::span<const std::uint8_t>(id.node_pubkey.data(), id.node_pubkey.size()));
 }
 
+phantomx::poi::StakeVerificationRecord make_stake_bind_record(
+    const phantomx::crypto::KeyPair& stake_owner,
+    const std::array<std::uint8_t, 32>& node_pubkey,
+    const std::array<std::uint8_t, 32>& bind_node_pubkey,
+    std::uint64_t issued_at) {
+  using namespace phantomx;
+  poi::StakeVerificationRecord rec;
+  rec.node_key = to_hex(std::span<const std::uint8_t>(node_pubkey.data(), node_pubkey.size()));
+  rec.owner = "operator";
+  rec.asset = "PHX";
+  rec.amount_atoms = 1000;
+  rec.locked_until = 1000;
+  rec.expires_at = 1000;
+  rec.tx_ref = "stake-tx";
+  rec.finality_confirmed = true;
+  rec.source = "chain";
+  rec.verified_at = issued_at;
+  rec.stake_outpoint = std::string(64, 'a') + ":0";
+  rec.bind_node_pubkey = to_hex(std::span<const std::uint8_t>(bind_node_pubkey.data(), bind_node_pubkey.size()));
+  rec.bind_nonce_hex = std::string(64, 'b');
+  rec.bind_issued_at = issued_at;
+  rec.bind_expires_at = issued_at + 300;
+  rec.bind_stake_owner_pubkey_hex = to_hex(
+      std::span<const std::uint8_t>(stake_owner.pub.bytes.data(), stake_owner.pub.bytes.size()));
+
+  const auto owner_hash = sha256(std::span<const std::uint8_t>(
+      stake_owner.pub.bytes.data(), stake_owner.pub.bytes.size()));
+  std::vector<std::uint8_t> script{0x01, 0x20};
+  script.insert(script.end(), owner_hash.begin(), owner_hash.end());
+  rec.script_pubkey_hex = to_hex(script);
+
+  const std::string message =
+      "PHANTOMX-STAKE-BIND-v1\nregtest\nregtest\n" + rec.stake_outpoint + "\n" +
+      rec.script_pubkey_hex + "\n" + rec.bind_node_pubkey + "\n" + rec.bind_nonce_hex + "\n" +
+      std::to_string(rec.bind_issued_at) + "\n" + std::to_string(rec.bind_expires_at);
+  auto signature = crypto::sign(std::span<const std::uint8_t>(
+      reinterpret_cast<const std::uint8_t*>(message.data()), message.size()), stake_owner.sec);
+  PHX_EXPECT(signature.ok());
+  if (signature.ok()) {
+    rec.bind_signature_hex = to_hex(std::span<const std::uint8_t>(
+        signature.value().bytes.data(), signature.value().bytes.size()));
+  }
+  return rec;
+}
+
 }  // namespace
 
 PHX_TEST(anti_sybil_register_and_duplicate) {
@@ -249,6 +294,39 @@ PHX_TEST(anti_sybil_stake_duplicate_tx_ref_rejected) {
   r2.node_key="n2"; r2.owner="o2";
   auto r = reg.set_stake_record(r2);
   PHX_EXPECT(!r.ok());
+}
+
+PHX_TEST(anti_sybil_stake_bind_proof_binds_node_and_time) {
+  auto owner = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kWalletSigning);
+  auto node = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kNodeIdentity);
+  auto other_node = phantomx::crypto::generate_keypair(phantomx::crypto::KeyRole::kNodeIdentity);
+  PHX_EXPECT(owner.ok() && node.ok() && other_node.ok());
+  if (!owner.ok() || !node.ok() || !other_node.ok()) return;
+
+  phantomx::poi::AntiSybilConfig cfg;
+  cfg.stake_verifier_mode = "chain";
+  cfg.require_stake_ownership_binding = true;
+  cfg.stake_bind_chain_id = "regtest";
+  cfg.stake_bind_network = "regtest";
+  phantomx::poi::AntiSybilRegistry reg(cfg);
+
+  auto valid = make_stake_bind_record(owner.value(), node.value().pub.bytes, node.value().pub.bytes, 100);
+  PHX_EXPECT(reg.set_stake_record(valid).ok());
+  PHX_EXPECT(reg.has_valid_stake(valid.node_key, 150));
+
+  auto mismatched = make_stake_bind_record(
+      owner.value(), node.value().pub.bytes, other_node.value().pub.bytes, 100);
+  auto mismatch_result = phantomx::poi::AntiSybilRegistry::verify_stake_bind_proof(
+      mismatched, "regtest", "regtest", 150);
+  PHX_EXPECT(!mismatch_result.ok);
+  PHX_EXPECT(mismatch_result.reason == "stake_bind_node_key_mismatch");
+  PHX_EXPECT(!reg.set_stake_record(mismatched).ok());
+
+  auto future = make_stake_bind_record(owner.value(), node.value().pub.bytes, node.value().pub.bytes, 151);
+  auto future_result = phantomx::poi::AntiSybilRegistry::verify_stake_bind_proof(
+      future, "regtest", "regtest", 150);
+  PHX_EXPECT(!future_result.ok);
+  PHX_EXPECT(future_result.reason == "stake_bind_issued_in_future");
 }
 
 PHX_TEST(anti_sybil_audit_hash_chain) {

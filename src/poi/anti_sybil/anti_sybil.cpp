@@ -711,11 +711,17 @@ StakeBindVerificationResult AntiSybilRegistry::verify_stake_bind_proof(
       rec.bind_nonce_hex.empty() || rec.bind_signature_hex.empty() || rec.bind_stake_owner_pubkey_hex.empty()) {
     return fail("missing_stake_bind_fields");
   }
+
   if (rec.bind_issued_at == 0 || rec.bind_expires_at == 0) return fail("missing_bind_timestamps");
+  if (rec.bind_issued_at > now) return fail("stake_bind_issued_in_future");
   if (rec.bind_expires_at <= now) return fail("stake_bind_expired");
   if (rec.bind_expires_at < rec.bind_issued_at) return fail("stake_bind_invalid_expiry");
   if (rec.bind_expires_at - rec.bind_issued_at > 600) return fail("stake_bind_expiry_window_too_large");
   if (!rec.bind_revocation_reason.empty()) return fail("stake_bind_revoked", rec.bind_revocation_reason);
+
+  const std::string node_key = lower_ascii(trim_ascii(rec.node_key));
+  const std::string bind_node_pubkey = lower_ascii(trim_ascii(rec.bind_node_pubkey));
+  if (node_key != bind_node_pubkey) return fail("stake_bind_node_key_mismatch");
 
   std::vector<std::uint8_t> nonce_bytes;
   if (!from_hex(rec.bind_nonce_hex, nonce_bytes) || nonce_bytes.size() != 32) return fail("invalid_bind_nonce");

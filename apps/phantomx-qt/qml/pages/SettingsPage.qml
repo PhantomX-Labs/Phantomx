@@ -133,4 +133,13 @@ Item {
             }
         }
     }
+
+    Connections {
+        target: walletBridge
+        function onStateChanged() {
+            if (rpcInput.activeFocus) return
+            var rpc = walletBridge ? walletBridge.nodeRpc : ""
+            if (rpcInput.text !== rpc) rpcInput.text = rpc
+        }
+    }
 }
