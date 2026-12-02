@@ -75,3 +75,17 @@ INTEGRATION_TESTED (regtest). **NOT PRODUCTION_READY.**
 - Post-reorg re-query: **INVALID, authoritative=true, reason="stake tx_ref not found on chain"**, tx_inclusion not_found.
 
 **Result: PASS** for end-to-end stake reorg invalidation on controlled regtest reorg.
+
+
+## 2026-12-03 Core anti-sybil stake ownership binding enforcement - PASS
+
+- Binary deployed: local build (includes `77050b1`) to VPS `/usr/local/bin/phantomxd`, nodes restarted healthy h11.
+- Config test: `anti_sybil.require_stake_ownership_binding=true` on N0 regtest.
+
+| Case | Result |
+|---|---|
+| `anti_sybil_set_stake` with valid bind (valid Ed25519 sig, owner pubkey controls P2PK script, unspent outpoint) | PASS - `status=recorded` |
+| Same flow with bad signature, strict binding required | PASS - rejected `stake_bind_invalid: invalid_stake_bind_signature` |
+| Same flow with spent/unknown outpoint, strict binding required | PASS - rejected `stake_bind_revoked: stake_outpoint_spent_or_unknown` |
+
+Cleanup: test UTXO removed, test config line removed, N0 restarted healthy.
