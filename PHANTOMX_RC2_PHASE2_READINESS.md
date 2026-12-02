@@ -1,7 +1,7 @@
 # PHANTOMX_RC2_PHASE2_READINESS
 
 ## Status
-NOT_READY - RC2 Phase 2 implementation BLOCKED_PENDING_OWNER_DECISION
+NOT_READY - RC2 Phase 2 implementation BLOCKED pending D04 clarification (other D01-D03,D05-D10 owner-approved 2026-12-03)
 
 ## Gate rule
 Phase 2 (consensus/fork-choice/reorg implementation) MUST NOT start until all required decisions are explicitly owner-approved and recorded.
@@ -9,16 +9,16 @@ Phase 2 (consensus/fork-choice/reorg implementation) MUST NOT start until all re
 ## Checklist
 
 ### Consensus decisions
-- [ ] D01 Fork-choice rule (H1/H2/H3) approved.
-- [ ] D02 Deterministic tie-break approved.
-- [ ] D03 Normal max reorg depth approved.
-- [ ] D04 Finality authority approved.
-- [ ] D05 Reorg-below-finality policy approved.
-- [ ] D06 Emergency deep-reorg procedure approved/denied.
-- [ ] D07 Chainwork/schema migration approved if H2 selected.
-- [ ] D08 H3 protocol spec reference provided if H3 selected.
-- [ ] D09 Stake min-confirmations/finality alignment approved.
-- [ ] D10 Mixed-version rollout/compatibility plan approved.
+- [x] D01 Fork-choice rule: **H2** approved (owner, 2026-12-03).
+- [x] D02 Deterministic tie-break: **lower_tip_hash_big_endian** approved (owner, 2026-12-03).
+- [x] D03 Normal max reorg depth: **100; on_exceed=reject_and_alert** approved (owner, 2026-12-03).
+- [ ] D04 Finality authority: **PENDING_CLARIFICATION** (owner message ambiguous: "hybrid_poi_bft_metadata_until_enforced (atau pilih yang tepat)").
+- [x] D05 Reorg-below-finality policy: **reject** approved (owner, 2026-12-03).
+- [x] D06 Emergency deep-reorg: **manual_owner_approved_resync_with_backup_and_audit** approved (owner, 2026-12-03).
+- [x] D07 Chainwork/schema migration (H2): **approve_with_backup_regtest_snapshot_staged_rollout** approved (owner, 2026-12-03).
+- [x] D08 H3 spec reference: **not_applicable** (H2 selected) approved (owner, 2026-12-03).
+- [x] D09 Stake alignment: **min_confirmations=20; require_finality=true; margin>=D03** approved (owner, 2026-12-03).
+- [x] D10 Mixed-version rollout: **controlled_upgrade_window_version_gate_no_mixed_consensus_nodes** approved (owner, 2026-12-03).
 
 ### Design/readiness
 - [ ] PHANTOMX_CHAIN_REORG_DESIGN.md reviewed against approved decisions.
@@ -40,10 +40,10 @@ Phase 2 (consensus/fork-choice/reorg implementation) MUST NOT start until all re
 ## Current readiness
 - Phase 1 audit/design docs: COMPLETE.
 - Analysis docs (H1/H2/H3, finality, depth, migration): COMPLETE.
-- Owner decisions: **PENDING**.
+- Owner decisions: **9/10 approved; D04 PENDING_CLARIFICATION**.
 - Code implementation: **NOT_STARTED**.
 - Controlled reorg acceptance: **NOT_RUN**.
 - Stake reorg invalidation: **NOT_RUN**.
 
 ## Exit criteria to start Phase 2
-All D01-D10 approved, readiness checklist reviewed, and backup/rollback plan documented. Until then, remain `BLOCKED_PENDING_OWNER_DECISION`.
+All D01-D10 approved (D04 clarified), readiness checklist reviewed, and backup/rollback plan documented. Until then, remain blocked.

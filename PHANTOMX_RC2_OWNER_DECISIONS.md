@@ -1,7 +1,7 @@
 # PHANTOMX_RC2_OWNER_DECISIONS
 
 ## Status
-BLOCKED_PENDING_OWNER_DECISION - NO CONSENSUS CHANGE IMPLEMENTED
+PARTIALLY_APPROVED - OWNER DECISIONS RECORDED (D04 needs explicit clarification). NO CONSENSUS CHANGE IMPLEMENTED.
 
 ## Purpose
 Consolidate RC2 audit/analysis into owner-approvable consensus decisions. No decision is APPROVED without explicit owner approval.
@@ -47,18 +47,18 @@ Consolidate RC2 audit/analysis into owner-approvable consensus decisions. No dec
 
 ## Decision matrix
 
-| ID | Decision | Options | Technical recommendation (non-final) | Consequences | Migration impact | Security impact | Backward compat | Approval |
+| ID | Decision | Selected value | Recommendation | Consequences | Migration impact | Security impact | Backward compat | Approval |
 |---|---|---|---|---|---|---|---|---|
-| D01 | Fork-choice rule | H1 / H2 / H3 | H2 if PoW-work security intended; H3 only with explicit spec; H1 only if explicitly accepted | Determines reorg security model | H2/H3 likely schema/protocol migration; H1 minimal schema | H1 weak on work; H2 standard PoW; H3 depends on spec | All break old no-reorg nodes | PENDING_OWNER_APPROVAL |
-| D02 | Deterministic tie-break | lower tip hash / other deterministic rule | Lower tip hash (big-endian), deterministic; no first-seen | Prevents split-brain on equal candidates | None beyond code | Deterministic consensus required | N/A | PENDING_OWNER_APPROVAL |
-| D03 | Normal max reorg depth | integer N / policy | Conservative bounded N; reject deeper by default | Limits undo/recovery/DoS | Undo retention policy | Deep reorg risk vs availability | N/A | PENDING_OWNER_APPROVAL |
-| D04 | Finality authority | PoI / BFT / checkpoint / hybrid / none-yet | Must be explicit and enforced in consensus; metadata-only insufficient | Defines non-reorgable boundary | May require enforcement/migration | Finality confusion = safety risk | N/A | PENDING_OWNER_APPROVAL |
-| D05 | Reorg-below-finality policy | reject / fail-closed / emergency-only | Reject normal; fail-closed on inconsistency; emergency only owner-approved procedure | Protects finalized state | None | Critical safety | N/A | PENDING_OWNER_APPROVAL |
-| D06 | Emergency deep-reorg procedure | none / manual owner-approved resync / signed emergency | None by default; manual owner-approved recovery/resync with evidence if exceptional | Operational recovery path | Possible resync/reindex | High risk if abused | N/A | PENDING_OWNER_APPROVAL |
-| D07 | Chainwork/schema migration (if H2) | approve / reject / defer | Approve with backup, version gate, regtest snapshot test, staged rollout | Enables H2 | Required for H2 | Migration bug risk | Old DBs need migration | PENDING_OWNER_APPROVAL |
-| D08 | H3 protocol spec reference (if H3) | spec ref / not available | Not available from inspected code; must provide spec before H3 | Enables H3 | depends | Underspecified H3 unsafe | depends | PENDING_OWNER_APPROVAL |
-| D09 | Stake min-confirmations/finality alignment | values/policy | min_confirmations and/or require_finality >= safe margin beyond max reorg depth/finality policy | Protects economic actions | Config/policy update | Stale stake acceptance risk | N/A | PENDING_OWNER_APPROVAL |
-| D10 | Mixed-version rollout/compatibility | upgrade window / protocol version gate / network partition | Controlled upgrade window, version gate, no mixed consensus-critical versions | Prevents split-brain | Deployment coordination | Consensus split risk | Old nodes incompatible | PENDING_OWNER_APPROVAL |
+| D01 | Fork-choice rule | **H2 (cumulative chainwork)** | Standard PoW-work security; requires chainwork schema/migration | Enables H2 reorg design path | Schema/migration/reindex required | Better than H1 for work security | Mixed-version split-brain risk | **APPROVED (owner, 2026-12-03)** |
+| D02 | Deterministic tie-break | **lower_tip_hash_big_endian** | Deterministic; no first-seen | Prevents split-brain | None beyond code | Required for deterministic consensus | N/A | **APPROVED (owner, 2026-12-03)** |
+| D03 | Normal max reorg depth | **100; on_exceed=reject_and_alert** | Conservative bounded depth | Limits undo/recovery/DoS; deep fork requires manual procedure | Undo retention >=100+safety | Bounds reorg attack/resource cost | N/A | **APPROVED (owner, 2026-12-03)** |
+| D04 | Finality authority | **hybrid_poi_bft_metadata_until_enforced** *(owner text included "atau pilih yang tepat" - explicit confirmation required)* | Must be clarified and enforced in consensus | Defines finalized boundary | May require enforcement work | Ambiguity is a safety risk | N/A | **PENDING_CLARIFICATION** |
+| D05 | Reorg-below-finality policy | **reject** | Protects finalized state | Rejects conflicting reorg | None | Critical safety | N/A | **APPROVED (owner, 2026-12-03)** |
+| D06 | Emergency deep-reorg procedure | **manual_owner_approved_resync_with_backup_and_audit** | Not normal path; audited | Operational recovery only by approval | Possible resync/reindex | High risk if abused; controlled | N/A | **APPROVED (owner, 2026-12-03)** |
+| D07 | Chainwork/schema migration (if H2) | **approve_with_backup_regtest_snapshot_staged_rollout** | Backup, version gate, regtest snapshot, staged rollout | Enables H2 | Required for H2 | Migration bug risk; mitigated by staged rollout | Old DBs need migration | **APPROVED (owner, 2026-12-03)** |
+| D08 | H3 protocol spec reference (if H3) | **not_applicable** (H2 selected) | N/A for H2 | H3 not selected | N/A | N/A | N/A | **APPROVED (owner, 2026-12-03)** |
+| D09 | Stake min-confirmations/finality alignment | **min_confirmations=20; require_finality=true; margin>=D03** | Aligns with D03 depth | Stake policy/config update | Config update | Reduces stale/reorg stake risk | N/A | **APPROVED (owner, 2026-12-03)** |
+| D10 | Mixed-version rollout/compatibility | **controlled_upgrade_window_version_gate_no_mixed_consensus_nodes** | Prevents split-brain | Deployment coordination | Version gate/rollout | Reduces consensus split risk | Old nodes incompatible during transition | **APPROVED (owner, 2026-12-03)** |
 
 ## Finality enforcement proposal (for decision, not implemented)
 - Reorg not crossing finalized block: allowed only if all other checks pass.
@@ -69,5 +69,6 @@ Consolidate RC2 audit/analysis into owner-approvable consensus decisions. No dec
 - Emergency recovery: never normal path; owner-approved, audited, backup-first.
 
 ## Approval record
-- All decisions: **PENDING_OWNER_APPROVAL**.
-- Approver: ____________________ Date: __________ Signature/record: __________
+- D01,D02,D03,D05,D06,D07,D08,D09,D10: **APPROVED by owner (2026-12-03, chat confirmation)**.
+- D04: **PENDING_CLARIFICATION** - owner message included "hybrid_poi_bft_metadata_until_enforced (atau pilih yang tepat)"; explicit final value required.
+- Phase 2 remains blocked until D04 clarified and recorded as APPROVED.

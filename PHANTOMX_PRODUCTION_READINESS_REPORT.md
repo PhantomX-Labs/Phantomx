@@ -213,3 +213,8 @@ Validated: VALID; wrong vout INVALID; wrong amount INVALID; wrong script INVALID
 - Created baseline/readiness/risk/register docs: `PHANTOMX_PRODUCTION_TESTNET_BASELINE.md`, `PHANTOMX_PRODUCTION_TESTNET_READINESS_REPORT.md`, `PHANTOMX_TESTNET_CONSENSUS_RISK_REGISTER.md`, `PHANTOMX_TESTNET_STAKE_VERIFIER_REPORT.md`, `PHANTOMX_TESTNET_AUDIT_REPORT.md`, `PHANTOMX_TESTNET_MONITORING_RUNBOOK.md`, `PHANTOMX_TESTNET_DISASTER_RECOVERY_REPORT.md`.
 - Current VPS: regtest active, security services active, stake verifier authoritative but regtest-configured. No public testnet deployed.
 - Blockers remain: RC2 incomplete, WORM/HSM/managed CA external, monitoring/backup/DR missing, testnet config/deployment/acceptance not done. Mainnet NO-GO, PRODUCTION_READY NO.
+
+## RC2 Owner Decisions (2026-12-03)
+- Owner provided D01-D10 selections. Recorded as APPROVED: D01=H2, D02=lower_tip_hash_big_endian, D03=100;on_exceed=reject_and_alert, D05=reject, D06=manual_owner_approved_resync_with_backup_and_audit, D07=approve_with_backup_regtest_snapshot_staged_rollout, D08=not_applicable, D09=min_confirmations=20;require_finality=true;margin>=D03, D10=controlled_upgrade_window_version_gate_no_mixed_consensus_nodes.
+- **D04 PENDING_CLARIFICATION**: owner message included "hybrid_poi_bft_metadata_until_enforced (atau pilih yang tepat)" - explicit final value required before Phase 2.
+- No consensus code/schema changes made.
