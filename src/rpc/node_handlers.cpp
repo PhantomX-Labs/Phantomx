@@ -2606,7 +2606,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     const std::string cur_st = cur_c ? cur_c : "PENDING";
     auto allowed = [&](const std::string& from, const std::string& to)->bool{
       if (from==to) return true;
-      if (to=="ACTIVE") return from=="PENDING" || from=="SUSPENDED"; // explicit admin activation/reinstatement
+      if (to=="ACTIVE") return from=="PENDING" || from=="SUSPENDED" || from=="REVOKED"; // explicit admin activation/recovery
       if (to=="SUSPENDED") return from=="ACTIVE" || from=="PENDING";
       if (to=="REVOKED") return from=="ACTIVE" || from=="PENDING" || from=="SUSPENDED";
       if (to=="EXPIRED") return from=="ACTIVE" || from=="PENDING" || from=="SUSPENDED";
