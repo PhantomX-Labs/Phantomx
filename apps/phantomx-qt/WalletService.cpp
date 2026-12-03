@@ -1476,8 +1476,10 @@ QVariantMap WalletService::authorizePoolSession(const QVariantMap& submitResult,
     emit miningChanged();
     return out;
   }
-  if (!result.ok() || result.value().result.count("status") == 0 ||
-      result.value().result.at("status") != "authorized") {
+  const std::string nodeStatus = (result.ok() && result.value().result.count("status"))
+      ? result.value().result.at("status") : "";
+  const bool authorized = nodeStatus == "authorized" || nodeStatus == "not_required";
+  if (!result.ok() || nodeStatus.empty() || !authorized) {
     pool_session_authorized_ = false;
     pool_session_status_ = QStringLiteral("Not authorized");
     pool_session_error_ = result.ok() ? tr("Node did not authorize the pool session")
@@ -1490,7 +1492,7 @@ QVariantMap WalletService::authorizePoolSession(const QVariantMap& submitResult,
   }
 
   pool_session_authorized_ = true;
-  pool_session_status_ = QStringLiteral("Authorized");
+  pool_session_status_ = nodeStatus == "not_required" ? QStringLiteral("Not required") : QStringLiteral("Authorized");
   pool_session_error_.clear();
   audit(QStringLiteral("pool_session_authorized"),
         pool_worker_id_ + QStringLiteral(" epoch=") + QString::number(epoch) +
