@@ -41,17 +41,25 @@ bool send_all_bytes(socket_t s, const std::uint8_t* data, std::size_t len) {
   return true;
 }
 
-bool recv_all_bytes(socket_t s, std::uint8_t* data, std::size_t len) {
+bool recv_all_bytes(socket_t s, std::uint8_t* data, std::size_t len,
+                     const std::atomic<bool>* keep_running) {
   std::size_t got = 0;
   while (got < len) {
 #ifdef _WIN32
     const int n = ::recv(s, reinterpret_cast<char*>(data + got), static_cast<int>(len - got), 0);
-    if (n <= 0) return false;
+    if (n < 0) {
+      const int err = WSAGetLastError();
+      if (err == WSAEINTR) continue;
+      if ((err == WSAETIMEDOUT || err == WSAEWOULDBLOCK) && keep_running && keep_running->load()) continue;
+      return false;
+    }
+    if (n == 0) return false;
     got += static_cast<std::size_t>(n);
 #else
     const auto n = ::recv(s, data + got, len - got, 0);
     if (n < 0) {
       if (errno == EINTR) continue;
+      if ((errno == EAGAIN || errno == EWOULDBLOCK) && keep_running && keep_running->load()) continue;
       return false;
     }
     if (n == 0) return false;

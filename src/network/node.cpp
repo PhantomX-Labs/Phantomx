@@ -363,7 +363,7 @@ Result<void> P2PNode::send_message(PeerPtr peer, const Message& msg) {
 
 Result<Message> P2PNode::read_message(PeerPtr peer) {
   std::array<std::uint8_t, 14> header{};
-  if (!recv_all_bytes(peer->fd, header.data(), header.size())) return MakeError(ErrorCode::kIoError, "read header failed");
+  if (!recv_all_bytes(peer->fd, header.data(), header.size(), &peer->alive)) return MakeError(ErrorCode::kIoError, "read header failed");
   BinaryReader hr(std::span<const std::uint8_t>(header.data(), header.size()));
   auto magic = hr.read_u32(); if (!magic.ok()) return magic.error();
   auto type = hr.read_u8(); if (!type.ok()) return type.error();
@@ -374,7 +374,7 @@ Result<Message> P2PNode::read_message(PeerPtr peer) {
   if (magic.value() != config_.network_magic) return MakeError(ErrorCode::kInvalidArgument, "network magic mismatch");
   if (len.value() > config_.max_message_size) return MakeError(ErrorCode::kInvalidArgument, "message too large");
   std::vector<std::uint8_t> payload(len.value());
-  if (len.value() > 0 && !recv_all_bytes(peer->fd, payload.data(), payload.size())) return MakeError(ErrorCode::kIoError, "read payload failed");
+  if (len.value() > 0 && !recv_all_bytes(peer->fd, payload.data(), payload.size(), &peer->alive)) return MakeError(ErrorCode::kIoError, "read payload failed");
   if (payload_checksum(payload) != csum.value()) return MakeError(ErrorCode::kInvalidArgument, "checksum mismatch");
   Message msg;
   msg.network_magic = magic.value();
@@ -695,7 +695,7 @@ void P2PNode::handle_hello(PeerPtr peer, const HelloMessage& hello) {
 
   peer->info.nonce = hello.nonce;
   // Handshake timeout must not become an idle-peer timeout.
-  (void)set_recv_timeout(peer->fd, 0);
+  (void)set_recv_timeout(peer->fd, 15000);
   peer->info.agent = hello.agent;
   peer->info.listen_port = hello.listen_port != 0 ? hello.listen_port : peer->info.port;
   if (is_banned(peer->info.host, peer->info.listen_port)) { remove_peer(peer->id, "banned"); return; }
@@ -1165,12 +1165,16 @@ void P2PNode::maintenance_loop() {
     const auto now = std::chrono::steady_clock::now();
 
     std::vector<PeerPtr> timed_out;
+    std::vector<PeerPtr> idle_timed_out;
     {
       std::scoped_lock lock(mu_);
       for (auto& [_, p] : peers_) {
         if (p->info.state == PeerState::kHandshaking) {
           auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - p->info.connected_at).count();
           if (ms > config_.handshake_timeout_ms) timed_out.push_back(p);
+        } else if (p->info.state == PeerState::kReady) {
+          auto idle_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - p->last_msg).count();
+          if (idle_ms > config_.idle_timeout_ms) idle_timed_out.push_back(p);
         }
       }
     }
@@ -1178,6 +1182,10 @@ void P2PNode::maintenance_loop() {
       score_peer(p, kScoreTimeout, false, true, false);
       maybe_ban(p, "handshake timeout");
       remove_peer(p->id, "handshake timeout");
+    }
+    for (auto& p : idle_timed_out) {
+      score_peer(p, kScoreTimeout, false, true, false);
+      remove_peer(p->id, "idle timeout");
     }
 
     // Reap finished zombie threads best-effort

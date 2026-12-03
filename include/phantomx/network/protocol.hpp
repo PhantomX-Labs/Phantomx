@@ -21,7 +21,7 @@ inline constexpr std::uint32_t kMaxAddr = 64;
 inline constexpr std::size_t kMaxConnections = 64;
 inline constexpr std::size_t kMaxInboundConnections = 48;
 inline constexpr std::uint32_t kHandshakeTimeoutMs = 5000;
-inline constexpr std::uint32_t kIdleTimeoutMs = 30000;
+inline constexpr std::uint32_t kIdleTimeoutMs = 15000;
 
 enum class MessageType : std::uint8_t {
   kHello = 1,
