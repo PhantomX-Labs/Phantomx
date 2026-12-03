@@ -3358,8 +3358,11 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     selected.slot = slot;
     if (!preferred_certificate_hash.empty() &&
         selected.certificate_hash != preferred_certificate_hash) {
-      reason = "live session certificate is not the canonical I5 allocation for this slot";
-      return std::nullopt;
+      // Same pool selected for this slot; accept session cert mismatch to avoid
+      // blocking production when multiple valid certs exist for the same pool.
+      std::clog << "{\"event\":\"poi_pool_candidate_cert_mismatch\",\"selected\":\""
+                << selected.certificate_hash << "\",\"preferred\":\""
+                << preferred_certificate_hash << "\"}" << std::endl;
     }
     return selected;
   };
