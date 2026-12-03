@@ -8,9 +8,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 
-#include <atomic>
 #include <deque>
-#include <unordered_map>
 #include <utility>
 
 #include "phantomx/wallet/wallet.hpp"
@@ -200,7 +198,6 @@ class WalletService final : public QObject {
   QString datadir_;
   QString config_path_;
   QString rpc_error_;
-  std::atomic<bool> refresh_in_progress_{false};
   bool node_online_ = false;
   uint32_t chain_height_ = 0;
   uint32_t header_height_ = 0;
@@ -238,13 +235,4 @@ class WalletService final : public QObject {
   std::deque<std::pair<qint64, uint32_t>> wallet_scan_samples_;
   QVariantList local_tx_history_;
   MiningSettings mining_;
-  QVariantMap mining_status_cache_;
-  qint64 mining_status_cache_ms_ = 0;
-  std::unordered_map<std::string, std::string> cached_poi_info_;
-  bool cached_poi_info_ok_ = false;
-  qint64 cached_poi_info_ms_ = 0;
-  std::atomic<bool> poi_info_inflight_{false};
-  QVariantList tx_cache_;
-  qint64 tx_cache_ms_ = 0;
-  std::atomic<bool> tx_refreshing_{false};
 };

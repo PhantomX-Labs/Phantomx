@@ -537,7 +537,7 @@ void WalletBridge::applySettings(const QString& network, const QString& datadir,
   if (!datadir.trimmed().isEmpty() && datadir.trimmed() != oldDatadir) service_->setDatadir(datadir.trimmed());
   if (!rpc.trimmed().isEmpty() && rpc.trimmed() != oldRpc) service_->setNodeRpc(rpc.trimmed());
   emit message(QStringLiteral("Settings applied."), false);
-  QTimer::singleShot(0, this, [this]() { refresh(); });
+  refresh();
 }
 
 void WalletBridge::setTreasuryAddress(const QString& address) {
