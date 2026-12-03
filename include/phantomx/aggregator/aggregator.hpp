@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -188,6 +189,7 @@ class AggregationEngine {
   std::vector<DisputeRecord> disputes_;
   std::unordered_map<std::string, AssignmentRecord> assignments_;
   AggregatorRegistry registry_;
+  mutable std::recursive_mutex mu_;
 };
 
 }  // namespace phantomx::aggregator

@@ -209,6 +209,7 @@ std::string AggregationEngine::cert_key(const Hash256Bytes& h) {
 }
 
 Result<void> AggregationEngine::submit_attestation(const AggregationRequest& req, const VerifierAttestation& a, std::uint64_t now) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (same32(a.verifier_pubkey, zero32())) return MakeError(ErrorCode::kInvalidArgument, "empty verifier pubkey");
   if (a.assignment_id != req.assignment_id) return MakeError(ErrorCode::kInvalidArgument, "assignment mismatch");
   if (a.subject_id != req.subject_id) return MakeError(ErrorCode::kInvalidArgument, "subject mismatch");
@@ -238,6 +239,7 @@ Result<void> AggregationEngine::submit_attestation(const AggregationRequest& req
 }
 
 std::size_t AggregationEngine::attestation_count(const std::array<std::uint8_t, 32>& assignment_id) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   auto it = by_assignment_.find(assignment_key(assignment_id));
   return it == by_assignment_.end() ? 0 : it->second.size();
 }
@@ -316,6 +318,7 @@ Result<VerificationCertificate> AggregationEngine::build_certificate(const Aggre
 }
 
 Result<void> AggregationEngine::store_certificate(const VerificationCertificate& cert) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (!verify_certificate(cert)) return MakeError(ErrorCode::kInvalidArgument, "invalid certificate");
   auto h = certificate_hash(cert);
   certificates_[cert_key(h)] = cert;
@@ -323,11 +326,13 @@ Result<void> AggregationEngine::store_certificate(const VerificationCertificate&
 }
 
 const VerificationCertificate* AggregationEngine::get_certificate(const Hash256Bytes& cert_hash) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   auto it = certificates_.find(cert_key(cert_hash));
   return it == certificates_.end() ? nullptr : &it->second;
 }
 
 std::vector<Hash256Bytes> AggregationEngine::certificate_hashes() const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   std::vector<Hash256Bytes> out;
   out.reserve(certificates_.size());
   for (const auto& [k, c] : certificates_) out.push_back(certificate_hash(c));
@@ -336,6 +341,7 @@ std::vector<Hash256Bytes> AggregationEngine::certificate_hashes() const {
 }
 
 bool AggregationEngine::verify_certificate(const VerificationCertificate& cert) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   // D14 requires the coinbase address to be inside the signed certificate body.
   // Version 1 certificates cannot prove it, so they are rejected outright.
   if (cert.version != 2) return false;
@@ -377,6 +383,7 @@ bool AggregationEngine::verify_certificate(const VerificationCertificate& cert) 
 }
 
 Result<DisputeRecord> AggregationEngine::open_dispute(const std::array<std::uint8_t, 32>& assignment_id, const std::array<std::uint8_t, 32>& reporter, std::string reason, std::uint64_t now) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (same32(reporter, zero32())) return MakeError(ErrorCode::kInvalidArgument, "empty reporter");
   DisputeRecord d;
   d.assignment_id = assignment_id;
@@ -397,6 +404,7 @@ Result<DisputeRecord> AggregationEngine::open_dispute(const std::array<std::uint
 }
 
 Result<void> AggregationEngine::resolve_dispute(const std::array<std::uint8_t, 32>& dispute_id, DisputeStatus status) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   for (auto& d : disputes_) {
     if (d.dispute_id == dispute_id) {
       d.status = status;
@@ -407,6 +415,7 @@ Result<void> AggregationEngine::resolve_dispute(const std::array<std::uint8_t, 3
 }
 
 Result<void> AggregationEngine::register_assignment(AssignmentRecord r) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   if (same32(r.assignment_id, zero32())) return MakeError(ErrorCode::kInvalidArgument, "empty assignment_id");
   const auto k = assignment_key(r.assignment_id);
   if (assignments_.find(k) != assignments_.end()) return MakeError(ErrorCode::kInvalidArgument, "assignment already exists");
@@ -415,11 +424,13 @@ Result<void> AggregationEngine::register_assignment(AssignmentRecord r) {
 }
 
 const AssignmentRecord* AggregationEngine::get_assignment(const std::array<std::uint8_t, 32>& assignment_id) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   auto it = assignments_.find(assignment_key(assignment_id));
   return it == assignments_.end() ? nullptr : &it->second;
 }
 
 Result<void> AggregationEngine::rotate_assignment(const std::array<std::uint8_t, 32>& assignment_id, const std::array<std::uint8_t, 32>& new_aggregator_pubkey, std::uint64_t now) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   auto it = assignments_.find(assignment_key(assignment_id));
   if (it == assignments_.end()) return MakeError(ErrorCode::kNotFound, "assignment not found");
   if (same32(new_aggregator_pubkey, zero32())) return MakeError(ErrorCode::kInvalidArgument, "empty aggregator pubkey");
@@ -511,6 +522,7 @@ bool apply_binding_json(VerificationCertificate& c, const std::string& text) {
 }
 
 Result<void> AggregationEngine::save_state(const std::string& path) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   std::ofstream out(path, std::ios::trunc);
   if (!out.is_open()) return MakeError(ErrorCode::kInternalError, "cannot open aggregator state for write");
   for (const auto& [k,c] : certificates_) {
@@ -535,6 +547,7 @@ Result<void> AggregationEngine::save_state(const std::string& path) const {
 }
 
 Result<void> AggregationEngine::load_state(const std::string& path) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   std::ifstream in(path);
   if (!in.is_open()) return MakeError(ErrorCode::kNotFound, "aggregator state not found");
   std::string line;
@@ -587,6 +600,7 @@ Result<void> AggregationEngine::load_state(const std::string& path) {
 }
 
 Result<void> AggregationEngine::save_state_db(const std::string& path) const {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   auto db = phantomx::db::SqliteDb::open(path);
   if (!db.ok()) return db.error();
   auto c1 = db.value().exec("CREATE TABLE IF NOT EXISTS certificates(cert_hash TEXT PRIMARY KEY, cert_line TEXT NOT NULL, assignment_id TEXT, subject_id TEXT, result INTEGER, issued_at INTEGER);");
@@ -633,6 +647,7 @@ Result<void> AggregationEngine::save_state_db(const std::string& path) const {
 }
 
 Result<void> AggregationEngine::load_state_db(const std::string& path) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
   auto db = phantomx::db::SqliteDb::open(path);
   if (!db.ok()) return db.error();
   auto c1 = db.value().exec("CREATE TABLE IF NOT EXISTS certificates(cert_hash TEXT PRIMARY KEY, cert_line TEXT NOT NULL, assignment_id TEXT, subject_id TEXT, result INTEGER, issued_at INTEGER);");
