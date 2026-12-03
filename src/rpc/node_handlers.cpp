@@ -6470,6 +6470,11 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         }
         if (reward.empty() || sessionWorker.empty() || sessionEvidence.empty() ||
             sessionCertificate.empty()) continue;
+        if (!poi_session_authorized(now_ms)) {
+          clear_poi_session();
+          std::clog << "{\"event\":\"poi_pool_candidate_rejected\",\"reason\":\"pool session expired\"}" << std::endl;
+          continue;
+        }
         std::string verificationReason;
         if (!verify_session_certificate(sessionCertificate, sessionEpoch, sessionEvidence,
                                         reward, verificationReason)) {
