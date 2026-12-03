@@ -3175,7 +3175,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       reason = "invalid certificate_hash";
       return false;
     }
-    const auto* cert = aggregator.get_certificate(cert_hash);
+    const auto certOpt = aggregator.get_certificate(cert_hash); const auto* cert = certOpt ? &*certOpt : nullptr;
     if (!cert) {
       reason = "aggregator certificate not found";
       return false;
@@ -3260,7 +3260,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     auto canonicalId = lower_local(to_hex_local(cert->certificate_id));
     std::size_t canonical_weight = canonicalWeight;
     for (const auto& candidateHash : aggregator.certificate_hashes()) {
-      const auto* candidate = aggregator.get_certificate(candidateHash);
+      const auto candidateOpt = aggregator.get_certificate(candidateHash); const auto* candidate = candidateOpt ? &*candidateOpt : nullptr;
       if (!candidate || !aggregator.verify_certificate(*candidate) ||
           candidate->epoch_id != cert->epoch_id ||
           candidate->snapshot_id != cert->snapshot_id ||
@@ -3298,7 +3298,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       -> std::optional<PoiAttestedAllocation> {
     std::unordered_map<std::string, PoiAttestedAllocation> best_by_pool;
     for (const auto& cert_hash : aggregator.certificate_hashes()) {
-      const auto* cert = aggregator.get_certificate(cert_hash);
+      const auto certOpt = aggregator.get_certificate(cert_hash); const auto* cert = certOpt ? &*certOpt : nullptr;
       if (cert == nullptr || cert->version < 2 ||
           cert->result != phantomx::aggregator::AttestationResult::kAccept ||
           cert->epoch_id != epoch || cert->units < phantomx::consensus::kMinVerifiedShares ||
@@ -6027,7 +6027,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       return ok(req.id, {{"status","ok"},{"count",std::to_string(hashes.size())},{"certificate_hashes",list}});
     }
     Hash256Bytes h{}; if (!parse_id32(it->second,h)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid certificate_hash");
-    const auto* cert = aggregator.get_certificate(h);
+    const auto certOpt = aggregator.get_certificate(h); const auto* cert = certOpt ? &*certOpt : nullptr;
     if (!cert) return err(req.id, RpcErrorCode::kNotFound, "certificate not found");
     return ok(req.id, {{"status","ok"},{"certificate_hash",it->second},{"version",std::to_string(cert->version)},{"epoch_id",std::to_string(cert->epoch_id)},{"assignment_id",to_hex_local(cert->assignment_id)},{"subject_id",to_hex_local(cert->subject_id)},{"result",cert->result==phantomx::aggregator::AttestationResult::kAccept?"accept":"reject"},{"quorum_required",std::to_string(cert->quorum_required)},{"quorum_achieved",std::to_string(cert->quorum_achieved)},{"pool_id",cert->pool_id},{"pool_reward_address",cert->pool_poi_reward_address},{"units",std::to_string(cert->units)},{"window_from",std::to_string(cert->window_from)},{"window_to",std::to_string(cert->window_to)},{"worker_contribution_root",cert->worker_contribution_root},{"snapshot_id",to_hex_local(cert->snapshot_id)},{"certificate_id",to_hex_local(cert->certificate_id)},{"aggregator_pubkey",to_hex_local(cert->aggregator_pubkey)}});
   });
@@ -6035,7 +6035,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     auto it=req.params.find("certificate_hash");
     if (it!=req.params.end()) {
       Hash256Bytes h{}; if (!parse_id32(it->second,h)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid certificate_hash");
-      const auto* cert = aggregator.get_certificate(h);
+      const auto certOpt = aggregator.get_certificate(h); const auto* cert = certOpt ? &*certOpt : nullptr;
       if (!cert) return ok(req.id, {{"valid","false"},{"reason","certificate not found"}});
       bool v = aggregator.verify_certificate(*cert);
       return ok(req.id, {{"valid", v?"true":"false"}, {"mode","stored_certificate"}, {"certificate_hash",it->second}});

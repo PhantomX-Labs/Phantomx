@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -163,7 +164,7 @@ class AggregationEngine {
   [[nodiscard]] bool verify_certificate(const VerificationCertificate& cert) const;
   [[nodiscard]] std::size_t attestation_count(const std::array<std::uint8_t, 32>& assignment_id) const;
   [[nodiscard]] Result<void> store_certificate(const VerificationCertificate& cert);
-  [[nodiscard]] const VerificationCertificate* get_certificate(const Hash256Bytes& cert_hash) const;
+  [[nodiscard]] std::optional<VerificationCertificate> get_certificate(const Hash256Bytes& cert_hash) const;
   [[nodiscard]] std::vector<Hash256Bytes> certificate_hashes() const;
   [[nodiscard]] Result<DisputeRecord> open_dispute(const std::array<std::uint8_t, 32>& assignment_id, const std::array<std::uint8_t, 32>& reporter, std::string reason, std::uint64_t now);
   [[nodiscard]] Result<void> resolve_dispute(const std::array<std::uint8_t, 32>& dispute_id, DisputeStatus status);

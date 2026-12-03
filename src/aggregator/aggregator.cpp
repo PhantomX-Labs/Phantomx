@@ -325,10 +325,11 @@ Result<void> AggregationEngine::store_certificate(const VerificationCertificate&
   return Result<void>{};
 }
 
-const VerificationCertificate* AggregationEngine::get_certificate(const Hash256Bytes& cert_hash) const {
+std::optional<VerificationCertificate> AggregationEngine::get_certificate(const Hash256Bytes& cert_hash) const {
   std::lock_guard<std::recursive_mutex> lk(mu_);
   auto it = certificates_.find(cert_key(cert_hash));
-  return it == certificates_.end() ? nullptr : &it->second;
+  if (it == certificates_.end()) return std::nullopt;
+  return it->second;
 }
 
 std::vector<Hash256Bytes> AggregationEngine::certificate_hashes() const {
