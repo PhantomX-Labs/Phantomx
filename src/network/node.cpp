@@ -86,7 +86,7 @@ struct P2PNode::PeerConn {
   std::mutex send_mu;
   std::atomic<bool> alive{true};
   std::thread thread;
-  std::chrono::steady_clock::time_point last_msg{};
+  std::atomic<std::int64_t> last_msg_ns{0};
   std::uint32_t msg_count_window = 0;
   std::chrono::steady_clock::time_point window_start{};
   std::atomic<std::uint64_t> last_ping_nonce{0};
@@ -253,7 +253,7 @@ void P2PNode::accept_loop() {
     peer->info.state = PeerState::kHandshaking;
     peer->info.connected_at = std::chrono::steady_clock::now();
     peer->info.last_seen = peer->info.connected_at;
-    peer->last_msg = peer->info.connected_at;
+    peer->last_msg_ns.store(peer->info.connected_at.time_since_epoch().count(), std::memory_order_relaxed);
     peer->window_start = peer->info.connected_at;
     set_recv_timeout(cfd, config_.handshake_timeout_ms);
     // Publish the peer and assign its worker thread under one lock. Otherwise
@@ -321,7 +321,7 @@ Result<void> P2PNode::connect(const std::string& host, std::uint16_t port) {
   peer->info.state = PeerState::kHandshaking;
   peer->info.connected_at = std::chrono::steady_clock::now();
   peer->info.last_seen = peer->info.connected_at;
-  peer->last_msg = peer->info.connected_at;
+  peer->last_msg_ns.store(peer->info.connected_at.time_since_epoch().count(), std::memory_order_relaxed);
   peer->window_start = peer->info.connected_at;
 
   // Send hello before publishing the peer. Maintenance and shutdown must not
@@ -392,7 +392,7 @@ void P2PNode::peer_loop(PeerPtr peer) {
       break;
     }
     peer->info.last_seen = std::chrono::steady_clock::now();
-    peer->last_msg = peer->info.last_seen;
+    peer->last_msg_ns.store(peer->info.last_seen.time_since_epoch().count(), std::memory_order_relaxed);
     if (!check_rate_limit(peer)) {
       score_peer(peer, kScoreSpam, false, false, true);
       maybe_ban(peer, "rate limit exceeded");
@@ -1173,7 +1173,7 @@ void P2PNode::maintenance_loop() {
           auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - p->info.connected_at).count();
           if (ms > config_.handshake_timeout_ms) timed_out.push_back(p);
         } else if (p->info.state == PeerState::kReady) {
-          auto idle_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - p->last_msg).count();
+          auto idle_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - std::chrono::steady_clock::time_point(std::chrono::steady_clock::duration(p->last_msg_ns.load(std::memory_order_relaxed)))).count();
           if (idle_ms > config_.idle_timeout_ms) idle_timed_out.push_back(p);
         }
       }
