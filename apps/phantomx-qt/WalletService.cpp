@@ -1120,11 +1120,14 @@ QString WalletService::poolDomain() const {
 }
 
 QString WalletService::poolApiUrlForDomain(const QString& poolDomain) const {
-  QString authority = poolDomain.trimmed();
-  if (authority.isEmpty()) authority = QStringLiteral("127.0.0.1:3000");
+  QString input = poolDomain.trimmed();
+  if (input.isEmpty()) input = QStringLiteral("127.0.0.1:3000");
+  QString explicitScheme;
+  QString authority = input;
   if (authority.contains(QStringLiteral("://"))) {
     const QUrl parsed(authority);
     if (parsed.isValid() && !parsed.host().isEmpty()) {
+      explicitScheme = parsed.scheme().toLower();
       authority = parsed.host();
       if (parsed.port() > 0) authority += QStringLiteral(":") + QString::number(parsed.port());
     }
@@ -1136,8 +1139,14 @@ QString WalletService::poolApiUrlForDomain(const QString& poolDomain) const {
     authority = authority.left(colon);
   }
   const bool loopback = isLoopbackHost(authority);
-  const QString scheme = loopback ? QStringLiteral("http") : QStringLiteral("https");
-  if (loopback && port == 443) port = 3000;
+  QString scheme = explicitScheme;
+  if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https")) {
+    scheme = loopback ? QStringLiteral("http") : QStringLiteral("https");
+  }
+  if (loopback && port == 443 && scheme == QStringLiteral("http")) port = 3000;
+  if (explicitScheme.isEmpty() && !loopback && scheme == QStringLiteral("https")) {
+    // keep explicit/derived port
+  }
   return scheme + QStringLiteral("://") + authority + QStringLiteral(":") + QString::number(port);
 }
 
