@@ -1414,7 +1414,12 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       std::unique_lock<std::mutex> lk;
       if (anti_sybil_mu) lk = std::unique_lock<std::mutex>(*anti_sybil_mu);
       auto rr = anti_sybil->register_simple(sp, now, !source_ip.empty());
-      if (!rr.ok()) return rr;
+      if (!rr.ok()) {
+        const auto msg = rr.error().to_string();
+        const bool identity_gap = !identity_pubkey_hex.empty() && sp.verified &&
+            msg.find("full signed NodeIdentity required for remote participant") != std::string::npos;
+        if (!identity_gap) return rr;
+      }
     }
     if (!save_anti_sybil()) {
       return phantomx::MakeError(phantomx::ErrorCode::kInternalError, "anti-sybil state persistence failed");
