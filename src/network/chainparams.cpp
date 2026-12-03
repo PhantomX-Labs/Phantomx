@@ -115,15 +115,30 @@ std::vector<NetAddress> default_seed_peers(Network network) {
       "pool.phantomx.biz.id",
       "node.phantomx.biz.id",
   };
+  // Testnet bootstrap seed. Use explicit port because the current public
+  // testnet deployment may differ from default_p2p_port(testnet).
+  static constexpr std::array<std::string_view, 1> kTestnetSeeds{
+      "173.212.202.60",
+  };
 
-  if (network != Network::kMainnet) return {};
   const auto port = default_p2p_port(network);
-  std::vector<NetAddress> seeds;
-  seeds.reserve(kMainnetSeeds.size());
-  for (const auto host : kMainnetSeeds) {
-    seeds.push_back(NetAddress{std::string(host), port, 0, 0});
+  if (network == Network::kMainnet) {
+    std::vector<NetAddress> seeds;
+    seeds.reserve(kMainnetSeeds.size());
+    for (const auto host : kMainnetSeeds) {
+      seeds.push_back(NetAddress{std::string(host), port, 0, 0});
+    }
+    return seeds;
   }
-  return seeds;
+  if (network == Network::kTestnet) {
+    std::vector<NetAddress> seeds;
+    seeds.reserve(kTestnetSeeds.size());
+    for (const auto host : kTestnetSeeds) {
+      seeds.push_back(NetAddress{std::string(host), 19750, 0, 0});
+    }
+    return seeds;
+  }
+  return {};
 }
 
 Result<std::vector<NetAddress>> parse_seed_peers(std::string_view csv, Network network) {

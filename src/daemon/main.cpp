@@ -40,6 +40,14 @@
 #include "phantomx/rpc/rpc.hpp"
 #include "phantomx/utxo/mempool.hpp"
 
+#ifdef __linux__
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
+
 namespace {
 constexpr const char* kName = "phantomxd";
 constexpr const char* kVersion = "0.1.0";
@@ -628,6 +636,64 @@ int main(int argc, char* argv[]) {
   // supports a full regtest mesh when multiple host:port targets are given.
   if (auto cli_connect = opt("--connect"); cli_connect.has_value()) {
     if (!apply_seed_input(*cli_connect, "--connect")) return 2;
+  }
+  // Avoid self-dial loops when this node is listed as its own seed.
+  {
+    std::vector<std::string> local_ips{"127.0.0.1", "::1", "localhost", "0.0.0.0"};
+#ifdef __linux__
+    ifaddrs* ifa = nullptr;
+    if (getifaddrs(&ifa) == 0) {
+      for (auto* it = ifa; it != nullptr; it = it->ifa_next) {
+        if (!it->ifa_addr) continue;
+        char buf[INET6_ADDRSTRLEN] = {};
+        if (it->ifa_addr->sa_family == AF_INET) {
+          auto* a = reinterpret_cast<sockaddr_in*>(it->ifa_addr);
+          if (inet_ntop(AF_INET, &a->sin_addr, buf, sizeof(buf))) local_ips.emplace_back(buf);
+        } else if (it->ifa_addr->sa_family == AF_INET6) {
+          auto* a = reinterpret_cast<sockaddr_in6*>(it->ifa_addr);
+          if (inet_ntop(AF_INET6, &a->sin6_addr, buf, sizeof(buf))) local_ips.emplace_back(buf);
+        }
+      }
+      freeifaddrs(ifa);
+    }
+#endif
+    auto is_self = [&](const phantomx::network::NetAddress& s) {
+      if (s.port != p2p_network.listen_port) return false;
+      for (const auto& ip : local_ips) if (s.host == ip) return true;
+      // Resolve seed host and skip if it maps to a local interface.
+      addrinfo hints{};
+      hints.ai_socktype = SOCK_STREAM;
+      hints.ai_family = AF_UNSPEC;
+      addrinfo* res = nullptr;
+      if (getaddrinfo(s.host.c_str(), nullptr, &hints, &res) == 0) {
+        for (auto* it = res; it != nullptr; it = it->ai_next) {
+          char buf[INET6_ADDRSTRLEN] = {};
+          if (it->ai_family == AF_INET) {
+            auto* a = reinterpret_cast<sockaddr_in*>(it->ai_addr);
+            if (inet_ntop(AF_INET, &a->sin_addr, buf, sizeof(buf))) {
+              for (const auto& ip : local_ips) if (ip == buf) { freeaddrinfo(res); return true; }
+            }
+          } else if (it->ai_family == AF_INET6) {
+            auto* a = reinterpret_cast<sockaddr_in6*>(it->ai_addr);
+            if (inet_ntop(AF_INET6, &a->sin6_addr, buf, sizeof(buf))) {
+              for (const auto& ip : local_ips) if (ip == buf) { freeaddrinfo(res); return true; }
+            }
+          }
+        }
+        freeaddrinfo(res);
+      }
+      return false;
+    };
+    std::vector<phantomx::network::NetAddress> filtered;
+    filtered.reserve(seeds.size());
+    for (const auto& s : seeds) {
+      if (is_self(s)) {
+        logger.info("p2p_seed_skipped_self", {{"host", s.host}, {"port", std::to_string(s.port)}});
+      } else {
+        filtered.push_back(s);
+      }
+    }
+    seeds = std::move(filtered);
   }
   p2p_network.seed_peers = std::move(seeds);
   logger.info("p2p_seed_peers", {{"source", seed_source},
