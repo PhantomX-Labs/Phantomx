@@ -5842,7 +5842,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     phantomx::aggregator::AggregatorRecord r;
     if (!parse_id32(pk->second,r.aggregator_pubkey)||!parse_id32(op->second,r.operator_pubkey)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid pubkey hex");
     r.endpoint = req.params.count("endpoint")?req.params.at("endpoint"):"";
-    auto res = aggregator.registry().register_aggregator(r, static_cast<std::uint64_t>(std::time(nullptr)));
+    auto res = aggregator.register_aggregator(std::move(r), static_cast<std::uint64_t>(std::time(nullptr)));
     if (!res.ok()) return err(req.id, RpcErrorCode::kInvalidParams, res.error().to_string());
     return ok(req.id, {{"status","registered"},{"aggregator_pubkey",pk->second}});
   });
@@ -5859,7 +5859,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     if (st->second=="offline") as = phantomx::aggregator::AggregatorStatus::kOffline;
     else if (st->second=="suspended") as = phantomx::aggregator::AggregatorStatus::kSuspended;
     else if (st->second=="banned") as = phantomx::aggregator::AggregatorStatus::kBanned;
-    auto r = aggregator.registry().set_status(id, as, static_cast<std::uint64_t>(std::time(nullptr)));
+    auto r = aggregator.set_aggregator_status(id, as, static_cast<std::uint64_t>(std::time(nullptr)));
     if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
     return ok(req.id, {{"status","ok"},{"aggregator_pubkey",pk->second},{"new_status",st->second}});
   });
@@ -5904,7 +5904,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   server.register_method("aggregator_get_assignment", [&aggregator, parse_id32](const RpcRequest& req) {
     auto aid=req.params.find("assignment_id"); if (aid==req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing assignment_id");
     std::array<std::uint8_t,32> a{}; if (!parse_id32(aid->second,a)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid assignment_id");
-    const auto* r = aggregator.get_assignment(a);
+    const auto rOpt = aggregator.get_assignment(a); const auto* r = rOpt ? &*rOpt : nullptr;
     if (!r) return err(req.id, RpcErrorCode::kNotFound, "assignment not found");
     return ok(req.id, {{"status","ok"},{"assignment_id",aid->second},{"subject_id",to_hex_local(r->subject_id)},{"aggregator_pubkey",to_hex_local(r->aggregator_pubkey)},{"active",r->active?"true":"false"}});
   });

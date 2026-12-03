@@ -168,10 +168,12 @@ class AggregationEngine {
   [[nodiscard]] std::vector<Hash256Bytes> certificate_hashes() const;
   [[nodiscard]] Result<DisputeRecord> open_dispute(const std::array<std::uint8_t, 32>& assignment_id, const std::array<std::uint8_t, 32>& reporter, std::string reason, std::uint64_t now);
   [[nodiscard]] Result<void> resolve_dispute(const std::array<std::uint8_t, 32>& dispute_id, DisputeStatus status);
-  [[nodiscard]] const std::vector<DisputeRecord>& disputes() const noexcept { return disputes_; }
+  [[nodiscard]] std::vector<DisputeRecord> disputes() const { std::lock_guard<std::recursive_mutex> lk(mu_); return disputes_; }
   [[nodiscard]] Result<void> register_assignment(AssignmentRecord r);
-  [[nodiscard]] const AssignmentRecord* get_assignment(const std::array<std::uint8_t, 32>& assignment_id) const;
+  [[nodiscard]] std::optional<AssignmentRecord> get_assignment(const std::array<std::uint8_t, 32>& assignment_id) const;
   [[nodiscard]] Result<void> rotate_assignment(const std::array<std::uint8_t, 32>& assignment_id, const std::array<std::uint8_t, 32>& new_aggregator_pubkey, std::uint64_t now);
+  [[nodiscard]] Result<void> register_aggregator(AggregatorRecord r, std::uint64_t now);
+  [[nodiscard]] Result<void> set_aggregator_status(const std::array<std::uint8_t, 32>& pk, AggregatorStatus status, std::uint64_t now);
   [[nodiscard]] Result<void> save_state(const std::string& path) const;
   [[nodiscard]] Result<void> load_state(const std::string& path);
   [[nodiscard]] Result<void> save_state_db(const std::string& path) const;

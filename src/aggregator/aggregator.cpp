@@ -424,10 +424,21 @@ Result<void> AggregationEngine::register_assignment(AssignmentRecord r) {
   return Result<void>{};
 }
 
-const AssignmentRecord* AggregationEngine::get_assignment(const std::array<std::uint8_t, 32>& assignment_id) const {
+std::optional<AssignmentRecord> AggregationEngine::get_assignment(const std::array<std::uint8_t, 32>& assignment_id) const {
   std::lock_guard<std::recursive_mutex> lk(mu_);
   auto it = assignments_.find(assignment_key(assignment_id));
-  return it == assignments_.end() ? nullptr : &it->second;
+  if (it == assignments_.end()) return std::nullopt;
+  return it->second;
+}
+
+Result<void> AggregationEngine::register_aggregator(AggregatorRecord r, std::uint64_t now) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
+  return registry_.register_aggregator(std::move(r), now);
+}
+
+Result<void> AggregationEngine::set_aggregator_status(const std::array<std::uint8_t, 32>& pk, AggregatorStatus status, std::uint64_t now) {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
+  return registry_.set_status(pk, status, now);
 }
 
 Result<void> AggregationEngine::rotate_assignment(const std::array<std::uint8_t, 32>& assignment_id, const std::array<std::uint8_t, 32>& new_aggregator_pubkey, std::uint64_t now) {
