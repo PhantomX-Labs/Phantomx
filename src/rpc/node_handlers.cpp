@@ -285,6 +285,7 @@ static std::string poi_effective_machine(const std::string& participant, const s
 
 static bool poi_ip_reject_conflict(const std::string& ip, const std::string& owner_address, [[maybe_unused]] const std::string& participant_id, std::string& reason) {
   if (ip.empty()) return false; // local/internal calls; cannot enforce IP policy
+  if (ip == "127.0.0.1" || ip == "::1" || ip == "localhost") return false;
   auto it = g_poi_ip_bindings.find(ip);
   if (it == g_poi_ip_bindings.end()) return false;
   const auto now = static_cast<std::uint64_t>(std::time(nullptr));
