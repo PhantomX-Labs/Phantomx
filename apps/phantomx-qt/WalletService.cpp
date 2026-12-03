@@ -10,6 +10,9 @@
 #include <unordered_map>
 
 #include <QCoreApplication>
+#include <QMetaObject>
+#include <QPointer>
+#include <thread>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -103,6 +106,20 @@ bool isLoopbackHost(const QString& host) {
 
 QString defaultNodeRpcForNetwork(phantomx::Network n) {
   return QString("http://127.0.0.1:%1").arg(phantomx::default_rpc_port(n));
+}
+
+QString normalizeNodeRpcEndpoint(const QString& rpc, const QString& network) {
+  QString s = rpc.trimmed();
+  if (s.isEmpty()) return {};
+  if (!s.contains(QStringLiteral("://"))) s = QStringLiteral("http://") + s;
+  const QUrl u(s);
+  if (!u.isValid() || u.host().isEmpty()) return rpc.trimmed();
+  QUrl out = u;
+  if (out.port() == -1) {
+    auto n = phantomx::network_from_string(network.toStdString());
+    out.setPort(static_cast<int>(phantomx::default_rpc_port(n.value_or(phantomx::Network::kTestnet))));
+  }
+  return out.toString(QUrl::FullyEncoded);
 }
 
 struct LocalWalletAccount {
@@ -280,12 +297,12 @@ void WalletService::loadConfig(bool preserve_network) {
 
   const auto cfgPath = std::filesystem::path(config_path_.toStdString());
   if (!std::filesystem::exists(cfgPath)) {
-    if (!savedRpc.isEmpty()) node_rpc_ = savedRpc;
+    if (!savedRpc.isEmpty()) node_rpc_ = normalizeNodeRpcEndpoint(savedRpc, network_);
     return;
   }
   auto loaded = phantomx::Config::load_file(cfgPath);
   if (!loaded.ok()) {
-    if (!savedRpc.isEmpty()) node_rpc_ = savedRpc;
+    if (!savedRpc.isEmpty()) node_rpc_ = normalizeNodeRpcEndpoint(savedRpc, network_);
     return;
   }
   const auto& cfg = loaded.value();
@@ -315,7 +332,7 @@ void WalletService::loadConfig(bool preserve_network) {
   auto rb = cfg.get("rpcbind");
   const auto host = rb.has_value() && *rb != "0.0.0.0" ? QString::fromStdString(*rb) : QStringLiteral("127.0.0.1");
   if (rp.has_value()) node_rpc_ = QString("http://%1:%2").arg(host, QString::fromStdString(*rp));
-  if (!savedRpc.isEmpty()) node_rpc_ = savedRpc;
+  if (!savedRpc.isEmpty()) node_rpc_ = normalizeNodeRpcEndpoint(savedRpc, network_);
   if (auto rt = cfg.get("rpctoken"); rt.has_value() && !rt->empty()) rpc_token_ = QString::fromStdString(*rt);
   else if (auto pw = cfg.get("rpcpassword"); pw.has_value() && !pw->empty()) rpc_token_ = QString::fromStdString(*pw);
   if (auto tr = cfg.get("treasury"); tr.has_value() && treasury_address_.isEmpty()) treasury_address_ = QString::fromStdString(*tr);
@@ -412,9 +429,9 @@ void WalletService::setNetwork(const QString& network) {
 }
 
 void WalletService::setNodeRpc(const QString& rpc) {
-  const QString trimmed = rpc.trimmed();
-  if (trimmed.isEmpty() || node_rpc_ == trimmed) return;
-  node_rpc_ = trimmed;
+  const QString normalized = normalizeNodeRpcEndpoint(rpc, network_);
+  if (normalized.isEmpty() || node_rpc_ == normalized) return;
+  node_rpc_ = normalized;
   std::error_code ec;
   std::filesystem::create_directories(std::filesystem::path(datadir_.toStdString()), ec);
   QSettings s(QString::fromStdString((std::filesystem::path(datadir_.toStdString()) / "qt-wallet.ini").string()), QSettings::IniFormat);
@@ -798,72 +815,8 @@ void WalletService::loadLocalChainFallback() {
 
 QVariantMap WalletService::refreshNodeStatus() {
   QVariantMap out;
-  out["online"] = false;
-  rpc_error_.clear();
-  resync_required_ = false;
-  checkpoint_state_ = QStringLiteral("disabled");
-  resync_reason_.clear();
-  auto h = wallet_.chain_height();
-  auto c = wallet_.connection_count();
-  node_online_ = h.ok();
-  chain_height_ = h.ok() ? h.value() : 0;
-  connection_count_ = c.ok() ? c.value() : 0;
-  balance_atoms_ = 0;
-  spendable_balance_atoms_ = 0;
-  immature_balance_atoms_ = 0;
-  if (node_online_) {
-    for (const auto& acc : wallet_.accounts()) {
-      std::unordered_map<std::string, std::string> params;
-      params["public_key_hex"] = acc.public_key_hex;
-      auto resp = wallet_.call_rpc("getbalance", params);
-      if (!resp.ok()) continue;
-      const auto& r = resp.value().result;
-      uint64_t spendable = 0;
-      uint64_t immature = 0;
-      if (auto it = r.find("spendable_atoms"); it != r.end()) { try { spendable = static_cast<uint64_t>(std::stoull(it->second)); } catch (...) {} }
-      else if (auto it2 = r.find("atoms"); it2 != r.end()) { try { spendable = static_cast<uint64_t>(std::stoull(it2->second)); } catch (...) {} }
-      if (auto it = r.find("immature_atoms"); it != r.end()) { try { immature = static_cast<uint64_t>(std::stoull(it->second)); } catch (...) {} }
-      spendable_balance_atoms_ += spendable;
-      immature_balance_atoms_ += immature;
-    }
-    balance_atoms_ = spendable_balance_atoms_ + immature_balance_atoms_;
-  }
-  using_local_data_ = false;
-  data_source_note_.clear();
-  local_tx_history_.clear();
-  if (!h.ok()) rpc_error_ = errText(h.error());
-
-  header_height_ = chain_height_;
-  // Best-effort blockchain info for the observed network target and tip time.
-  auto bc = nodeCall("getblockchaininfo", {});
-  if (bc.ok()) {
-    const auto& r = bc.value().result;
-    try {
-      if (auto it = r.find("headers"); it != r.end()) header_height_ = static_cast<uint32_t>(std::stoul(it->second));
-      if (auto it = r.find("blocks"); it != r.end()) chain_height_ = std::max(chain_height_, static_cast<uint32_t>(std::stoul(it->second)));
-      if (auto it = r.find("blocktime"); it != r.end()) {
-        const auto seconds = std::stoull(it->second);
-        if (seconds > 0) last_node_block_ms_ = static_cast<qint64>(seconds) * 1000;
-      }
-      if (auto it = r.find("resync_required"); it != r.end()) resync_required_ = it->second == "true";
-      if (auto it = r.find("assumeutxo_state"); it != r.end()) checkpoint_state_ = QString::fromStdString(it->second);
-      if (auto it = r.find("assumeutxo_reason"); it != r.end()) resync_reason_ = QString::fromStdString(it->second);
-    } catch (...) {
-      // Keep the last known values when a node returns malformed sync data.
-    }
-  }
-  if (header_height_ < chain_height_) header_height_ = chain_height_;
-
-  if (!node_online_) {
-    loadLocalChainFallback();
-  } else {
-    updateSyncEstimate();
-    updateWalletScanEstimate();
-  }
-
   out["online"] = node_online_;
   out["using_local_data"] = using_local_data_;
-  out["data_source_note"] = data_source_note_;
   out["height"] = chain_height_;
   out["headers"] = header_height_;
   out["connections"] = connection_count_;
@@ -871,25 +824,147 @@ QVariantMap WalletService::refreshNodeStatus() {
   out["syncing"] = syncing_;
   out["sync_progress"] = sync_progress_;
   out["eta_minutes"] = eta_minutes_;
-  out["node_height"] = node_height_;
-  out["network_height"] = network_height_;
-  out["node_blocks_per_second"] = node_blocks_per_second_;
-  out["node_eta_seconds"] = node_eta_seconds_;
-  out["last_node_block_ms"] = last_node_block_ms_;
-  out["last_successful_sync_ms"] = last_successful_sync_ms_;
-  out["wallet_scan_height"] = wallet_scan_height_;
-  out["wallet_scan_target_height"] = wallet_scan_target_height_;
-  out["wallet_blocks_per_second"] = wallet_scan_blocks_per_second_;
-  out["wallet_eta_seconds"] = wallet_scan_eta_seconds_;
-  out["last_wallet_scan_ms"] = last_wallet_scan_ms_;
-  out["wallet_scan_available"] = wallet_scan_available_;
-  out["resync_required"] = resync_required_;
-  out["checkpoint_state"] = checkpoint_state_;
-  out["resync_reason"] = resync_reason_;
   out["error"] = rpc_error_;
-  if (node_online_) maybeAutoSweep();
-  emit rpcStatusChanged();
-  emit walletChanged();
+
+  bool expected = false;
+  if (!refresh_in_progress_.compare_exchange_strong(expected, true)) return out;
+
+  const QString nodeRpc = node_rpc_;
+  const QString rpcToken = rpc_token_;
+  const QString network = network_;
+  QStringList accountPubkeys;
+  for (const auto& acc : wallet_.accounts()) accountPubkeys.push_back(QString::fromStdString(acc.public_key_hex));
+
+  QPointer<WalletService> self(this);
+  std::thread([self, nodeRpc, rpcToken, network, accountPubkeys]() {
+    try {
+    struct ResultData {
+      bool online = false;
+      uint32_t chainHeight = 0;
+      uint32_t headerHeight = 0;
+      uint32_t connectionCount = 0;
+      uint64_t spendableBalance = 0;
+      uint64_t immatureBalance = 0;
+      bool resyncRequired = false;
+      QString checkpointState = QStringLiteral("disabled");
+      QString resyncReason;
+      QString rpcError;
+      qint64 lastNodeBlockMs = 0;
+    } r;
+
+    phantomx::wallet::Wallet w({}, nodeRpc.toStdString());
+    w.set_network(network.toStdString());
+    w.set_rpc_token(rpcToken.toStdString());
+
+    auto h = w.chain_height();
+    auto c = w.connection_count();
+    r.online = h.ok();
+    r.chainHeight = h.ok() ? h.value() : 0;
+    r.connectionCount = c.ok() ? c.value() : 0;
+    if (!h.ok()) r.rpcError = errText(h.error());
+
+    if (r.online) {
+      for (const auto& pub : accountPubkeys) {
+        std::unordered_map<std::string, std::string> params;
+        params["public_key_hex"] = pub.toStdString();
+        auto resp = w.call_rpc("getbalance", params);
+        if (!resp.ok()) continue;
+        const auto& rr = resp.value().result;
+        uint64_t spendable = 0;
+        uint64_t immature = 0;
+        if (auto it = rr.find("spendable_atoms"); it != rr.end()) { try { spendable = static_cast<uint64_t>(std::stoull(it->second)); } catch (...) {} }
+        else if (auto it2 = rr.find("atoms"); it2 != rr.end()) { try { spendable = static_cast<uint64_t>(std::stoull(it2->second)); } catch (...) {} }
+        if (auto it = rr.find("immature_atoms"); it != rr.end()) { try { immature = static_cast<uint64_t>(std::stoull(it->second)); } catch (...) {} }
+        r.spendableBalance += spendable;
+        r.immatureBalance += immature;
+      }
+    }
+
+    r.headerHeight = r.chainHeight;
+    auto bc = w.call_rpc("getblockchaininfo", {});
+    if (bc.ok()) {
+      const auto& rr = bc.value().result;
+      try {
+        if (auto it = rr.find("headers"); it != rr.end()) r.headerHeight = static_cast<uint32_t>(std::stoul(it->second));
+        if (auto it = rr.find("blocks"); it != rr.end()) r.chainHeight = std::max(r.chainHeight, static_cast<uint32_t>(std::stoul(it->second)));
+        if (auto it = rr.find("blocktime"); it != rr.end()) {
+          const auto seconds = std::stoull(it->second);
+          if (seconds > 0) r.lastNodeBlockMs = static_cast<qint64>(seconds) * 1000;
+        }
+        if (auto it = rr.find("resync_required"); it != rr.end()) r.resyncRequired = it->second == "true";
+        if (auto it = rr.find("assumeutxo_state"); it != rr.end()) r.checkpointState = QString::fromStdString(it->second);
+        if (auto it = rr.find("assumeutxo_reason"); it != rr.end()) r.resyncReason = QString::fromStdString(it->second);
+      } catch (...) {}
+    }
+    if (r.headerHeight < r.chainHeight) r.headerHeight = r.chainHeight;
+
+    QMetaObject::invokeMethod(self.data(), [self, r]() {
+      if (!self) return;
+      self->rpc_error_ = r.rpcError;
+      self->resync_required_ = r.resyncRequired;
+      self->checkpoint_state_ = r.checkpointState;
+      self->resync_reason_ = r.resyncReason;
+      self->node_online_ = r.online;
+      self->chain_height_ = r.chainHeight;
+      self->connection_count_ = r.connectionCount;
+      self->spendable_balance_atoms_ = r.spendableBalance;
+      self->immature_balance_atoms_ = r.immatureBalance;
+      self->balance_atoms_ = r.spendableBalance + r.immatureBalance;
+      self->header_height_ = r.headerHeight;
+      if (r.lastNodeBlockMs > 0) self->last_node_block_ms_ = r.lastNodeBlockMs;
+      self->using_local_data_ = false;
+      self->data_source_note_.clear();
+      self->local_tx_history_.clear();
+
+      if (!self->node_online_) {
+        self->loadLocalChainFallback();
+      } else {
+        self->updateSyncEstimate();
+        self->updateWalletScanEstimate();
+        self->maybeAutoSweep();
+      }
+
+      QVariantMap out;
+      out["online"] = self->node_online_;
+      out["using_local_data"] = self->using_local_data_;
+      out["data_source_note"] = self->data_source_note_;
+      out["height"] = self->chain_height_;
+      out["headers"] = self->header_height_;
+      out["connections"] = self->connection_count_;
+      out["balance_atoms"] = static_cast<qulonglong>(self->balance_atoms_);
+      out["syncing"] = self->syncing_;
+      out["sync_progress"] = self->sync_progress_;
+      out["eta_minutes"] = self->eta_minutes_;
+      out["node_height"] = self->node_height_;
+      out["network_height"] = self->network_height_;
+      out["node_blocks_per_second"] = self->node_blocks_per_second_;
+      out["node_eta_seconds"] = self->node_eta_seconds_;
+      out["last_node_block_ms"] = self->last_node_block_ms_;
+      out["last_successful_sync_ms"] = self->last_successful_sync_ms_;
+      out["wallet_scan_height"] = self->wallet_scan_height_;
+      out["wallet_scan_target_height"] = self->wallet_scan_target_height_;
+      out["wallet_blocks_per_second"] = self->wallet_scan_blocks_per_second_;
+      out["wallet_eta_seconds"] = self->wallet_scan_eta_seconds_;
+      out["last_wallet_scan_ms"] = self->last_wallet_scan_ms_;
+      out["wallet_scan_available"] = self->wallet_scan_available_;
+      out["resync_required"] = self->resync_required_;
+      out["checkpoint_state"] = self->checkpoint_state_;
+      out["resync_reason"] = self->resync_reason_;
+      out["error"] = self->rpc_error_;
+      self->tx_cache_ms_ = 0;
+      self->refresh_in_progress_.store(false);
+      emit self->rpcStatusChanged();
+      emit self->walletChanged();
+    }, Qt::QueuedConnection);
+    } catch (...) {
+      if (auto* obj = self.data()) {
+        QMetaObject::invokeMethod(obj, [self]() {
+          if (self) self->refresh_in_progress_.store(false);
+        }, Qt::QueuedConnection);
+      }
+    }
+  }).detach();
+
   return out;
 }
 
@@ -906,34 +981,68 @@ QVariantMap WalletService::sendToAddress(const QString& destination, quint64 amo
   out["txid"] = toQString(r.value());
   emit message(tr("Transaction sent: %1").arg(out["txid"].toString()), false);
   audit("send", QString("to=%1 amount=%2 fee=%3 txid=%4").arg(destination).arg(amountAtoms).arg(feeAtoms).arg(out["txid"].toString()));
+  tx_cache_ms_ = 0;
   refreshNodeStatus();
   return out;
 }
 
 QVariantList WalletService::transactionHistory() {
   if (!node_online_ && using_local_data_) return local_tx_history_;
-  QVariantList list;
-  auto h = wallet_.history();
-  if (!h.ok()) {
-    if (!node_online_ && !local_tx_history_.isEmpty()) return local_tx_history_;
-    return list;
-  }
-  for (const auto& tx : h.value()) {
-    QVariantMap m;
-    m["txid"] = toQString(tx.txid);
-    m["vout"] = tx.vout;
-    m["amount_atoms"] = static_cast<qulonglong>(tx.amount_atoms);
-    m["fee_atoms"] = static_cast<qulonglong>(tx.fee_atoms);
-    m["height"] = tx.height;
-    m["spent"] = tx.spent;
-    m["in_mempool"] = tx.in_mempool;
-    m["account"] = toQString(tx.account);
-    list.push_back(m);
-  }
-  return list;
+
+  const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+  if (tx_cache_ms_ > 0 && nowMs - tx_cache_ms_ < 15000) return tx_cache_;
+
+  bool expected = false;
+  if (!tx_refreshing_.compare_exchange_strong(expected, true)) return tx_cache_;
+
+  phantomx::wallet::Wallet walletCopy = wallet_;
+  QPointer<WalletService> self(this);
+  std::thread([self, walletCopy]() mutable {
+    try {
+      QVariantList list;
+      auto h = walletCopy.history();
+      if (h.ok()) {
+        for (const auto& tx : h.value()) {
+          QVariantMap m;
+          m["txid"] = toQString(tx.txid);
+          m["vout"] = tx.vout;
+          m["amount_atoms"] = static_cast<qulonglong>(tx.amount_atoms);
+          m["fee_atoms"] = static_cast<qulonglong>(tx.fee_atoms);
+          m["height"] = tx.height;
+          m["spent"] = tx.spent;
+          m["in_mempool"] = tx.in_mempool;
+          m["account"] = toQString(tx.account);
+          list.push_back(m);
+        }
+      }
+      QMetaObject::invokeMethod(self.data(), [self, list, ok = h.ok()]() {
+        if (!self) return;
+        self->tx_refreshing_.store(false);
+        if (ok) {
+          self->tx_cache_ = list;
+          self->tx_cache_ms_ = QDateTime::currentMSecsSinceEpoch();
+          emit self->walletChanged();
+        } else if (!self->node_online_ && !self->local_tx_history_.isEmpty()) {
+          self->tx_cache_ = self->local_tx_history_;
+          self->tx_cache_ms_ = QDateTime::currentMSecsSinceEpoch();
+        } else {
+          self->tx_cache_ms_ = QDateTime::currentMSecsSinceEpoch();
+        }
+      }, Qt::QueuedConnection);
+    } catch (...) {
+      if (auto* obj = self.data()) {
+        QMetaObject::invokeMethod(obj, [self]() {
+          if (self) self->tx_refreshing_.store(false);
+        }, Qt::QueuedConnection);
+      }
+    }
+  }).detach();
+
+  return tx_cache_;
 }
 
 void WalletService::setMiningSettings(const MiningSettings& settings) {
+  mining_status_cache_ms_ = 0;
   const bool wasEnabled = mining_.enabled;
   const QString previousWorkerId = pool_worker_id_;
   const QString previousPoolUrl = mining_.poolApiUrl;
@@ -1802,6 +1911,7 @@ void WalletService::saveMiningConfig() const {
 }
 
 QVariantMap WalletService::startPoi() {
+  mining_status_cache_ms_ = 0;
   ++mining_generation_;
   MiningSettings s = mining_;
   s.enabled = true;
@@ -1842,6 +1952,7 @@ QVariantMap WalletService::startPoi() {
 }
 
 QVariantMap WalletService::stopPoi() {
+  mining_status_cache_ms_ = 0;
   ++mining_generation_;
   MiningSettings s = mining_;
   s.enabled = false;
@@ -1877,6 +1988,10 @@ QVariantMap WalletService::stopPoi() {
 }
 
 QVariantMap WalletService::miningStatus() {
+  const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+  if (mining_status_cache_ms_ > 0 && nowMs - mining_status_cache_ms_ < 10000 && !mining_status_cache_.isEmpty()) {
+    return mining_status_cache_;
+  }
   refreshPoolStatus();
   QVariantMap out;
   out["enabled"] = mining_.enabled;
@@ -1950,14 +2065,9 @@ QVariantMap WalletService::miningStatus() {
   out["connected_peers"] = connection_count_;
   out["backend_supported"] = false;
   out["backend_note"] = tr("Node PoI control uses RPC. Worker registration and share accounting use the MiningPool HTTP API at %1.").arg(mining_.poolApiUrl);
-  auto r = nodeCall("getpoiinfo", {});
-  if (r.ok()) {
+  auto mergePoiInfo = [&](const std::unordered_map<std::string, std::string>& res) {
     out["poi_available"] = true;
     out["backend_supported"] = true;
-    const auto& res = r.value().result;
-    // Merge Core getpoiinfo's authoritative verified fields with their original
-    // names. Stop revokes authority locally, so even a lagging node response
-    // cannot keep a verified value on screen after Stop.
     const bool coreVerified = activeSession &&
         coreField(res, "measurement_status") == QStringLiteral("pool_verified");
     if (coreVerified) {
@@ -2034,12 +2144,57 @@ QVariantMap WalletService::miningStatus() {
       pool_session_status_ = pool_session_authorized_ ? QStringLiteral("Authorized")
                                                       : QStringLiteral("Not authorized");
     }
+  };
+
+  if (cached_poi_info_ok_) {
+    mergePoiInfo(cached_poi_info_);
   } else {
     out["poi_available"] = false;
     out["poi_status"] = "Not Available";
     out["poi_score"] = "Not Available";
     out["poi_epoch"] = "Not Available";
   }
+
+  const qint64 poiNow = QDateTime::currentMSecsSinceEpoch();
+  bool expectedPoi = false;
+  if ((cached_poi_info_ms_ == 0 || poiNow - cached_poi_info_ms_ >= 10000) &&
+      poi_info_inflight_.compare_exchange_strong(expectedPoi, true)) {
+    const QString nodeRpc = node_rpc_;
+    const QString rpcToken = rpc_token_;
+    const QString network = network_;
+    QPointer<WalletService> self(this);
+    std::thread([self, nodeRpc, rpcToken, network]() {
+      try {
+        phantomx::wallet::Wallet w({}, nodeRpc.toStdString());
+        w.set_network(network.toStdString());
+        w.set_rpc_token(rpcToken.toStdString());
+        auto r = w.call_rpc("getpoiinfo", {});
+        QMetaObject::invokeMethod(self.data(), [self, r]() {
+          if (!self) return;
+          self->poi_info_inflight_.store(false);
+          if (r.ok()) {
+            self->cached_poi_info_ = r.value().result;
+            self->cached_poi_info_ok_ = true;
+            self->cached_poi_info_ms_ = QDateTime::currentMSecsSinceEpoch();
+            self->mining_status_cache_ms_ = 0;
+            emit self->miningChanged();
+          } else {
+            self->cached_poi_info_ok_ = false;
+            self->cached_poi_info_ms_ = QDateTime::currentMSecsSinceEpoch();
+          }
+        }, Qt::QueuedConnection);
+      } catch (...) {
+        if (auto* obj = self.data()) {
+          QMetaObject::invokeMethod(obj, [self]() {
+            if (self) self->poi_info_inflight_.store(false);
+          }, Qt::QueuedConnection);
+        }
+      }
+    }).detach();
+  }
+
+  mining_status_cache_ = out;
+  mining_status_cache_ms_ = QDateTime::currentMSecsSinceEpoch();
   return out;
 }
 

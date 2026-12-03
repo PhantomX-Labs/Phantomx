@@ -129,7 +129,7 @@ Result<void> PoolService::start(PoolServiceConfig cfg) {
 #else
     status_.state = "error";
     status_.note = "managed_external coordinator not supported on this platform";
-    return MakeError(ErrorCode::kUnsupported, status_.note);
+    return MakeError(ErrorCode::kInternalError, status_.note);
 #endif
   }
 

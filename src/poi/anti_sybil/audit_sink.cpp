@@ -11,7 +11,18 @@
 
 #include <fcntl.h>
 #include <sys/stat.h>
+
+#ifdef _WIN32
+#include <io.h>
+#ifndef fsync
+#define fsync _commit
+#endif
+#ifndef O_DIRECTORY
+#define O_DIRECTORY 0
+#endif
+#else
 #include <unistd.h>
+#endif
 
 #include "phantomx/common/crypto.hpp"
 #include "phantomx/primitives/hash.hpp"
