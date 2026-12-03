@@ -156,6 +156,7 @@ class WalletService final : public QObject {
   QTimer* pool_share_timer_ = nullptr;
   QTimer* pool_measurement_timer_ = nullptr;
   bool pool_measurement_running_ = false;
+  qint64 pool_last_measurement_ms_ = 0;
   double measured_download_mbps_ = -1.0;
   double measured_upload_mbps_ = -1.0;
   double measured_rtt_ms_ = -1.0;

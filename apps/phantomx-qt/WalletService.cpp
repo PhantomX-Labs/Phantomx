@@ -1129,6 +1129,7 @@ void WalletService::clearPoolSessionState() {
   pool_units_ = 0;
   pool_last_seen_ms_ = 0;
   pool_last_refresh_ms_ = 0;
+  pool_last_measurement_ms_ = 0;
   pool_session_authorized_ = false;
   pool_session_status_ = QStringLiteral("Not authorized");
   pool_session_error_.clear();
@@ -1223,6 +1224,11 @@ QVariantMap WalletService::registerPoolWorker() {
   meta[QStringLiteral("bandwidth_limit")] = mining_.displayLimit();
   meta[QStringLiteral("declared_mbps")] = mining_.declaredMbps();
   meta[QStringLiteral("network")] = network();
+  // Capability advertisement only (no reward/consensus change). Pure PoI devices
+  // (ESP32/NAS/router) remain fully supported with accelerator=none.
+  meta[QStringLiteral("device_class")] = QStringLiteral("desktop");
+  meta[QStringLiteral("accelerator")] = QStringLiteral("none");
+  meta[QStringLiteral("cpu_boost_enabled")] = false;
 
   QJsonObject body;
   body[QStringLiteral("protocol_version")] = kWorkerProtocolVersion;
@@ -1696,6 +1702,20 @@ void WalletService::runPoolMeasurement() {
   // rate to Core. Skip until the share timer has produced one instead of
   // logging a guaranteed first-run failure.
   if (pool_shares_ <= 0) return;
+
+  // After a successful verification, avoid repeating full bandwidth probes.
+  // PoI uses an initial verified measurement; steady-state keeps lightweight
+  // heartbeats/shares and remeasures only periodically or when measurement is stale/failed.
+  const qint64 now_ms = QDateTime::currentMSecsSinceEpoch();
+  const bool verified_recently =
+      pool_last_measurement_ms_ > 0 && measurement_status_ == QStringLiteral("measured") &&
+      (now_ms - pool_last_measurement_ms_) < 30LL * 60LL * 1000LL;
+  if (verified_recently) return;
+  const bool failed_recently =
+      pool_last_measurement_ms_ > 0 && measurement_status_ == QStringLiteral("failed") &&
+      (now_ms - pool_last_measurement_ms_) < 5LL * 60LL * 1000LL;
+  if (failed_recently) return;
+
   pool_measurement_running_ = true;
 
   const QVariantMap result = measurePoolThroughput();
@@ -1717,6 +1737,7 @@ void WalletService::runPoolMeasurement() {
     measurement_status_ = QStringLiteral("measured");
     measurement_warning_ = body.value(QStringLiteral("declaration_warning")).toString();
     measurement_error_.clear();
+    pool_last_measurement_ms_ = QDateTime::currentMSecsSinceEpoch();
     audit(QStringLiteral("pool_speedtest"), QStringLiteral("download=%1 Mbps upload=%2 Mbps check=%3 source=%4")
                                                 .arg(measured_download_mbps_, 0, 'f', 2)
                                                 .arg(measured_upload_mbps_, 0, 'f', 2)
@@ -1731,6 +1752,7 @@ void WalletService::runPoolMeasurement() {
     measurement_warning_.clear();
     measurement_error_ = variantText(result.value(QStringLiteral("error")),
                                      tr("Pool measurement was not verified"));
+    pool_last_measurement_ms_ = QDateTime::currentMSecsSinceEpoch();
     audit(QStringLiteral("pool_speedtest_failed"), measurement_error_);
   }
   pool_measurement_running_ = false;
