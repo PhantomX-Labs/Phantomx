@@ -1192,25 +1192,27 @@ QVariantMap WalletService::poolRequest(const QString& method, const QString& pat
   const QByteArray raw = reply->readAll();
   const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
   out["http_status"] = status;
-  if (reply->error() != QNetworkReply::NoError) {
-    out["error"] = reply->errorString();
-    reply->deleteLater();
-    return out;
-  }
+  const QString replyError = reply->error() != QNetworkReply::NoError ? reply->errorString() : QString();
 
   QJsonParseError parseError;
   const QJsonDocument doc = QJsonDocument::fromJson(raw, &parseError);
-  if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
-    out["error"] = parseError.error != QJsonParseError::NoError ? parseError.errorString() : tr("Pool API returned invalid JSON");
+  if (parseError.error == QJsonParseError::NoError && doc.isObject()) {
+    const QJsonObject obj = doc.object();
+    out["body"] = obj.toVariantMap();
+    const bool ok = obj.value(QStringLiteral("ok")).toBool(true);
+    out["ok"] = ok;
+    if (!ok) out["error"] = obj.value(QStringLiteral("error")).toString(replyError.isEmpty() ? tr("Pool request rejected") : replyError);
     reply->deleteLater();
     return out;
   }
 
-  const QJsonObject obj = doc.object();
-  out["body"] = obj.toVariantMap();
-  const bool ok = obj.value(QStringLiteral("ok")).toBool(true);
-  out["ok"] = ok;
-  if (!ok) out["error"] = obj.value(QStringLiteral("error")).toString(tr("Pool request rejected"));
+  if (!replyError.isEmpty()) {
+    out["error"] = replyError;
+    reply->deleteLater();
+    return out;
+  }
+
+  out["error"] = parseError.error != QJsonParseError::NoError ? parseError.errorString() : tr("Pool API returned invalid JSON");
   reply->deleteLater();
   return out;
 }
