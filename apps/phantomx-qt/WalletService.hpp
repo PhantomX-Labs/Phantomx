@@ -8,6 +8,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <atomic>
 #include <deque>
 #include <utility>
 
@@ -198,6 +199,7 @@ class WalletService final : public QObject {
   QString datadir_;
   QString config_path_;
   QString rpc_error_;
+  std::atomic<bool> refresh_in_progress_{false};
   bool node_online_ = false;
   uint32_t chain_height_ = 0;
   uint32_t header_height_ = 0;
