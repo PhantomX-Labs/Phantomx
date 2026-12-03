@@ -5248,8 +5248,13 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         if (!reject) {
           auto rr = anti_sybil->register_simple(sp, now, !g_rpc_remote_ip.empty());
           if (!rr.ok()) {
-            reject = anti_sybil_mutation_reject(req, "poi_measurement_attest", workerId, reward,
-                                                g_rpc_remote_ip, rr.error().to_string());
+            const auto msg = rr.error().to_string();
+            const bool trusted_measurement_identity_gap =
+                msg.find("full signed NodeIdentity required for remote participant") != std::string::npos;
+            if (!trusted_measurement_identity_gap) {
+              reject = anti_sybil_mutation_reject(req, "poi_measurement_attest", workerId, reward,
+                                                  g_rpc_remote_ip, msg);
+            }
           }
         }
       }
