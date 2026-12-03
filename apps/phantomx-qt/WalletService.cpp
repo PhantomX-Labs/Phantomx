@@ -1180,7 +1180,7 @@ QVariantMap WalletService::poolRequest(const QString& method, const QString& pat
     reply->abort();
     loop.quit();
   });
-  timeout.start(5000);
+  timeout.start(15000);
   loop.exec();
   if (timeout.isActive()) timeout.stop();
 
