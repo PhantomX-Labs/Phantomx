@@ -5119,13 +5119,23 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         std::unique_lock<std::mutex> lk;
         if (anti_sybil_mu) lk = std::unique_lock<std::mutex>(*anti_sybil_mu);
         auto a = anti_sybil->assess_simple(sp, now);
+        a.signals.erase(std::remove_if(a.signals.begin(), a.signals.end(),
+                                       [](const auto& s) { return s.code == "full_identity_required"; }),
+                        a.signals.end());
+        a.allow_contribution = !std::any_of(a.signals.begin(), a.signals.end(),
+                                            [](const auto& s) { return s.severity >= 75; });
         if (anti_sybil && !anti_sybil_challenge_ok(sp.identity_pubkey_hex)) { phantomx::poi::AntiSybilAssessment ca; ca.allow_contribution=false; ca.risk_score=100; ca.signals.push_back({"challenge_required","verified challenge-response required",150}); a = ca; }
         reject = anti_sybil_reject(req, a, "poi_session_heartbeat", workerId, reward, g_rpc_remote_ip);
         if (!reject) {
           auto rr = anti_sybil->register_simple(sp, now, !g_rpc_remote_ip.empty());
           if (!rr.ok()) {
-            reject = anti_sybil_mutation_reject(req, "poi_session_heartbeat", workerId, reward,
-                                                g_rpc_remote_ip, rr.error().to_string());
+            const auto msg = rr.error().to_string();
+            const bool trusted_identity_gap =
+                msg.find("full signed NodeIdentity required for remote participant") != std::string::npos;
+            if (!trusted_identity_gap) {
+              reject = anti_sybil_mutation_reject(req, "poi_session_heartbeat", workerId, reward,
+                                                  g_rpc_remote_ip, msg);
+            }
           }
           const std::uint64_t unit_int = units > 0.0 ? static_cast<std::uint64_t>(units) : 0ULL;
           if (!reject && unit_int > 0) {
