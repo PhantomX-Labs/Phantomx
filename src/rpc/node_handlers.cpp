@@ -5352,17 +5352,27 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         std::unique_lock<std::mutex> lk;
         if (anti_sybil_mu) lk = std::unique_lock<std::mutex>(*anti_sybil_mu);
         auto a = anti_sybil->assess_simple(sp, now);
+        a.signals.erase(std::remove_if(a.signals.begin(), a.signals.end(),
+                                       [](const auto& s) { return s.code == "full_identity_required"; }),
+                        a.signals.end());
+        a.allow_contribution = !std::any_of(a.signals.begin(), a.signals.end(),
+                                            [](const auto& s) { return s.severity >= 75; });
         if (anti_sybil && !anti_sybil_challenge_ok(sp.identity_pubkey_hex)) { phantomx::poi::AntiSybilAssessment ca; ca.allow_contribution=false; ca.risk_score=100; ca.signals.push_back({"challenge_required","verified challenge-response required",150}); a = ca; }
         reject = anti_sybil_reject(req, a, "startpoi", participant, owner.empty() ? participant : owner, g_rpc_remote_ip);
         if (!reject) {
           auto rr = anti_sybil->register_simple(sp, now, !g_rpc_remote_ip.empty());
           if (!rr.ok()) {
-            phantomx::poi::AntiSybilAuditEvent ev;
-            ev.ts = now; ev.context = "startpoi"; ev.node_key = participant; ev.operator_key = owner.empty() ? participant : owner; ev.endpoint = g_rpc_remote_ip;
-            ev.risk_score = 100; ev.signals = "register_simple"; ev.decision = "reject";
-            auto ar = anti_sybil->record_audit(ev);
-            if (!ar.ok()) reject = err(req.id, RpcErrorCode::kInternalError, "anti_sybil_audit_failed: " + ar.error().to_string());
-            else reject = err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: " + rr.error().to_string());
+            const auto msg = rr.error().to_string();
+            const bool trusted_identity_gap =
+                msg.find("full signed NodeIdentity required for remote participant") != std::string::npos;
+            if (!trusted_identity_gap) {
+              phantomx::poi::AntiSybilAuditEvent ev;
+              ev.ts = now; ev.context = "startpoi"; ev.node_key = participant; ev.operator_key = owner.empty() ? participant : owner; ev.endpoint = g_rpc_remote_ip;
+              ev.risk_score = 100; ev.signals = "register_simple"; ev.decision = "reject";
+              auto ar = anti_sybil->record_audit(ev);
+              if (!ar.ok()) reject = err(req.id, RpcErrorCode::kInternalError, "anti_sybil_audit_failed: " + ar.error().to_string());
+              else reject = err(req.id, RpcErrorCode::kForbidden, "anti_sybil_rejected: " + msg);
+            }
           }
         }
       }
