@@ -1949,19 +1949,19 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         json_object_set_new(o, "attestations", atts);
         json_array_append_new(blocks, o);
       }
+      json_t* idbind = json_array();
+      for (const auto& [_, b] : g_poi_identity_by_owner) {
+        json_t* o = json_object();
+        json_object_set_new(o, "owner_address", json_string(b.owner_address.c_str()));
+        json_object_set_new(o, "identity_pubkey_hex", json_string(b.identity_pubkey_hex.c_str()));
+        json_object_set_new(o, "first_seen", json_integer(static_cast<json_int_t>(b.first_seen)));
+        json_object_set_new(o, "last_seen", json_integer(static_cast<json_int_t>(b.last_seen)));
+        json_array_append_new(idbind, o);
+      }
+      json_object_set_new(root, "participants", participants);
+      json_object_set_new(root, "blocks", blocks);
+      json_object_set_new(root, "identity_bindings", idbind);
     }
-    json_t* idbind = json_array();
-    for (const auto& [_, b] : g_poi_identity_by_owner) {
-      json_t* o = json_object();
-      json_object_set_new(o, "owner_address", json_string(b.owner_address.c_str()));
-      json_object_set_new(o, "identity_pubkey_hex", json_string(b.identity_pubkey_hex.c_str()));
-      json_object_set_new(o, "first_seen", json_integer(static_cast<json_int_t>(b.first_seen)));
-      json_object_set_new(o, "last_seen", json_integer(static_cast<json_int_t>(b.last_seen)));
-      json_array_append_new(idbind, o);
-    }
-    json_object_set_new(root, "participants", participants);
-    json_object_set_new(root, "blocks", blocks);
-    json_object_set_new(root, "identity_bindings", idbind);
     char* text = json_dumps(root, JSON_COMPACT);
     json_decref(root);
     if (!text) return false;
