@@ -1252,14 +1252,19 @@ void set_pool_ledger_quarantined(bool quarantined) {
 }
 
 Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainDatabase& chain, phantomx::Mempool& mempool, pool::PoolLedger& pool, aggregator::AggregationEngine& aggregator, std::string aggregator_state_path, std::string aggregator_db_path, network::P2PNode* p2p, consensus::BftEngine* bft, const crypto::KeyPair* local_bft_key, std::function<void(const consensus::BlockProposal&)> on_local_proposal, std::function<std::array<std::uint8_t, 32>(std::uint64_t, std::uint64_t)> proposer_selector, phantomx::Network network, phantomx::poi::AntiSybilRegistry* anti_sybil, std::mutex* anti_sybil_mu, std::string anti_sybil_path, std::string pool_ledger_path) {
+  // Stable pointers: RPC handlers outlive this function; do not capture ref-params by reference.
+  auto* chainp = &chain;
+  auto* mempoolp = &mempool;
+  auto* poolp = &pool;
+  auto* aggp = &aggregator;
   g_poi_master.network = network;
   load_poi_master_config();
   clear_poi_session();
 
   // A checkpoint mismatch is authoritative: refuse every state-changing RPC
   // until the datadir is rebuilt from genesis.
-  auto checkpoint_resync_error = [&chain](const RpcRequest& req) -> std::optional<RpcResponse> {
-    auto required = chain.resync_required();
+  auto checkpoint_resync_error = [mempoolp, poolp, aggp, chainp](const RpcRequest& req) -> std::optional<RpcResponse> {
+    auto required = chainp->resync_required();
     if (required.ok() && required.value()) {
       return err(req.id, RpcErrorCode::kForbidden,
                  "resync_required: checkpoint mismatch; full resync from genesis pending");
@@ -1267,7 +1272,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return std::nullopt;
   };
 
-  auto durable_write_file = [](const std::string& path, const std::string& content) -> bool {
+  auto durable_write_file = [chainp, mempoolp, poolp, aggp](const std::string& path, const std::string& content) -> bool {
     if (path.empty()) return true;
     const std::string tmp = path + ".tmp";
 #ifndef _WIN32
@@ -1304,7 +1309,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return true;
 #endif
   };
-  auto save_anti_sybil = [anti_sybil, anti_sybil_mu, anti_sybil_path, durable_write_file]() -> bool {
+  auto save_anti_sybil = [chainp, mempoolp, poolp, aggp, anti_sybil, anti_sybil_mu, anti_sybil_path, durable_write_file]() -> bool {
     if (!anti_sybil || anti_sybil_path.empty()) return true;
     std::string snap;
     {
@@ -1317,17 +1322,17 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
     return durable_write_file(anti_sybil_path, snap);
   };
-  auto save_pool_ledger = [&pool, pool_ledger_path, durable_write_file]() -> bool {
+  auto save_pool_ledger = [chainp, mempoolp, poolp, aggp, poolp, pool_ledger_path, durable_write_file]() -> bool {
     if (pool_ledger_path.empty()) return true;
-    const std::string snap = pool.snapshot_json();
+    const std::string snap = poolp->snapshot_json();
     return durable_write_file(pool_ledger_path, snap);
   };
 
-  auto rpc_role_allowed = [&](const RpcRequest& req, const std::vector<std::string>& roles) -> bool {
+  auto rpc_role_allowed = [&, chainp, mempoolp, poolp, aggp](const RpcRequest& req, const std::vector<std::string>& roles) -> bool {
     auto tok = req.params.find("admin_token");
     const std::string provided = (tok == req.params.end()) ? std::string() : tok->second;
     if (provided.empty()) return false;
-    auto match_env = [&](const char* env_name) -> bool {
+    auto match_env = [&, chainp, mempoolp, poolp, aggp](const char* env_name) -> bool {
       const char* v = std::getenv(env_name);
       return v && *v && provided == v;
     };
@@ -1340,7 +1345,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return allow;
   };
 
-  auto anti_sybil_reject = [anti_sybil](const RpcRequest& req, const phantomx::poi::AntiSybilAssessment& a, const std::string& ctx, const std::string& node_key = "", const std::string& operator_key = "", const std::string& endpoint = "") -> std::optional<RpcResponse> {
+  auto anti_sybil_reject = [chainp, mempoolp, poolp, aggp, anti_sybil](const RpcRequest& req, const phantomx::poi::AntiSybilAssessment& a, const std::string& ctx, const std::string& node_key = "", const std::string& operator_key = "", const std::string& endpoint = "") -> std::optional<RpcResponse> {
     if (a.allow_contribution) return std::nullopt;
     std::string codes;
     for (size_t i = 0; i < a.signals.size(); ++i) {
@@ -1367,7 +1372,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                " signals=" + (codes.empty() ? "none" : codes));
   };
 
-  auto anti_sybil_mutation_reject = [anti_sybil](const RpcRequest& req, const std::string& ctx,
+  auto anti_sybil_mutation_reject = [chainp, mempoolp, poolp, aggp, anti_sybil](const RpcRequest& req, const std::string& ctx,
                                                   const std::string& node_key, const std::string& operator_key,
                                                   const std::string& endpoint, const std::string& reason) -> RpcResponse {
     if (anti_sybil) {
@@ -1389,7 +1394,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                "anti_sybil_rejected: " + ctx + " enforcement failed: " + reason);
   };
 
-  auto anti_sybil_challenge_ok = [anti_sybil](const std::string& identity_pubkey_hex) -> bool {
+  auto anti_sybil_challenge_ok = [chainp, mempoolp, poolp, aggp, anti_sybil](const std::string& identity_pubkey_hex) -> bool {
     if (!anti_sybil) return true;
     if (!anti_sybil->config().require_challenge_response) return true;
     if (identity_pubkey_hex.empty()) return false;
@@ -1400,7 +1405,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return now <= it->second + 3600;
   };
 
-  auto register_verified_anti_sybil_claim = [anti_sybil, anti_sybil_mu, save_anti_sybil](const std::string& participant, const std::string& owner, const std::string& identity_pubkey_hex, const std::string& source_ip) -> phantomx::Result<void> {
+  auto register_verified_anti_sybil_claim = [chainp, mempoolp, poolp, aggp, anti_sybil, anti_sybil_mu, save_anti_sybil](const std::string& participant, const std::string& owner, const std::string& identity_pubkey_hex, const std::string& source_ip) -> phantomx::Result<void> {
     if (!anti_sybil) return phantomx::Result<void>{};
     const std::uint64_t now = static_cast<std::uint64_t>(std::time(nullptr));
     phantomx::poi::SimpleParticipant sp;
@@ -1429,20 +1434,20 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   };
 
   // Node status
-  server.register_method("getnodeinfo", [&chain, &mempool](const RpcRequest& req) {
-    auto tip = chain.tip();
+  server.register_method("getnodeinfo", [poolp, aggp, chainp, mempoolp](const RpcRequest& req) {
+    auto tip = chainp->tip();
     std::ostringstream height_str;
     height_str << (tip.ok() && tip.value().has_value() ? tip.value()->height : 0);
     std::unordered_map<std::string, std::string> result{
         {"app", "phantomxd"}, {"version", "0.1.0"}, {"peers", "0"}, {"syncing", "false"},
         {"chain_height", height_str.str()},
-        {"mempool_size", std::to_string(mempool.size())},
+        {"mempool_size", std::to_string(mempoolp->size())},
     };
     if (tip.ok() && tip.value().has_value()) result["tip_hash"] = to_hex_local(tip.value()->hash);
     return ok(req.id, result);
   });
-  server.register_method("getnetworkinfo", [&chain, p2p, network](const RpcRequest& req) {
-    auto tip = chain.tip();
+  server.register_method("getnetworkinfo", [mempoolp, poolp, aggp, chainp, p2p, network](const RpcRequest& req) {
+    auto tip = chainp->tip();
     std::unordered_map<std::string,std::string> r{{"version", "0.1.0"},
                        {"best_height", std::to_string(tip.ok() && tip.value().has_value() ? tip.value()->height : 0)},
                        {"subversion", "/PhantomX:0.1.0(" + std::string(network_name(network)) + ")"},
@@ -1454,8 +1459,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     r["observed_height"] = p2p ? std::to_string(p2p->best_observed_height()) : "0";
     return ok(req.id, r);
   });
-  server.register_method("getblockchaininfo", [&chain, p2p, network](const RpcRequest& req) {
-    auto tip = chain.tip();
+  server.register_method("getblockchaininfo", [mempoolp, poolp, aggp, chainp, p2p, network](const RpcRequest& req) {
+    auto tip = chainp->tip();
     const bool has_tip = tip.ok() && tip.value().has_value();
     const std::uint32_t blocks = has_tip ? tip.value()->height : 0;
     const std::uint32_t observed = p2p ? p2p->best_observed_height() : 0;
@@ -1463,7 +1468,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     const double progress = headers == 0 ? 1.0 : static_cast<double>(blocks) / static_cast<double>(headers);
     std::uint64_t blocktime = 0;
     if (has_tip) {
-      auto idx = chain.get_block_index(tip.value()->hash);
+      auto idx = chainp->get_block_index(tip.value()->hash);
       if (idx.ok() && idx.value().has_value()) blocktime = idx.value()->timestamp;
     }
     return ok(req.id, {{"chain", std::string(network_name(network))},
@@ -1476,17 +1481,17 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                        {"bestblockhash", has_tip ? to_hex_local(tip.value()->hash) : ""},
                        {"connections", p2p ? std::to_string(p2p->peer_count()) : "0"}});
   });
-  server.register_method("getbestblockhash", [&chain](const RpcRequest& req) {
-    auto tip = chain.tip();
+  server.register_method("getbestblockhash", [mempoolp, poolp, aggp, chainp](const RpcRequest& req) {
+    auto tip = chainp->tip();
     return ok(req.id, {{"best_block_hash",
                         tip.ok() && tip.value().has_value() ? to_hex_local(tip.value()->hash) : ""}});
   });
-  server.register_method("getblockcount", [&chain](const RpcRequest& req) {
-    auto tip = chain.tip();
+  server.register_method("getblockcount", [mempoolp, poolp, aggp, chainp](const RpcRequest& req) {
+    auto tip = chainp->tip();
     return ok(req.id, {{"block_count",
                         std::to_string(tip.ok() && tip.value().has_value() ? tip.value()->height : std::numeric_limits<std::uint32_t>::max())}});
   });
-  server.register_method("getblockhash", [&chain](const RpcRequest& req) {
+  server.register_method("getblockhash", [mempoolp, poolp, aggp, chainp](const RpcRequest& req) {
     const auto it = req.params.find("height");
     if (it == req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing param height");
     std::uint32_t height = 0;
@@ -1495,12 +1500,12 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       if (v > std::numeric_limits<std::uint32_t>::max()) return err(req.id, RpcErrorCode::kInvalidParams, "invalid height");
       height = static_cast<std::uint32_t>(v);
     } catch (...) { return err(req.id, RpcErrorCode::kInvalidParams, "invalid height"); }
-    auto hash = chain.get_hash_by_height(height);
+    auto hash = chainp->get_hash_by_height(height);
     if (!hash.ok()) return err(req.id, RpcErrorCode::kInternalError, hash.error().to_string());
     if (!hash.value().has_value()) return err(req.id, RpcErrorCode::kNotFound, "block not found");
     return ok(req.id, {{"blockhash", to_hex_local(hash.value().value())}});
   });
-  server.register_method("getblock", [&chain](const RpcRequest& req) {
+  server.register_method("getblock", [mempoolp, poolp, aggp, chainp](const RpcRequest& req) {
     const auto it = req.params.find("hash");
     if (it == req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing param hash");
     std::vector<std::uint8_t> hash_bytes;
@@ -1509,13 +1514,13 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
     Hash256Bytes id{};
     std::copy(hash_bytes.begin(), hash_bytes.end(), id.begin());
-    auto block = chain.read_block(id);
+    auto block = chainp->read_block(id);
     if (!block.ok()) return err(req.id, RpcErrorCode::kInternalError, block.error().to_string());
     return ok(req.id, {{"block_hex", to_hex_local(serialize_block(block.value()))},
                        {"tx_count", std::to_string(block.value().transactions.size())},
                        {"height", std::to_string(block.value().header.height)}});
   });
-  server.register_method("gettransaction", [&chain, &mempool](const RpcRequest& req) {
+  server.register_method("gettransaction", [poolp, aggp, chainp, mempoolp](const RpcRequest& req) {
     const auto it = req.params.find("txid");
     if (it == req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing param txid");
     std::vector<std::uint8_t> txid_bytes;
@@ -1524,13 +1529,13 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
     Hash256Bytes id{};
     std::copy(txid_bytes.begin(), txid_bytes.end(), id.begin());
-    if (auto mem = mempool.get(id); mem.has_value()) {
+    if (auto mem = mempoolp->get(id); mem.has_value()) {
       return ok(req.id, {{"transaction_hex", to_hex_local(serialize_transaction(mem->tx))},
                          {"confirmations", "0"}, {"in_mempool", "true"}});
     }
-    auto found = find_tx(chain, id);
+    auto found = find_tx(*chainp, id);
     if (!found.ok()) return err(req.id, RpcErrorCode::kNotFound, found.error().to_string());
-    auto tip = chain.tip();
+    auto tip = chainp->tip();
     const std::uint64_t conf = (tip.ok() && tip.value().has_value() && tip.value()->height >= found.value().height)
                                    ? (static_cast<std::uint64_t>(tip.value()->height - found.value().height) + 1)
                                    : 0;
@@ -1539,7 +1544,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                        {"height", std::to_string(found.value().height)},
                        {"in_mempool", "false"}});
   });
-  server.register_method("getpeerinfo", [p2p](const RpcRequest& req) {
+  server.register_method("getpeerinfo", [chainp, mempoolp, poolp, aggp, p2p](const RpcRequest& req) {
     if (!p2p) return ok(req.id, {{"peers", "[]"}, {"status", "p2p_disabled"}});
     auto peers = p2p->peers();
     json_t* arr = json_array();
@@ -1556,10 +1561,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     std::string out = text ? text : "[]"; if (text) free(text); json_decref(arr);
     return ok(req.id, {{"peers_json", out}, {"count", std::to_string(peers.size())}});
   });
-  server.register_method("getconnectioncount", [p2p](const RpcRequest& req) { return ok(req.id, {{"count", p2p ? std::to_string(p2p->peer_count()) : "0"}}); });
+  server.register_method("getconnectioncount", [chainp, mempoolp, poolp, aggp, p2p](const RpcRequest& req) { return ok(req.id, {{"count", p2p ? std::to_string(p2p->peer_count()) : "0"}}); });
 
   // Wallet-facing
-  server.register_method("getnewaddress", [network](const RpcRequest& req) {
+  server.register_method("getnewaddress", [chainp, mempoolp, poolp, aggp, network](const RpcRequest& req) {
     // Persist in the same keystore that sendtoaddress/sendmany use. This keeps
     // wallet addresses and spendable UTXOs consistent when PHANTOMX_DATADIR or
     // PHANTOMX_WALLET_KEYSTORE isolates a regtest datadir.
@@ -1592,7 +1597,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
   });
 
-  server.register_method("sendtoaddress", [&chain, &mempool, network](const RpcRequest& req) {
+  server.register_method("sendtoaddress", [poolp, aggp, chainp, mempoolp, network](const RpcRequest& req) {
     auto ait = req.params.find("address");
     auto amt = req.params.find("amount");
     if (ait == req.params.end() || amt == req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing address/amount");
@@ -1614,8 +1619,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       if (!w.has_wallet()) return err(req.id, RpcErrorCode::kNotFound, "wallet not found in datadir");
       auto sent = w.send_many_local(
           {{ait->second, amount_atoms}}, fee_atoms,
-          [&chain](const std::string& pubhex) { return local_wallet_utxos(chain, pubhex); },
-          [&chain, &mempool](const std::string& hex) { return local_wallet_submit_tx(chain, mempool, hex); });
+          [mempoolp, poolp, aggp, chainp](const std::string& pubhex) { return local_wallet_utxos(*chainp, pubhex); },
+          [poolp, aggp, chainp, mempoolp](const std::string& hex) { return local_wallet_submit_tx(*chainp, *mempoolp, hex); });
       if (!sent.ok()) return err(req.id, RpcErrorCode::kInternalError, sent.error().to_string());
       return ok(req.id, {
         {"txid", sent.value()},
@@ -1633,7 +1638,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   // One transaction pays every contributor in the settlement cycle. The 10%
   // verifier share is already paid by the chain coinbase. All addresses are
   // validated before any input is selected or signed.
-  server.register_method("sendmany", [&chain, &mempool, network](const RpcRequest& req) {
+  server.register_method("sendmany", [poolp, aggp, chainp, mempoolp, network](const RpcRequest& req) {
     const auto ait = req.params.find("amounts_json");
     if (ait == req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing amounts_json");
     std::uint64_t fee_atoms = 2000ULL;
@@ -1699,8 +1704,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       if (!w.has_wallet()) return err(req.id, RpcErrorCode::kNotFound, "wallet not found in datadir");
       auto sent = w.send_many_local(
           outputs, fee_atoms,
-          [&chain](const std::string& pubhex) { return local_wallet_utxos(chain, pubhex); },
-          [&chain, &mempool](const std::string& hex) { return local_wallet_submit_tx(chain, mempool, hex); });
+          [mempoolp, poolp, aggp, chainp](const std::string& pubhex) { return local_wallet_utxos(*chainp, pubhex); },
+          [poolp, aggp, chainp, mempoolp](const std::string& hex) { return local_wallet_submit_tx(*chainp, *mempoolp, hex); });
       if (!sent.ok()) return err(req.id, RpcErrorCode::kInternalError, sent.error().to_string());
       return ok(req.id, {
         {"txid", sent.value()},
@@ -1715,22 +1720,22 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       return err(req.id, RpcErrorCode::kInternalError, ex.what());
     }
   });
-  server.register_method("getbalance", [&chain](const RpcRequest& req) {
+  server.register_method("getbalance", [mempoolp, poolp, aggp, chainp](const RpcRequest& req) {
     auto pub = parse_pub(req);
     if (!pub.ok()) return err(req.id, RpcErrorCode::kInvalidParams, pub.error().to_string());
-    const auto b = balance_for_pub(chain, pub.value());
+    const auto b = balance_for_pub(*chainp, pub.value());
     return ok(req.id, {
       {"atoms", std::to_string(b.total())},
       {"spendable_atoms", std::to_string(b.spendable)},
       {"immature_atoms", std::to_string(b.immature)},
     });
   });
-  server.register_method("getutxos", [&chain](const RpcRequest& req) {
+  server.register_method("getutxos", [mempoolp, poolp, aggp, chainp](const RpcRequest& req) {
     auto pub = parse_pub(req);
     if (!pub.ok()) return err(req.id, RpcErrorCode::kInvalidParams, pub.error().to_string());
-    return ok(req.id, {{"utxos_json", dump_utxos_json(chain, pub.value())}});
+    return ok(req.id, {{"utxos_json", dump_utxos_json(*chainp, pub.value())}});
   });
-  server.register_method("listtransactions", [&chain, &mempool](const RpcRequest& req) {
+  server.register_method("listtransactions", [poolp, aggp, chainp, mempoolp](const RpcRequest& req) {
     std::vector<crypto::PublicKey> pubkeys;
     std::string utxos_json = "[]";
     std::string mempool_json = "[]";
@@ -1743,11 +1748,11 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       auto pub = parse_pub(req);
       if (!pub.ok()) return err(req.id, RpcErrorCode::kInvalidParams, pub.error().to_string());
       pubkeys.push_back(pub.value());
-      utxos_json = dump_utxos_json(chain, pub.value());
+      utxos_json = dump_utxos_json(*chainp, pub.value());
       const auto spk = script_pubkey_for_pubkey(pub32(pub.value()));
       json_t* marr = json_array();
-      auto utxos_r = chain.load_utxo_set();
-      for (const auto& [_, e] : mempool.entries()) {
+      auto utxos_r = chainp->load_utxo_set();
+      for (const auto& [_, e] : mempoolp->entries()) {
         bool touch = false;
         for (const auto& o : e.tx.outputs) if (o.script_pubkey == spk) { touch = true; break; }
         if (!touch && utxos_r.ok()) {
@@ -1770,9 +1775,9 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
     return ok(req.id, {{"utxos_json", std::move(utxos_json)},
                        {"mempool_txs_json", std::move(mempool_json)},
-                       {"history_json", dump_wallet_history_json(chain, mempool, pubkeys)}});
+                       {"history_json", dump_wallet_history_json(*chainp, *mempoolp, pubkeys)}});
   });
-  server.register_method("sendrawtransaction", [&chain, &mempool](const RpcRequest& req) {
+  server.register_method("sendrawtransaction", [poolp, aggp, chainp, mempoolp](const RpcRequest& req) {
     const auto it = req.params.find("hex");
     if (it == req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing param hex");
     std::vector<std::uint8_t> raw;
@@ -1781,29 +1786,29 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
     auto tx = phantomx::deserialize_transaction(raw);
     if (!tx.ok()) return err(req.id, RpcErrorCode::kInvalidParams, tx.error().to_string());
-    auto utxos = chain.load_utxo_set();
+    auto utxos = chainp->load_utxo_set();
     if (!utxos.ok()) return err(req.id, RpcErrorCode::kInternalError, utxos.error().to_string());
-    auto tipr = chain.tip();
+    auto tipr = chainp->tip();
     const std::uint32_t spend_h = (tipr.ok() && tipr.value().has_value()) ? tipr.value()->height + 1 : 0u;
-    auto added = mempool.add(tx.value(), utxos.value(), true, spend_h);
+    auto added = mempoolp->add(tx.value(), utxos.value(), true, spend_h);
     if (!added.ok()) return err(req.id, RpcErrorCode::kInvalidParams, added.error().to_string());
     return ok(req.id, {{"txid", to_hex_local(phantomx::txid(tx.value()))}});
   });
-  server.register_method("getrawmempool", [&mempool](const RpcRequest& req) {
+  server.register_method("getrawmempool", [chainp, mempoolp, poolp, aggp, mempoolp](const RpcRequest& req) {
     json_t* arr = json_array();
-    for (const auto& [_, e] : mempool.entries()) json_array_append_new(arr, json_string(to_hex_local(e.id).c_str()));
+    for (const auto& [_, e] : mempoolp->entries()) json_array_append_new(arr, json_string(to_hex_local(e.id).c_str()));
     char* text = json_dumps(arr, JSON_COMPACT);
     std::string out = text != nullptr ? text : "[]";
     if (text != nullptr) free(text);
     json_decref(arr);
-    return ok(req.id, {{"txids_json", out}, {"size", std::to_string(mempool.size())}});
+    return ok(req.id, {{"txids_json", out}, {"size", std::to_string(mempoolp->size())}});
   });
-  server.register_method("getmempoolinfo", [&mempool](const RpcRequest& req) {
-    return ok(req.id, {{"size", std::to_string(mempool.size())}});
+  server.register_method("getmempoolinfo", [chainp, mempoolp, poolp, aggp, mempoolp](const RpcRequest& req) {
+    return ok(req.id, {{"size", std::to_string(mempoolp->size())}});
   });
   // --- Verifier registry (stored in chain metadata for node sync) ---
-  auto load_verifiers = [&chain]() -> json_t* {
-    auto m = chain.get_metadata("verifier_registry_json");
+  auto load_verifiers = [mempoolp, poolp, aggp, chainp]() -> json_t* {
+    auto m = chainp->get_metadata("verifier_registry_json");
     if (m.ok() && m.value().has_value()) {
       json_error_t je{};
       json_t* arr = json_loads(m.value()->c_str(), 0, &je);
@@ -1812,17 +1817,17 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
     return json_array();
   };
-  auto save_verifiers = [&chain](json_t* arr) -> bool {
+  auto save_verifiers = [mempoolp, poolp, aggp, chainp](json_t* arr) -> bool {
     char* text = json_dumps(arr, JSON_COMPACT);
     if (!text) return false;
-    auto r = chain.set_metadata("verifier_registry_json", text);
+    auto r = chainp->set_metadata("verifier_registry_json", text);
     free(text);
     return r.ok();
   };
-  auto load_poi_participants = [&chain]() {
+  auto load_poi_participants = [mempoolp, poolp, aggp, chainp]() {
     std::scoped_lock lk(g_poi_mu);
     g_poi_participants.clear();
-    auto m = chain.get_metadata("poi_participants_json");
+    auto m = chainp->get_metadata("poi_participants_json");
     if (!m.ok() || !m.value().has_value()) return;
     json_error_t je{};
     json_t* root = json_loads(m.value()->c_str(), 0, &je);
@@ -1892,7 +1897,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     g_poi_running.store(any_running);
     json_decref(root);
   };
-  auto save_poi_state = [&chain]() {
+  auto save_poi_state = [mempoolp, poolp, aggp, chainp]() {
     json_t* root = json_object();
     json_t* participants = json_array();
     json_t* blocks = json_array();
@@ -1929,7 +1934,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       std::vector<PoiBlockFinality> bfs;
       bfs.reserve(g_poi_block_finality.size());
       for (const auto& [_, bf] : g_poi_block_finality) bfs.push_back(bf);
-      std::sort(bfs.begin(), bfs.end(), [](const auto& a, const auto& b){ return a.height > b.height; });
+      std::sort(bfs.begin(), bfs.end(), [chainp, mempoolp, poolp, aggp](const auto& a, const auto& b){ return a.height > b.height; });
       if (bfs.size() > 256) bfs.resize(256);
       for (const auto& bf : bfs) {
         json_t* o = json_object();
@@ -1966,15 +1971,15 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     json_decref(root);
     if (!text) return false;
     std::scoped_lock persist_lk(g_poi_persist_mu);
-    auto r = chain.set_metadata("poi_state_json", text);
+    auto r = chainp->set_metadata("poi_state_json", text);
     free(text);
     return r.ok();
   };
-  auto save_poi_participants = [save_poi_state]() { return save_poi_state(); };
+  auto save_poi_participants = [chainp, mempoolp, poolp, aggp, save_poi_state]() { return save_poi_state(); };
   auto save_poi_attestations = save_poi_state;
   // Load combined state; fall back to legacy keys.
-  auto load_poi_state = [&chain]() {
-    auto m = chain.get_metadata("poi_state_json");
+  auto load_poi_state = [mempoolp, poolp, aggp, chainp]() {
+    auto m = chainp->get_metadata("poi_state_json");
     if (!m.ok() || !m.value().has_value()) return false;
     json_error_t je{};
     json_t* root = json_loads(m.value()->c_str(), 0, &je);
@@ -2088,10 +2093,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     json_decref(root);
     return true;
   };
-  auto load_poi_attestations = [&chain]() {
+  auto load_poi_attestations = [mempoolp, poolp, aggp, chainp]() {
     std::scoped_lock lk(g_poi_mu);
     g_poi_block_finality.clear();
-    auto m = chain.get_metadata("poi_attestations_json");
+    auto m = chainp->get_metadata("poi_attestations_json");
     if (!m.ok() || !m.value().has_value()) return;
     json_error_t je{};
     json_t* root = json_loads(m.value()->c_str(), 0, &je);
@@ -2144,11 +2149,11 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   // Persisted "running" state is liveness metadata only. It never grants
   // authority to create a block; pool-authorized attestation is the only path.
   g_poi_running.store(false);
-  auto verifier_json_string = [](json_t* v, const char* key) -> std::string {
+  auto verifier_json_string = [chainp, mempoolp, poolp, aggp](json_t* v, const char* key) -> std::string {
     const char* value = json_string_value(json_object_get(v, key));
     return value ? value : std::string{};
   };
-  auto verifier_eligibility_for = [&, verifier_json_string, network](json_t* v) -> phantomx::poi::VerifierEligibility {
+  auto verifier_eligibility_for = [&, poolp, aggp, chainp, mempoolp, verifier_json_string, network](json_t* v) -> phantomx::poi::VerifierEligibility {
     phantomx::poi::VerifierEligibility out;
     if (!poi_eligibility_enforced()) {
       out.eligible = true;
@@ -2157,7 +2162,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       return out;
     }
     const auto address = verifier_json_string(v, "address");
-    const auto nodeHex = [&]() {
+    const auto nodeHex = [&, chainp, mempoolp, poolp, aggp]() {
       const auto bound = verifier_json_string(v, "node_pubkey");
       return bound.empty() ? verifier_json_string(v, "pubkey") : bound;
     }();
@@ -2167,12 +2172,12 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       std::copy(nodeBytes.begin(), nodeBytes.end(), nodePubkey.begin());
     }
     auto result = phantomx::poi::evaluate_verifier_eligibility_from_chain(
-        chain, mempool, network, address, nodePubkey,
+        *chainp, *mempoolp, network, address, nodePubkey,
         g_poi_master.bootstrapVerifierAddress,
         g_poi_master.bootstrapVerifierNodePubkey,
-        verifier_json_string(v, "eligibility_utxo"), poi_next_height(chain));
+        verifier_json_string(v, "eligibility_utxo"), poi_next_height(*chainp));
     const auto revocation_key = verifier_revocation_key(address, nodeHex);
-    const auto persisted = chain.get_metadata(revocation_key);
+    const auto persisted = chainp->get_metadata(revocation_key);
     if (persisted.ok() && persisted.value().has_value() && persisted.value().value() == "1") {
       result.eligible = false;
       result.outgoing_phx_detected = true;
@@ -2184,13 +2189,13 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     // D19: persist spend evidence so revocation survives UTXO/undo pruning.
     // The check itself already scans mempool, undo data, and block history.
     if (result.outgoing_phx_detected) {
-      (void)chain.set_metadata(revocation_key, "1");
+      (void)chainp->set_metadata(revocation_key, "1");
       json_object_set_new(v, "eligibility_status", json_string("revoked"));
       json_object_set_new(v, "eligibility_reason", json_string(result.reason.c_str()));
     }
     return result;
   };
-  auto verifier_online = [verifier_eligibility_for](json_t* v) -> bool {
+  auto verifier_online = [chainp, mempoolp, poolp, aggp, verifier_eligibility_for](json_t* v) -> bool {
     const char* st = json_string_value(json_object_get(v, "status"));
     const std::string status = st ? st : "ACTIVE";
     if (status != "ACTIVE" && status != "online") return false;
@@ -2203,7 +2208,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     if (!verifier_eligibility_for(v).eligible) return false;
     return true;
   };
-  auto count_online_verifiers = [load_verifiers, verifier_online]() -> std::uint64_t {
+  auto count_online_verifiers = [chainp, mempoolp, poolp, aggp, load_verifiers, verifier_online]() -> std::uint64_t {
     json_t* arr = load_verifiers();
     std::uint64_t n = 0;
     size_t i; json_t* v;
@@ -2211,24 +2216,24 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     json_decref(arr);
     return n;
   };
-  auto poi_required_quorum = [&chain, network](std::uint64_t online) -> std::uint64_t {
+  auto poi_required_quorum = [mempoolp, poolp, aggp, chainp, network](std::uint64_t online) -> std::uint64_t {
     if (poi_eligibility_enforced()) {
       // Quorum follows the candidate block height, not the already-final tip.
-      return phantomx::poi::verifier_quorum_at_height(poi_next_height(chain), network);
+      return phantomx::poi::verifier_quorum_at_height(poi_next_height(*chainp), network);
     }
     const std::uint64_t qmin = std::max<std::uint64_t>(1, g_poi_q_min.load());
     if (online == 0) return qmin;
     const std::uint64_t two_thirds = (online * 2 + 2) / 3; // ceil(2/3*N)
     return std::max(qmin, two_thirds);
   };
-  auto poi_attestation_message_v1 = [](const std::string& block_hash_hex, std::uint64_t height, const std::string& verifier_pubkey_hex, std::uint64_t ts) {
+  auto poi_attestation_message_v1 = [chainp, mempoolp, poolp, aggp](const std::string& block_hash_hex, std::uint64_t height, const std::string& verifier_pubkey_hex, std::uint64_t ts) {
     return std::string("PHX_POI_ATTEST_V1|") + block_hash_hex + "|" + std::to_string(height) + "|" + verifier_pubkey_hex + "|" + std::to_string(ts);
   };
-  auto poi_attestation_message_v2 = [network](const std::string& block_hash_hex, std::uint64_t height, const std::string& verifier_pubkey_hex, std::uint64_t ts, std::uint64_t epoch) {
+  auto poi_attestation_message_v2 = [chainp, mempoolp, poolp, aggp, network](const std::string& block_hash_hex, std::uint64_t height, const std::string& verifier_pubkey_hex, std::uint64_t ts, std::uint64_t epoch) {
     const std::string net(phantomx::network_name(network));
     return std::string("PHX/poi/attest/v2|") + net + "|1|" + std::to_string(epoch) + "|" + block_hash_hex + "|" + std::to_string(height) + "|" + verifier_pubkey_hex + "|" + std::to_string(ts);
   };
-  auto poi_verify_attestation_sig = [&](const std::string& verifier_pubkey_hex, const std::string& signature_hex, const std::string& msg) -> bool {
+  auto poi_verify_attestation_sig = [&, chainp, mempoolp, poolp, aggp](const std::string& verifier_pubkey_hex, const std::string& signature_hex, const std::string& msg) -> bool {
     std::vector<std::uint8_t> pkb, sigb;
     if (!phantomx::from_hex(verifier_pubkey_hex, pkb) || !phantomx::from_hex(signature_hex, sigb)) return false;
     if (pkb.size() != 32 || sigb.size() != 64) return false;
@@ -2243,7 +2248,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   // restricts the 10% reward to the owner's verifier addresses. Offline
   // verifiers are excluded before rolling, so a stopped node is never paid and
   // does not consume a slot.
-  auto pick_rolling_verifier = [load_verifiers, verifier_online](std::uint64_t height) -> json_t* {
+  auto pick_rolling_verifier = [chainp, mempoolp, poolp, aggp, load_verifiers, verifier_online](std::uint64_t height) -> json_t* {
     json_t* arr = load_verifiers();
     std::vector<json_t*> online;
     size_t i; json_t* v;
@@ -2291,13 +2296,13 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   };
 
   // Phase 15C.7: production PoP v1 helpers (shared header, no test mirror).
-  auto pop_network_u8 = [](phantomx::Network n)->std::uint8_t { return phantomx::poi::pop_network_u8(n); };
-  auto encode_pop_payload_v1 = [](const phantomx::poi::PopPayloadFieldsV1& f, std::vector<std::uint8_t>& out)->bool { return phantomx::poi::encode_pop_payload_v1(f, out); };
-  auto decode_pop_payload_v1 = [](const std::vector<std::uint8_t>& in, phantomx::poi::PopPayloadFieldsV1& f)->bool { return phantomx::poi::decode_pop_payload_v1(in, f); };
+  auto pop_network_u8 = [chainp, mempoolp, poolp, aggp](phantomx::Network n)->std::uint8_t { return phantomx::poi::pop_network_u8(n); };
+  auto encode_pop_payload_v1 = [chainp, mempoolp, poolp, aggp](const phantomx::poi::PopPayloadFieldsV1& f, std::vector<std::uint8_t>& out)->bool { return phantomx::poi::encode_pop_payload_v1(f, out); };
+  auto decode_pop_payload_v1 = [chainp, mempoolp, poolp, aggp](const std::vector<std::uint8_t>& in, phantomx::poi::PopPayloadFieldsV1& f)->bool { return phantomx::poi::decode_pop_payload_v1(in, f); };
 
   static std::mutex g_verifier_challenge_mu;
-  [[maybe_unused]] auto verifier_challenge_key = [](const std::string& id){ return std::string("verifier_challenge_") + id; };
-  auto verifier_challenge_issue = [&, network, pop_network_u8, encode_pop_payload_v1](const std::string& verifier_id, const std::string& owner, const std::string& pubkey_hex) -> RpcResponse {
+  [[maybe_unused]] auto verifier_challenge_key = [chainp, mempoolp, poolp, aggp](const std::string& id){ return std::string("verifier_challenge_") + id; };
+  auto verifier_challenge_issue = [&, chainp, mempoolp, poolp, aggp, network, pop_network_u8, encode_pop_payload_v1](const std::string& verifier_id, const std::string& owner, const std::string& pubkey_hex) -> RpcResponse {
     if (verifier_id.empty() || verifier_id.size() > 64) return err("", RpcErrorCode::kInvalidParams, "invalid verifier id");
     if (owner.empty() || owner.size() > 128) return err("", RpcErrorCode::kInvalidParams, "invalid owner");
     std::vector<std::uint8_t> pkb;
@@ -2338,7 +2343,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     rec.expires_at = exp_ts;
     rec.status = "issued";
     // Phase 15C.8: atomic cleanup+quota+insert in one DB transaction.
-    auto pr = chain.put_verifier_challenge_with_quota(rec, now_ts, kMaxActiveChallengesGlobal, kMaxActiveChallengesPerIdentity, kConsumedRetentionSec, kCleanupBatch);
+    auto pr = chainp->put_verifier_challenge_with_quota(rec, now_ts, kMaxActiveChallengesGlobal, kMaxActiveChallengesPerIdentity, kConsumedRetentionSec, kCleanupBatch);
     if (!pr.ok()) {
       const std::string em = pr.error().message();
       if (em == "challenge_capacity_global") return err("", RpcErrorCode::kInternalError, "challenge capacity reached");
@@ -2356,14 +2361,14 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return resp;
   };
 
-  server.register_method("verifier_register_challenge", [verifier_challenge_issue](const RpcRequest& req) {
+  server.register_method("verifier_register_challenge", [chainp, mempoolp, poolp, aggp, verifier_challenge_issue](const RpcRequest& req) {
     auto idIt=req.params.find("id"); auto pkIt=req.params.find("pubkey"); auto owIt=req.params.find("owner");
     if (idIt==req.params.end() || pkIt==req.params.end() || owIt==req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing id/pubkey/owner");
     auto r = verifier_challenge_issue(idIt->second, owIt->second, pkIt->second);
     r.id = req.id; return r;
   });
 
-  server.register_method("verifier_register", [&chain, &mempool, load_verifiers, save_verifiers, network, decode_pop_payload_v1, pop_network_u8](const RpcRequest& req) {
+  server.register_method("verifier_register", [poolp, aggp, chainp, mempoolp, load_verifiers, save_verifiers, network, decode_pop_payload_v1, pop_network_u8](const RpcRequest& req) {
     auto idIt = req.params.find("id");
     auto addrIt = req.params.find("address");
     auto epIt = req.params.find("endpoint");
@@ -2410,12 +2415,12 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     phantomx::poi::VerifierEligibility eligibility;
     if (poi_eligibility_enforced()) {
       eligibility = phantomx::poi::evaluate_verifier_eligibility_from_chain(
-          chain, mempool, network, addrIt->second, nodePubkey,
+          *chainp, *mempoolp, network, addrIt->second, nodePubkey,
           g_poi_master.bootstrapVerifierAddress,
           g_poi_master.bootstrapVerifierNodePubkey, eligibilityUtxo,
-          poi_next_height(chain));
+          poi_next_height(*chainp));
       if (eligibility.outgoing_phx_detected) {
-        (void)chain.set_metadata(
+        (void)chainp->set_metadata(
             verifier_revocation_key(addrIt->second, nodeHex), "1");
       }
       if (!eligibility.eligible)
@@ -2423,7 +2428,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
 
     // Load challenge and verify PoP, then atomically consume in DB.
-    auto cr = chain.get_verifier_challenge(chIt->second);
+    auto cr = chainp->get_verifier_challenge(chIt->second);
     if (!cr.ok()) return err(req.id, RpcErrorCode::kInternalError, "challenge lookup failed");
     if (!cr.value().has_value()) return err(req.id, RpcErrorCode::kForbidden, "unknown or expired challenge");
     const auto& rec = cr.value().value();
@@ -2446,7 +2451,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     const std::span<const std::uint8_t> msg(rec.payload_blob.data(), rec.payload_blob.size());
     if (!phantomx::crypto::verify(msg, sig_parsed.value(), pk_parsed.value()))
       return err(req.id, RpcErrorCode::kForbidden, "invalid proof-of-possession signature");
-    auto consumed = chain.consume_verifier_challenge(chIt->second, idIt->second, pkIt->second, ownerIt->second, net_expected, now_ts);
+    auto consumed = chainp->consume_verifier_challenge(chIt->second, idIt->second, pkIt->second, ownerIt->second, net_expected, now_ts);
     if (!consumed.ok()) return err(req.id, RpcErrorCode::kInternalError, "challenge consume failed");
     if (!consumed.value()) return err(req.id, RpcErrorCode::kForbidden, "challenge replay/consume conflict");
 
@@ -2534,7 +2539,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                            ? (eligibility.eligible ? "eligible" : "ineligible") : "legacy_not_enforced"}});
   });
 
-  server.register_method("verifier_heartbeat", [load_verifiers, save_verifiers, verifier_online, verifier_eligibility_for](const RpcRequest& req) {
+  server.register_method("verifier_heartbeat", [chainp, mempoolp, poolp, aggp, load_verifiers, save_verifiers, verifier_online, verifier_eligibility_for](const RpcRequest& req) {
     auto idIt = req.params.find("id");
     auto addrIt = req.params.find("address");
     if (idIt == req.params.end() && addrIt == req.params.end())
@@ -2591,7 +2596,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status", "ok"}, {"verifier_json", vjson}, {"finality_effect", "none_liveness_only"}});
   });
 
-  server.register_method("verifier_set_status", [load_verifiers, save_verifiers, verifier_eligibility_for, rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("verifier_set_status", [chainp, mempoolp, poolp, aggp, load_verifiers, save_verifiers, verifier_eligibility_for, rpc_role_allowed](const RpcRequest& req) {
     if (!rpc_role_allowed(req, {"admin","operator"})) {
       return err(req.id, RpcErrorCode::kForbidden, "verifier_set_status requires admin/operator role");
     }
@@ -2604,7 +2609,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     if(!found){ json_decref(arr); return err(req.id, RpcErrorCode::kNotFound, "verifier not found"); }
     const char* cur_c = json_string_value(json_object_get(found, "status"));
     const std::string cur_st = cur_c ? cur_c : "PENDING";
-    auto allowed = [&](const std::string& from, const std::string& to)->bool{
+    auto allowed = [&, chainp, mempoolp, poolp, aggp](const std::string& from, const std::string& to)->bool{
       if (from==to) return true;
       if (to=="ACTIVE") return from=="PENDING" || from=="SUSPENDED" || from=="REVOKED"; // explicit admin activation/recovery
       if (to=="SUSPENDED") return from=="ACTIVE" || from=="PENDING";
@@ -2629,7 +2634,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status","ok"},{"verifier_json",vjson}});
   });
 
-  server.register_method("verifier_list", [load_verifiers, verifier_online](const RpcRequest& req) {
+  server.register_method("verifier_list", [chainp, mempoolp, poolp, aggp, load_verifiers, verifier_online](const RpcRequest& req) {
     json_t* arr = load_verifiers();
     json_t* out = json_array();
     const auto now_ts = static_cast<json_int_t>(std::time(nullptr));
@@ -2649,7 +2654,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"verifiers_json", vjson}, {"count", std::to_string(count)}});
   });
 
-  server.register_method("poi_submit_attestation", [&, p2p, aggregator_state_path, aggregator_db_path, load_verifiers, save_poi_attestations, poi_attestation_message_v1, poi_attestation_message_v2, poi_verify_attestation_sig, anti_sybil, anti_sybil_mu, anti_sybil_reject, anti_sybil_challenge_ok, save_anti_sybil](const RpcRequest& req) {
+  server.register_method("poi_submit_attestation", [&, chainp, mempoolp, poolp, aggp, p2p, aggregator_state_path, aggregator_db_path, load_verifiers, save_poi_attestations, poi_attestation_message_v1, poi_attestation_message_v2, poi_verify_attestation_sig, anti_sybil, anti_sybil_mu, anti_sybil_reject, anti_sybil_challenge_ok, save_anti_sybil](const RpcRequest& req) {
     auto bhIt = req.params.find("block_hash");
     auto pkIt = req.params.find("verifier_pubkey");
     auto sigIt = req.params.find("signature");
@@ -2686,7 +2691,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     // Target binding: if block exists locally, require hash/height match.
     phantomx::Hash256Bytes bh_arr{};
     std::copy(bhb.begin(), bhb.end(), bh_arr.begin());
-    auto idx = chain.get_block_index(bh_arr);
+    auto idx = chainp->get_block_index(bh_arr);
     if (idx.ok() && idx.value().has_value()) {
       if (idx.value()->height != height) return err(req.id, RpcErrorCode::kInvalidParams, "attestation height mismatch for known block");
     }
@@ -2768,8 +2773,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         bf.finalized_at = static_cast<std::uint64_t>(std::time(nullptr));
         g_poi_finalized_height.store(bf.height);
         g_poi_finalized_hash = bf.block_hash;
-        (void)chain.set_metadata("finalized_height", std::to_string(bf.height));
-        (void)chain.set_metadata("finalized_hash", bf.block_hash);
+        (void)chainp->set_metadata("finalized_height", std::to_string(bf.height));
+        (void)chainp->set_metadata("finalized_hash", bf.block_hash);
       }
       finalized = bf.finalized;
     }
@@ -2803,12 +2808,12 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   });
 
   if (p2p) {
-    p2p->set_poi_attestation_handler([&chain, count_online_verifiers, poi_required_quorum, save_poi_attestations, load_verifiers, verifier_eligibility_for, poi_attestation_message_v1, poi_attestation_message_v2, poi_verify_attestation_sig, network](const std::string& payload) {
+    p2p->set_poi_attestation_handler([mempoolp, poolp, aggp, chainp, count_online_verifiers, poi_required_quorum, save_poi_attestations, load_verifiers, verifier_eligibility_for, poi_attestation_message_v1, poi_attestation_message_v2, poi_verify_attestation_sig, network](const std::string& payload) {
       json_error_t je{};
       json_t* root = json_loads(payload.c_str(), 0, &je);
       if (!root || !json_is_object(root)) { if (root) json_decref(root); return; }
-      auto gs = [&](const char* k) -> std::string { const char* v = json_string_value(json_object_get(root, k)); return v ? std::string(v) : std::string(); };
-      auto gi = [&](const char* k) -> std::uint64_t { json_t* v = json_object_get(root, k); return (v && json_is_integer(v)) ? static_cast<std::uint64_t>(json_integer_value(v)) : 0ULL; };
+      auto gs = [&, chainp, mempoolp, poolp, aggp](const char* k) -> std::string { const char* v = json_string_value(json_object_get(root, k)); return v ? std::string(v) : std::string(); };
+      auto gi = [&, chainp, mempoolp, poolp, aggp](const char* k) -> std::uint64_t { json_t* v = json_object_get(root, k); return (v && json_is_integer(v)) ? static_cast<std::uint64_t>(json_integer_value(v)) : 0ULL; };
       const std::string verifier_pubkey_hex = gs("verifier_pubkey");
       const std::string block_hash_hex = gs("block_hash");
       const std::string signature_hex = gs("signature");
@@ -2824,7 +2829,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       if (ts > now_ts + 120 || now_ts > ts + kPoiAttestationMaxAgeSec) return;
       phantomx::Hash256Bytes bh_arr{};
       std::copy(bhb.begin(), bhb.end(), bh_arr.begin());
-      auto idx = chain.get_block_index(bh_arr);
+      auto idx = chainp->get_block_index(bh_arr);
       if (idx.ok() && idx.value().has_value() && idx.value()->height != height) return;
       bool registered = false; bool eligible = false; bool node_bound = true;
       {
@@ -2874,15 +2879,15 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         if (!too_many && !bf.finalized && bf.attestations.size() >= bf.quorum_required) {
           bf.finalized = true; bf.finalized_at = static_cast<std::uint64_t>(std::time(nullptr));
           g_poi_finalized_height.store(bf.height); g_poi_finalized_hash = bf.block_hash;
-          (void)chain.set_metadata("finalized_height", std::to_string(bf.height));
-          (void)chain.set_metadata("finalized_hash", bf.block_hash);
+          (void)chainp->set_metadata("finalized_height", std::to_string(bf.height));
+          (void)chainp->set_metadata("finalized_hash", bf.block_hash);
         }
       }
       if (!too_many) save_poi_attestations();
     });
   }
 
-  server.register_method("setpoiquorum", [save_poi_participants, rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("setpoiquorum", [chainp, mempoolp, poolp, aggp, save_poi_participants, rpc_role_allowed](const RpcRequest& req) {
     // Finality-sensitive parameter. Require explicit admin role.
     if (!rpc_role_allowed(req, {"admin"})) {
       return err(req.id, RpcErrorCode::kForbidden, "setpoiquorum requires admin role");
@@ -2898,7 +2903,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status","ok"},{"q_min",std::to_string(g_poi_q_min.load())},{"finality_quorum",std::to_string(g_poi_finality_quorum.load())},{"authorization","admin_token"}});
   });
 
-  server.register_method("verifier_rolling", [pick_rolling_verifier](const RpcRequest& req) {
+  server.register_method("verifier_rolling", [chainp, mempoolp, poolp, aggp, pick_rolling_verifier](const RpcRequest& req) {
     auto hit = req.params.find("height");
     const std::uint64_t h = hit == req.params.end() ? 0ULL : std::stoull(hit->second);
     json_t* picked = pick_rolling_verifier(h);
@@ -2910,11 +2915,11 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"verifier_json", vjson}});
   });
 
-  auto mine_one = [&chain, &mempool, pick_rolling_verifier, network, p2p](
+  auto mine_one = [poolp, aggp, chainp, mempoolp, pick_rolling_verifier, network, p2p](
       const std::string& reward_address,
       bool dev_generate = false,
       const PoiAttestedAllocation* allocation = nullptr) -> Result<Hash256Bytes> {
-    auto tip_r = chain.tip();
+    auto tip_r = chainp->tip();
     if (!tip_r.ok()) return tip_r.error();
     const bool has_tip = tip_r.value().has_value();
     const std::uint32_t next_height = has_tip ? tip_r.value()->height + 1 : 0;
@@ -2923,7 +2928,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     auto script_r = script_pubkey_for_address(reward_address, address_hrp(network));
     if (!script_r.ok()) return script_r.error();
     // Collect mempool txs that are still valid against current UTXO.
-    auto utxos_r = chain.load_utxo_set();
+    auto utxos_r = chainp->load_utxo_set();
     if (!utxos_r.ok()) return utxos_r.error();
     UtxoSet view = utxos_r.value();
     std::vector<Transaction> block_txs;
@@ -2972,9 +2977,9 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
 
     // Simple mempool selection: deterministic by txid hex order.
     std::vector<MempoolEntry> candidates;
-    candidates.reserve(mempool.size());
-    for (const auto& [_, e] : mempool.entries()) candidates.push_back(e);
-    std::sort(candidates.begin(), candidates.end(), [](const MempoolEntry& a, const MempoolEntry& b) {
+    candidates.reserve(mempoolp->size());
+    for (const auto& [_, e] : mempoolp->entries()) candidates.push_back(e);
+    std::sort(candidates.begin(), candidates.end(), [chainp, mempoolp, poolp, aggp](const MempoolEntry& a, const MempoolEntry& b) {
       return to_hex(std::span<const std::uint8_t>(a.id.data(), a.id.size())) <
              to_hex(std::span<const std::uint8_t>(b.id.data(), b.id.size()));
     });
@@ -3029,7 +3034,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
     if (paid_verifier && vpick) {
       PoiVerifierAttribution attribution;
-      auto read_json_string = [vpick](const char* key) -> std::string {
+      auto read_json_string = [chainp, mempoolp, poolp, aggp, vpick](const char* key) -> std::string {
         const char* value = json_string_value(json_object_get(vpick, key));
         return value ? std::string(value) : std::string();
       };
@@ -3049,9 +3054,9 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       std::vector<std::uint64_t> times;
       std::uint32_t hh = next_height - 1;
       for (int i = 0; i < 11; ++i) {
-        auto hhr = chain.get_hash_by_height(hh);
+        auto hhr = chainp->get_hash_by_height(hh);
         if (!hhr.ok() || !hhr.value().has_value()) break;
-        auto bi = chain.get_block_index(*hhr.value());
+        auto bi = chainp->get_block_index(*hhr.value());
         if (!bi.ok() || !bi.value().has_value()) break;
         times.push_back(bi.value()->timestamp);
         if (hh == 0) break;
@@ -3072,7 +3077,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     block.header.nonce = 0;
     block.transactions = block_txs;
 
-    auto recompute_merkle = [&block]() {
+    auto recompute_merkle = [chainp, mempoolp, poolp, aggp, &block]() {
       std::vector<Hash256Bytes> ids;
       ids.reserve(block.transactions.size());
       for (const auto& tx : block.transactions) ids.push_back(txid(tx));
@@ -3087,24 +3092,24 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       if (nonce == 0xFFFFFFFFu) return MakeError(ErrorCode::kInternalError, "nonce exhausted");
     }
 
-    auto applied = chain.apply_block(block);
+    auto applied = chainp->apply_block(block);
     if (!applied.ok()) return applied.error();
-    for (const auto& id : included) mempool.remove(id);
+    for (const auto& id : included) mempoolp->remove(id);
     // Purge mempool entries that are no longer valid.
-    auto utxos_after = chain.load_utxo_set();
+    auto utxos_after = chainp->load_utxo_set();
     if (utxos_after.ok()) {
       std::vector<Hash256Bytes> stale;
-      for (const auto& [_, e] : mempool.entries()) {
+      for (const auto& [_, e] : mempoolp->entries()) {
         auto v = validate_transaction(e.tx, utxos_after.value(), false, block.header.height + 1);
         if (!v.ok) stale.push_back(e.id);
       }
-      for (const auto& id : stale) mempool.remove(id);
+      for (const auto& id : stale) mempoolp->remove(id);
     }
     if (p2p) (void)p2p->broadcast_block(block);
     return block_hash(block.header);
   };
 
-  auto parse_id32 = [](const std::string& hex, std::array<std::uint8_t,32>& out) -> bool {
+  auto parse_id32 = [chainp, mempoolp, poolp, aggp](const std::string& hex, std::array<std::uint8_t,32>& out) -> bool {
     std::vector<std::uint8_t> b;
     if (!from_hex(hex, b) || b.size() != 32) return false;
     std::copy(b.begin(), b.end(), out.begin());
@@ -3114,7 +3119,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   // A session is production-ready only when the pool token, contribution
   // evidence, verifier certificate, and reward address all match. Missing
   // evidence fails closed; there is no legacy fallback in production mode.
-  auto certificate_verifier_weight = [&, load_verifiers, verifier_json_string,
+  auto certificate_verifier_weight = [&, chainp, mempoolp, poolp, aggp, load_verifiers, verifier_json_string,
                                        verifier_eligibility_for](
                                           const phantomx::aggregator::VerificationCertificate& cert,
                                         std::string& reason) -> std::size_t {
@@ -3159,7 +3164,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return poi_eligibility_enforced() ? eligible : unique.size();
   };
 
-  auto verify_session_certificate = [&, network, certificate_verifier_weight](
+  auto verify_session_certificate = [&, chainp, mempoolp, poolp, aggp, network, certificate_verifier_weight](
                                         const std::string& certificate_hash_hex,
                                         std::uint64_t epoch,
                                         const std::string& evidence_hex,
@@ -3175,12 +3180,12 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       reason = "invalid certificate_hash";
       return false;
     }
-    const auto certOpt = aggregator.get_certificate(cert_hash); const auto* cert = certOpt ? &*certOpt : nullptr;
+    const auto certOpt = aggp->get_certificate(cert_hash); const auto* cert = certOpt ? &*certOpt : nullptr;
     if (!cert) {
       reason = "aggregator certificate not found";
       return false;
     }
-    if (!aggregator.verify_certificate(*cert)) {
+    if (!aggp->verify_certificate(*cert)) {
       reason = "aggregator certificate signature is invalid";
       return false;
     }
@@ -3247,7 +3252,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
     if (poi_eligibility_enforced()) {
       const auto required =
-          phantomx::poi::verifier_quorum_at_height(poi_next_height(chain), network);
+          phantomx::poi::verifier_quorum_at_height(poi_next_height(*chainp), network);
       if (canonicalWeight < required || (required == 1 && canonicalWeight != 1)) {
         reason = "certificate verifiers are not distinct eligible public verifiers";
         return false;
@@ -3259,9 +3264,9 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     Hash256Bytes canonical = cert_hash;
     auto canonicalId = lower_local(to_hex_local(cert->certificate_id));
     std::size_t canonical_weight = canonicalWeight;
-    for (const auto& candidateHash : aggregator.certificate_hashes()) {
-      const auto candidateOpt = aggregator.get_certificate(candidateHash); const auto* candidate = candidateOpt ? &*candidateOpt : nullptr;
-      if (!candidate || !aggregator.verify_certificate(*candidate) ||
+    for (const auto& candidateHash : aggp->certificate_hashes()) {
+      const auto candidateOpt = aggp->get_certificate(candidateHash); const auto* candidate = candidateOpt ? &*candidateOpt : nullptr;
+      if (!candidate || !aggp->verify_certificate(*candidate) ||
           candidate->epoch_id != cert->epoch_id ||
           candidate->snapshot_id != cert->snapshot_id ||
           candidate->result != phantomx::aggregator::AttestationResult::kAccept ||
@@ -3291,14 +3296,14 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   // I5: choose the pool/certificate for this height from canonical,
   // verifier-signed certificates only. A live session may only produce when
   // its certificate is the selected canonical candidate for its slot.
-  auto select_attested_allocation = [&, verify_session_certificate](
+  auto select_attested_allocation = [&, chainp, mempoolp, poolp, aggp, verify_session_certificate](
                                         std::uint64_t epoch, std::uint64_t height,
                                         const std::string& preferred_certificate_hash,
                                         std::string& reason)
       -> std::optional<PoiAttestedAllocation> {
     std::unordered_map<std::string, PoiAttestedAllocation> best_by_pool;
-    for (const auto& cert_hash : aggregator.certificate_hashes()) {
-      const auto certOpt = aggregator.get_certificate(cert_hash); const auto* cert = certOpt ? &*certOpt : nullptr;
+    for (const auto& cert_hash : aggp->certificate_hashes()) {
+      const auto certOpt = aggp->get_certificate(cert_hash); const auto* cert = certOpt ? &*certOpt : nullptr;
       if (cert == nullptr || cert->version < 2 ||
           cert->result != phantomx::aggregator::AttestationResult::kAccept ||
           cert->epoch_id != epoch || cert->units < phantomx::consensus::kMinVerifiedShares ||
@@ -3367,7 +3372,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return selected;
   };
 
-  server.register_method("generatetoaddress", [&chain, mine_one, checkpoint_resync_error](const RpcRequest& req) {
+  server.register_method("generatetoaddress", [mempoolp, poolp, aggp, chainp, mine_one, checkpoint_resync_error](const RpcRequest& req) {
     if (auto blocked = checkpoint_resync_error(req)) return *blocked;
     auto ait = req.params.find("address");
     if (ait == req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing param address");
@@ -3382,7 +3387,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     if (g_poi_master.disableBlockGeneration) {
       return err(req.id, RpcErrorCode::kForbidden, "block generation RPC is disabled by pool-authorized production policy");
     }
-    auto tip = chain.tip();
+    auto tip = chainp->tip();
     const std::uint32_t cur_h = (tip.ok() && tip.value().has_value()) ? tip.value()->height : 0u;
     if (cur_h + n > 100u) {
       return err(req.id, RpcErrorCode::kInvalidParams, "generatetoaddress is allowed only up to height 100");
@@ -3403,14 +3408,14 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"hashes_json", out}, {"count", std::to_string(n)}});
   });
 
-  server.register_method("generateblock", [&chain, mine_one, checkpoint_resync_error](const RpcRequest& req) {
+  server.register_method("generateblock", [mempoolp, poolp, aggp, chainp, mine_one, checkpoint_resync_error](const RpcRequest& req) {
     if (auto blocked = checkpoint_resync_error(req)) return *blocked;
     if (g_poi_master.disableBlockGeneration) {
       return err(req.id, RpcErrorCode::kForbidden, "block generation RPC is disabled by pool-authorized production policy");
     }
     auto ait = req.params.find("address");
     if (ait == req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing param address");
-    auto tip = chain.tip();
+    auto tip = chainp->tip();
     const std::uint32_t cur_h = (tip.ok() && tip.value().has_value()) ? tip.value()->height : 0u;
     if (cur_h >= 100u) {
       return err(req.id, RpcErrorCode::kInvalidParams, "generatetoaddress is allowed only up to height 100");
@@ -3424,7 +3429,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   // generateblock this method accepts no reward address: the coinbase output
   // comes only from the live verifier-attested session. It cannot be used by
   // an ordinary dev node because it requires the fail-closed pool mode.
-  server.register_method("produce_attested_block", [&chain, verify_session_certificate,
+  server.register_method("produce_attested_block", [mempoolp, poolp, aggp, chainp, verify_session_certificate,
                                                     select_attested_allocation, mine_one,
                                                     checkpoint_resync_error, save_poi_attestations](const RpcRequest& req) {
     if (auto blocked = checkpoint_resync_error(req)) return *blocked;
@@ -3465,7 +3470,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
     std::string selectionReason;
     const auto selection = select_attested_allocation(
-        epoch, poi_next_height(chain), certificate, selectionReason);
+        epoch, poi_next_height(*chainp), certificate, selectionReason);
     if (!selection.has_value() || selection->reward_address != poolReward) {
       return err(req.id, RpcErrorCode::kForbidden,
                  selectionReason.empty()
@@ -3481,7 +3486,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       std::scoped_lock lk(g_poi_mu);
       g_poi_last_block_hash = hash_hex;
     }
-    auto tip = chain.tip();
+    auto tip = chainp->tip();
     const auto height = (tip.ok() && tip.value().has_value()) ? tip.value()->height : 0ULL;
     json_t* binding = json_object();
     json_object_set_new(binding, "block_hash", json_string(hash_hex.c_str()));
@@ -3503,7 +3508,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     json_object_set_new(binding, "slot_index", json_integer(static_cast<json_int_t>(selection->slot)));
     char* text = json_dumps(binding, JSON_COMPACT);
     const auto binding_saved = text != nullptr
-        ? chain.set_metadata("poi_block_binding_" + hash_hex, text)
+        ? chainp->set_metadata("poi_block_binding_" + hash_hex, text)
         : Result<void>{};
     if (text != nullptr) free(text);
     json_decref(binding);
@@ -3528,8 +3533,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   });
 
   // --- PoI / Mining pool integration ---
-  server.register_method("getmininginfo", [&chain](const RpcRequest& req) {
-    auto tip = chain.tip();
+  server.register_method("getmininginfo", [mempoolp, poolp, aggp, chainp](const RpcRequest& req) {
+    auto tip = chainp->tip();
     const auto h = tip.ok() && tip.value().has_value() ? tip.value()->height : 0u;
     const auto now_sec = static_cast<std::uint64_t>(std::time(nullptr));
     const auto active_miners = poi_active_miners(now_sec);
@@ -3570,11 +3575,11 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                                 std::chrono::system_clock::now().time_since_epoch()).count())) ? "true" : "false"}});
   });
 
-  server.register_method("getblocktemplate", [&chain, pick_rolling_verifier, network](const RpcRequest& req) {
+  server.register_method("getblocktemplate", [mempoolp, poolp, aggp, chainp, pick_rolling_verifier, network](const RpcRequest& req) {
     // This is a read-only informational template. Block generation RPCs are
     // disabled by policy, but inspection must remain available so operators can
     // prove the coinbase destination comes from the verifier-attested session.
-    auto tip = chain.tip();
+    auto tip = chainp->tip();
     const bool has_tip = tip.ok() && tip.value().has_value();
     const std::uint32_t next_h = has_tip ? tip.value()->height + 1 : 0;
     const Hash256Bytes prev = has_tip ? tip.value()->hash : Hash256Bytes{};
@@ -3642,7 +3647,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                        {"difficulty", std::to_string(1.0)}});
   });
 
-  server.register_method("submitblock", [&chain, &mempool, network,
+  server.register_method("submitblock", [poolp, aggp, chainp, mempoolp, network,
                                           verify_session_certificate,
                                           select_attested_allocation,
                                           checkpoint_resync_error](const RpcRequest& req) {
@@ -3681,7 +3686,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       }
       std::string selectionReason;
       const auto selection = select_attested_allocation(
-          epoch, poi_next_height(chain), certificate, selectionReason);
+          epoch, poi_next_height(*chainp), certificate, selectionReason);
       if (!selection.has_value() || selection->reward_address != poolReward) {
         return err(req.id, RpcErrorCode::kForbidden,
                    selectionReason.empty()
@@ -3699,12 +3704,12 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                    "submitblock coinbase does not pay the verifier-attested pool address");
       }
     }
-    const auto finalized = chain.get_metadata("finalized_height");
+    const auto finalized = chainp->get_metadata("finalized_height");
     if (finalized.ok() && finalized.value().has_value()) {
       try {
         const auto finalized_height = std::stoull(finalized.value().value());
         if (blk.value().header.height <= finalized_height && finalized_height > 0) {
-          const auto finalized_hash = chain.get_metadata("finalized_hash");
+          const auto finalized_hash = chainp->get_metadata("finalized_hash");
           const std::string expected_hash = finalized_hash.ok() && finalized_hash.value().has_value()
               ? finalized_hash.value().value() : std::string{};
           if (submitted_hash != expected_hash) {
@@ -3716,14 +3721,14 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         return err(req.id, RpcErrorCode::kInternalError, "invalid finalized height metadata");
       }
     }
-    auto applied = chain.apply_block(blk.value());
+    auto applied = chainp->apply_block(blk.value());
     if (!applied.ok()) return err(req.id, RpcErrorCode::kInvalidParams, applied.error().to_string());
-    for (const auto& tx : blk.value().transactions) mempool.remove(phantomx::txid(tx));
+    for (const auto& tx : blk.value().transactions) mempoolp->remove(phantomx::txid(tx));
     return ok(req.id, {{"status", "accepted"}, {"hash", to_hex_local(phantomx::block_hash(blk.value().header))}});
   });
 
 
-  server.register_method("pool_register_worker", [&pool, parse_id32, anti_sybil, anti_sybil_mu, save_anti_sybil, save_pool_ledger, anti_sybil_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
+  server.register_method("pool_register_worker", [chainp, mempoolp, poolp, aggp, poolp, parse_id32, anti_sybil, anti_sybil_mu, save_anti_sybil, save_pool_ledger, anti_sybil_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
     if (g_pool_ledger_quarantined.load()) return err(req.id, RpcErrorCode::kInternalError, "pool ledger quarantined due to integrity failure; operator intervention required");
     const auto wit = req.params.find("worker_id");
     const auto oit = req.params.find("operator_id");
@@ -3775,13 +3780,13 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
 
     std::scoped_lock pool_lk(g_pool_mu);
-    auto r = pool.register_worker(w, static_cast<std::uint64_t>(std::time(nullptr)));
+    auto r = poolp->register_worker(w, static_cast<std::uint64_t>(std::time(nullptr)));
     if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
     if (!save_pool_ledger()) return err(req.id, RpcErrorCode::kInternalError, "pool ledger persistence failed");
     return ok(req.id, {{"status", "registered"}, {"worker_id", wit->second}});
   });
 
-  server.register_method("pool_submit_share", [&pool, parse_id32, anti_sybil, anti_sybil_mu, save_anti_sybil, save_pool_ledger, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
+  server.register_method("pool_submit_share", [chainp, mempoolp, poolp, aggp, poolp, parse_id32, anti_sybil, anti_sybil_mu, save_anti_sybil, save_pool_ledger, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
     if (g_pool_ledger_quarantined.load()) return err(req.id, RpcErrorCode::kInternalError, "pool ledger quarantined due to integrity failure; operator intervention required");
     const auto wit = req.params.find("worker_id");
     const auto eit = req.params.find("epoch");
@@ -3839,21 +3844,21 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
 
     std::scoped_lock pool_lk(g_pool_mu);
-    auto r = pool.submit_share(s);
+    auto r = poolp->submit_share(s);
     if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
     if (!save_pool_ledger()) return err(req.id, RpcErrorCode::kInternalError, "pool ledger persistence failed");
     return ok(req.id, {{"status", "accepted"}, {"worker_id", wit->second}});
   });
 
-  server.register_method("pool_getdashboard", [&pool](const RpcRequest& req) {
-    auto d = pool.pool_dashboard();
+  server.register_method("pool_getdashboard", [chainp, mempoolp, poolp, aggp, poolp](const RpcRequest& req) {
+    auto d = poolp->pool_dashboard();
     return ok(req.id, {{"workers", std::to_string(d.workers)},
                        {"active_workers", std::to_string(d.active_workers)},
                        {"total_shares", std::to_string(d.total_shares)},
                        {"total_paid_atoms", std::to_string(d.total_paid_atoms)}});
   });
 
-  server.register_method("pool_getworker", [&pool, parse_id32, network](const RpcRequest& req) {
+  server.register_method("pool_getworker", [chainp, mempoolp, poolp, aggp, poolp, parse_id32, network](const RpcRequest& req) {
     const auto wit = req.params.find("worker_id");
     const auto eit = req.params.find("epoch");
     if (wit == req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing worker_id");
@@ -3861,8 +3866,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     if (!parse_id32(wit->second, id)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid worker_id");
     std::uint64_t epoch = 0;
     if (eit != req.params.end()) { try { epoch = std::stoull(eit->second); } catch (...) { return err(req.id, RpcErrorCode::kInvalidParams, "invalid epoch"); } }
-    auto wd = pool.worker_dashboard(id, epoch);
-    wd.estimated_reward_atoms = pool.estimate_reward_atoms(id, phantomx::pool::PoolRole::kPoiWorker, epoch, phantomx::rewards::block_subsidy_atoms(1, network));
+    auto wd = poolp->worker_dashboard(id, epoch);
+    wd.estimated_reward_atoms = poolp->estimate_reward_atoms(id, phantomx::pool::PoolRole::kPoiWorker, epoch, phantomx::rewards::block_subsidy_atoms(1, network));
     return ok(req.id, {{"worker_id", wit->second},
                        {"epoch", std::to_string(epoch)},
                        {"share_units", std::to_string(wd.share_units)},
@@ -3870,8 +3875,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                        {"paid_atoms", std::to_string(wd.paid_atoms)}});
   });
 
-  server.register_method("getpoolinfo", [&pool, anti_sybil, anti_sybil_mu](const RpcRequest& req) {
-    auto d = pool.pool_dashboard();
+  server.register_method("getpoolinfo", [chainp, mempoolp, poolp, aggp, poolp, anti_sybil, anti_sybil_mu](const RpcRequest& req) {
+    auto d = poolp->pool_dashboard();
     std::unordered_map<std::string, std::string> r = {
       {"status", "ok"},
       {"mode", "poi"},
@@ -3880,8 +3885,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       {"active_workers", std::to_string(d.active_workers)},
       {"total_shares", std::to_string(d.total_shares)},
       {"total_paid_atoms", std::to_string(d.total_paid_atoms)},
-      {"total_payout_records", std::to_string(pool.payouts().size())},
-      {"total_share_records", std::to_string(pool.shares().size())},
+      {"total_payout_records", std::to_string(poolp->payouts().size())},
+      {"total_share_records", std::to_string(poolp->shares().size())},
       {"poi_running", g_poi_running.load() ? "true" : "false"},
       {"finalized_epoch", std::to_string(g_poi_finalized_height.load())},
       {"note", "Embedded pool ledger is active. External stratum coordinator (poi-pool) handles worker connections."},
@@ -3896,8 +3901,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, std::move(r));
   });
 
-  server.register_method("getpoolworkers", [&pool](const RpcRequest& req) {
-    const auto& workers = pool.workers();
+  server.register_method("getpoolworkers", [chainp, mempoolp, poolp, aggp, poolp](const RpcRequest& req) {
+    const auto& workers = poolp->workers();
     std::string ids;
     std::string roles;
     std::string active;
@@ -3911,7 +3916,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       }
       active += workers[i].active ? "true" : "false";
     }
-    auto d = pool.pool_dashboard();
+    auto d = poolp->pool_dashboard();
     return ok(req.id, {
       {"status", "ok"},
       {"count", std::to_string(workers.size())},
@@ -3922,14 +3927,14 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     });
   });
 
-  server.register_method("getpoolrewards", [&pool](const RpcRequest& req) {
-    const auto& payouts = pool.payouts();
+  server.register_method("getpoolrewards", [chainp, mempoolp, poolp, aggp, poolp](const RpcRequest& req) {
+    const auto& payouts = poolp->payouts();
     std::uint64_t total_paid = 0;
     std::uint64_t paid_count = 0;
     for (const auto& p : payouts) {
       if (p.paid) { total_paid += p.amount_atoms; ++paid_count; }
     }
-    auto d = pool.pool_dashboard();
+    auto d = poolp->pool_dashboard();
     return ok(req.id, {
       {"status", "ok"},
       {"total_paid_atoms", std::to_string(total_paid)},
@@ -3940,7 +3945,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     });
   });
 
-  server.register_method("getantisibylstatus", [anti_sybil, anti_sybil_mu](const RpcRequest& req) {
+  server.register_method("getantisibylstatus", [chainp, mempoolp, poolp, aggp, anti_sybil, anti_sybil_mu](const RpcRequest& req) {
     if (!anti_sybil) {
       return ok(req.id, {{"status", "disabled"}, {"enabled", "false"}});
     }
@@ -3985,15 +3990,15 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     });
   });
 
-  auto parse_anti_sybil_identity = [parse_id32](const RpcRequest& req,
+  auto parse_anti_sybil_identity = [chainp, mempoolp, poolp, aggp, parse_id32](const RpcRequest& req,
                                                  phantomx::poi::NodeIdentity& id) -> std::string {
-    auto get = [&](const char* key) -> std::string {
+    auto get = [&, chainp, mempoolp, poolp, aggp](const char* key) -> std::string {
       auto it = req.params.find(key);
       return it == req.params.end() ? "" : it->second;
     };
-    auto parse_u64 = [](const std::string& value, std::uint64_t& out) {
+    auto parse_u64 = [chainp, mempoolp, poolp, aggp](const std::string& value, std::uint64_t& out) {
       if (value.empty()) return false;
-      if (!std::all_of(value.begin(), value.end(), [](unsigned char ch) {
+      if (!std::all_of(value.begin(), value.end(), [chainp, mempoolp, poolp, aggp](unsigned char ch) {
             return ch >= '0' && ch <= '9';
           })) return false;
       try {
@@ -4029,10 +4034,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   // identity. The proof reuses the identity's registration nonce and time
   // window, so only the wallet public key and the two signatures are extra
   // wire fields. This keeps the existing NodeIdentity encoding unchanged.
-  auto parse_anti_sybil_ownership = [](const RpcRequest& req,
+  auto parse_anti_sybil_ownership = [chainp, mempoolp, poolp, aggp](const RpcRequest& req,
                                        const phantomx::poi::NodeIdentity& id)
       -> phantomx::Result<std::optional<phantomx::poi::OwnershipProof>> {
-    auto get = [&](const char* key) -> std::string {
+    auto get = [&, chainp, mempoolp, poolp, aggp](const char* key) -> std::string {
       auto it = req.params.find(key);
       return it == req.params.end() ? "" : it->second;
     };
@@ -4063,7 +4068,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return std::optional<phantomx::poi::OwnershipProof>(std::move(proof));
   };
 
-  server.register_method("anti_sybil_register_identity", [anti_sybil, anti_sybil_mu, save_anti_sybil, parse_anti_sybil_identity, parse_anti_sybil_ownership](const RpcRequest& req) {
+  server.register_method("anti_sybil_register_identity", [chainp, mempoolp, poolp, aggp, anti_sybil, anti_sybil_mu, save_anti_sybil, parse_anti_sybil_identity, parse_anti_sybil_ownership](const RpcRequest& req) {
     if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
     phantomx::poi::NodeIdentity id;
     const auto parse_error = parse_anti_sybil_identity(req, id);
@@ -4143,7 +4148,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                        {"node_pubkey_hex", to_hex_local(id.node_pubkey)}});
   });
 
-  server.register_method("anti_sybil_verify_identity", [anti_sybil, anti_sybil_mu, save_anti_sybil, parse_anti_sybil_identity](const RpcRequest& req) {
+  server.register_method("anti_sybil_verify_identity", [chainp, mempoolp, poolp, aggp, anti_sybil, anti_sybil_mu, save_anti_sybil, parse_anti_sybil_identity](const RpcRequest& req) {
     if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
     phantomx::poi::NodeIdentity id;
     const auto parse_error = parse_anti_sybil_identity(req, id);
@@ -4179,7 +4184,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   // Attach (or refresh) the operator/wallet ownership proof for an identity
   // that was already registered. Signatures are verified before any state
   // change, and the updated proof is persisted before success is returned.
-  server.register_method("anti_sybil_prove_ownership", [anti_sybil, anti_sybil_mu, save_anti_sybil, parse_anti_sybil_identity, parse_anti_sybil_ownership](const RpcRequest& req) {
+  server.register_method("anti_sybil_prove_ownership", [chainp, mempoolp, poolp, aggp, anti_sybil, anti_sybil_mu, save_anti_sybil, parse_anti_sybil_identity, parse_anti_sybil_ownership](const RpcRequest& req) {
     if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
     phantomx::poi::NodeIdentity id;
     const auto parse_error = parse_anti_sybil_identity(req, id);
@@ -4223,11 +4228,11 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                        {"node_pubkey_hex", to_hex_local(id.node_pubkey)}});
   });
 
-  auto anti_sybil_admin_ok = [&](const RpcRequest& req) -> bool {
+  auto anti_sybil_admin_ok = [&, chainp, mempoolp, poolp, aggp](const RpcRequest& req) -> bool {
     return rpc_role_allowed(req, {"admin"});
   };
 
-  server.register_method("anti_sybil_suspend", [anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_admin_ok](const RpcRequest& req) {
+  server.register_method("anti_sybil_suspend", [chainp, mempoolp, poolp, aggp, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_admin_ok](const RpcRequest& req) {
     if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
     if (!anti_sybil_admin_ok(req)) return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_suspend requires admin role");
     auto it = req.params.find("node_key"); if (it == req.params.end() || it->second.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "missing node_key");
@@ -4238,7 +4243,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status","suspended"},{"node_key",it->second}});
   });
 
-  server.register_method("anti_sybil_unsuspend", [anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_admin_ok](const RpcRequest& req) {
+  server.register_method("anti_sybil_unsuspend", [chainp, mempoolp, poolp, aggp, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_admin_ok](const RpcRequest& req) {
     if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
     if (!anti_sybil_admin_ok(req)) return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_unsuspend requires admin role");
     auto it = req.params.find("node_key"); if (it == req.params.end() || it->second.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "missing node_key");
@@ -4248,7 +4253,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status","unsuspended"},{"node_key",it->second}});
   });
 
-  server.register_method("anti_sybil_set_policy", [anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_admin_ok](const RpcRequest& req) {
+  server.register_method("anti_sybil_set_policy", [chainp, mempoolp, poolp, aggp, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_admin_ok](const RpcRequest& req) {
     if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
     if (!anti_sybil_admin_ok(req)) return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_set_policy requires admin role");
     auto it = req.params.find("node_key"); if (it == req.params.end() || it->second.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "missing node_key");
@@ -4261,10 +4266,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status","updated"},{"node_key",it->second},{"policy_ok",policy_ok?"true":"false"},{"bond_or_stake_ok",bond_ok?"true":"false"}});
   });
 
-  server.register_method("anti_sybil_set_stake", [anti_sybil, anti_sybil_mu, save_anti_sybil, rpc_role_allowed, &chain](const RpcRequest& req) {
+  server.register_method("anti_sybil_set_stake", [mempoolp, poolp, aggp, anti_sybil, anti_sybil_mu, save_anti_sybil, rpc_role_allowed, chainp](const RpcRequest& req) {
     if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
     if (!rpc_role_allowed(req, {"admin","operator"})) return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_set_stake requires admin/operator role");
-    auto get = [&](const char* k)->std::string { auto it=req.params.find(k); return it==req.params.end()?"":it->second; };
+    auto get = [&, chainp, mempoolp, poolp, aggp](const char* k)->std::string { auto it=req.params.find(k); return it==req.params.end()?"":it->second; };
     phantomx::poi::StakeVerificationRecord rec;
     rec.node_key = get("node_key");
     rec.owner = get("owner");
@@ -4303,7 +4308,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       std::vector<std::uint8_t> txid_bytes;
       if (!from_hex(txid_hex, txid_bytes) || txid_bytes.size() != 32) return err(req.id, RpcErrorCode::kInvalidParams, "invalid stake_outpoint txid");
       Hash256Bytes txh{}; std::copy(txid_bytes.begin(), txid_bytes.end(), txh.begin());
-      auto utxo = chain.get_utxo(OutPoint{txh, vout});
+      auto utxo = chainp->get_utxo(OutPoint{txh, vout});
       if (!utxo.ok()) return err(req.id, RpcErrorCode::kInternalError, utxo.error().to_string());
       if (!utxo.value().has_value()) {
         return err(req.id, RpcErrorCode::kInvalidParams, "stake_bind_revoked: stake_outpoint_spent_or_unknown");
@@ -4338,7 +4343,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status","recorded"},{"node_key",rec.node_key},{"source",rec.source},{"finality_confirmed",rec.finality_confirmed?"true":"false"},{"authoritative","configured_verifier_mode"}});
   });
 
-  server.register_method("getantisybilaudit", [anti_sybil, anti_sybil_mu, rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("getantisybilaudit", [chainp, mempoolp, poolp, aggp, anti_sybil, anti_sybil_mu, rpc_role_allowed](const RpcRequest& req) {
     if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
     if (!rpc_role_allowed(req, {"admin", "operator", "auditor"})) return err(req.id, RpcErrorCode::kForbidden, "getantisybilaudit requires auditor/operator/admin role");
     std::size_t limit = 50;
@@ -4350,7 +4355,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       std::scoped_lock lk(*anti_sybil_mu);
       events = anti_sybil->audit_events(limit);
     }
-    auto esc = [](const std::string& s) {
+    auto esc = [chainp, mempoolp, poolp, aggp](const std::string& s) {
       std::string o; o.reserve(s.size() + 8);
       for (char c : s) {
         if (c == '\\' || c == '"') { o.push_back('\\'); o.push_back(c); }
@@ -4376,7 +4381,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status","ok"}, {"count", std::to_string(events.size())}, {"events", json}});
   });
 
-  server.register_method("getantisybilrecords", [anti_sybil, anti_sybil_mu, rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("getantisybilrecords", [chainp, mempoolp, poolp, aggp, anti_sybil, anti_sybil_mu, rpc_role_allowed](const RpcRequest& req) {
     if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
     if (!rpc_role_allowed(req, {"admin", "operator", "auditor"})) return err(req.id, RpcErrorCode::kForbidden, "getantisybilrecords requires auditor/operator/admin role");
     std::string snap;
@@ -4387,7 +4392,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status","ok"}, {"snapshot", snap}});
   });
 
-  server.register_method("anti_sybil_revoke", [anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_admin_ok](const RpcRequest& req) {
+  server.register_method("anti_sybil_revoke", [chainp, mempoolp, poolp, aggp, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_admin_ok](const RpcRequest& req) {
     if (!anti_sybil) return err(req.id, RpcErrorCode::kInvalidParams, "anti-sybil not enabled");
     if (!anti_sybil_admin_ok(req)) return err(req.id, RpcErrorCode::kForbidden, "anti_sybil_revoke requires admin role");
     auto it = req.params.find("node_key"); if (it == req.params.end() || it->second.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "missing node_key");
@@ -4409,7 +4414,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status","revoked"},{"node_key",it->second}});
   });
 
-  server.register_method("pool_record_payout", [&pool, parse_id32, anti_sybil, anti_sybil_mu, save_anti_sybil, save_pool_ledger, rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("pool_record_payout", [chainp, mempoolp, poolp, aggp, poolp, parse_id32, anti_sybil, anti_sybil_mu, save_anti_sybil, save_pool_ledger, rpc_role_allowed](const RpcRequest& req) {
     if (!rpc_role_allowed(req, {"admin","operator"})) {
       return err(req.id, RpcErrorCode::kForbidden, "pool_record_payout requires admin/operator role");
     }
@@ -4452,7 +4457,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         std::uint64_t worker_total = p.amount_atoms;
         std::uint64_t operator_total = p.amount_atoms;
         std::string operator_id_hex;
-        for (const auto& w : pool.workers()) {
+        for (const auto& w : poolp->workers()) {
           if (w.worker_id == p.worker_id) {
             static const char* hexchars = "0123456789abcdef";
             operator_id_hex.clear();
@@ -4460,12 +4465,12 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
             break;
           }
         }
-        for (const auto& prev : pool.payouts()) {
+        for (const auto& prev : poolp->payouts()) {
           if (prev.epoch != p.epoch) continue;
           if (!p.idempotency_key.empty() && prev.idempotency_key == p.idempotency_key) continue; // idempotent replay
           if (prev.worker_id == p.worker_id) worker_total += prev.amount_atoms;
           if (!operator_id_hex.empty()) {
-            for (const auto& w : pool.workers()) {
+            for (const auto& w : poolp->workers()) {
               if (w.worker_id == prev.worker_id) {
                 static const char* hexchars = "0123456789abcdef";
                 std::string ophex;
@@ -4500,11 +4505,11 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
 
     const auto finalized_epoch = g_poi_finalized_height.load();
-    const std::string pre_snap = pool.snapshot_json();
-    auto r = pool.record_payout(p, finalized_epoch);
+    const std::string pre_snap = poolp->snapshot_json();
+    auto r = poolp->record_payout(p, finalized_epoch);
     if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
     if (!save_pool_ledger()) {
-      auto rr = pool.restore_json(pre_snap);
+      auto rr = poolp->restore_json(pre_snap);
       if (!rr.ok()) {
         return err(req.id, RpcErrorCode::kInternalError, "payout persistence failed and rollback failed; operator intervention required");
       }
@@ -4513,7 +4518,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status","recorded"},{"worker_id",wit->second},{"epoch",std::to_string(p.epoch)},{"amount_atoms",std::to_string(p.amount_atoms)},{"finalized_epoch",std::to_string(finalized_epoch)},{"idempotency_key",p.idempotency_key}});
   });
 
-  server.register_method("submitpoievidence", [&pool, parse_id32, anti_sybil, anti_sybil_mu, save_anti_sybil, save_pool_ledger, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
+  server.register_method("submitpoievidence", [chainp, mempoolp, poolp, aggp, poolp, parse_id32, anti_sybil, anti_sybil_mu, save_anti_sybil, save_pool_ledger, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
     if (g_pool_ledger_quarantined.load()) return err(req.id, RpcErrorCode::kInternalError, "pool ledger quarantined due to integrity failure; operator intervention required");
     // Convenience alias: accepts worker_id, epoch, evidence_hash, bandwidth, uptime, latency, relay (milli 0..100000)
     const auto wit = req.params.find("worker_id");
@@ -4522,7 +4527,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     if (wit == req.params.end() || eit == req.params.end() || hit == req.params.end())
       return err(req.id, RpcErrorCode::kInvalidParams, "missing worker_id/epoch/evidence_hash");
     phantomx::poi::PoiMetrics m;
-    auto getm = [&](const char* k)->phantomx::poi::ScoreMilli { auto it=req.params.find(k); if (it==req.params.end()) return 0u; try { return static_cast<phantomx::poi::ScoreMilli>(std::stoul(it->second)); } catch (...) { return 0u; } };
+    auto getm = [&, chainp, mempoolp, poolp, aggp](const char* k)->phantomx::poi::ScoreMilli { auto it=req.params.find(k); if (it==req.params.end()) return 0u; try { return static_cast<phantomx::poi::ScoreMilli>(std::stoul(it->second)); } catch (...) { return 0u; } };
     m.bandwidth = phantomx::poi::clamp_score(getm("bandwidth"));
     m.uptime    = phantomx::poi::clamp_score(getm("uptime"));
     m.latency   = phantomx::poi::clamp_score(getm("latency"));
@@ -4573,7 +4578,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
 
     {
       std::scoped_lock pool_lk(g_pool_mu);
-      auto r = pool.submit_share(s);
+      auto r = poolp->submit_share(s);
       if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
       if (!save_pool_ledger()) return err(req.id, RpcErrorCode::kInternalError, "pool ledger persistence failed");
     }
@@ -4582,8 +4587,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   });
 
   // --- Extended chain info (includes tokenomics fields). Replaces minimal handler above. ---
-  server.register_method("getblockchaininfo", [&chain, p2p, network](const RpcRequest& req) {
-    auto tip = chain.tip();
+  server.register_method("getblockchaininfo", [mempoolp, poolp, aggp, chainp, p2p, network](const RpcRequest& req) {
+    auto tip = chainp->tip();
     std::unordered_map<std::string, std::string> r;
     const bool has_tip = tip.ok() && tip.value().has_value();
     const std::uint32_t blocks = has_tip ? tip.value()->height : 0;
@@ -4592,7 +4597,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     const double progress = headers == 0 ? 1.0 : static_cast<double>(blocks) / static_cast<double>(headers);
     std::uint64_t blocktime = 0;
     if (has_tip) {
-      auto idx = chain.get_block_index(tip.value()->hash);
+      auto idx = chainp->get_block_index(tip.value()->hash);
       if (idx.ok() && idx.value().has_value()) blocktime = idx.value()->timestamp;
     }
     const auto net_name = std::string(network_name(network));
@@ -4612,7 +4617,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     r["halving_interval"] = std::to_string(halving_interval_blocks(network));
     r["max_supply_atoms"] = std::to_string(theoretical_max_supply_atoms(network));
     r["target_block_time_seconds"] = std::to_string(target_block_time_seconds(network));
-    const auto checkpoint = chain.checkpoint_status();
+    const auto checkpoint = chainp->checkpoint_status();
     if (checkpoint.ok()) {
       r["assumeutxo_enabled"] = checkpoint.value().enabled ? "true" : "false";
       r["assumeutxo_state"] = checkpoint.value().state;
@@ -4630,8 +4635,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, std::move(r));
   });
 
-  server.register_method("getcheckpointstatus", [&chain](const RpcRequest& req) {
-    auto status_r = chain.checkpoint_status();
+  server.register_method("getcheckpointstatus", [mempoolp, poolp, aggp, chainp](const RpcRequest& req) {
+    auto status_r = chainp->checkpoint_status();
     if (!status_r.ok()) return err(req.id, RpcErrorCode::kInternalError, status_r.error().to_string());
     const auto& status = status_r.value();
     std::string descriptor_json = "{}";
@@ -4652,12 +4657,12 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                        {"verification_json", std::move(observed_json)}});
   });
 
-  server.register_method("verifycheckpoints", [&chain, &mempool](const RpcRequest& req) {
-    auto verification = chain.verify_checkpoints();
+  server.register_method("verifycheckpoints", [poolp, aggp, chainp, mempoolp](const RpcRequest& req) {
+    auto verification = chainp->verify_checkpoints();
     if (!verification.ok()) return err(req.id, RpcErrorCode::kInternalError, verification.error().to_string());
     if (!verification.value().ok || verification.value().state == "resync_required") {
       // Wallet/peer transactions from the rejected chain are no longer valid.
-      mempool.clear();
+      mempoolp->clear();
     }
     auto encoded = phantomx::consensus::checkpoint_verification_to_json(verification.value());
     if (!encoded.ok()) return err(req.id, RpcErrorCode::kInternalError, encoded.error().to_string());
@@ -4667,36 +4672,36 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                        {"verification_json", std::move(encoded.value())}});
   });
 
-  server.register_method("getchaintips", [&chain](const RpcRequest& req) {
-    auto tip = chain.tip();
+  server.register_method("getchaintips", [mempoolp, poolp, aggp, chainp](const RpcRequest& req) {
+    auto tip = chainp->tip();
     if (!tip.ok() || !tip.value().has_value()) return ok(req.id, {{"tips", "[]"}});
     return ok(req.id, {{"tips", "[{\"hash\":\"" + to_hex_local(tip.value()->hash) + "\",\"height\":\"" + std::to_string(tip.value()->height) + "\",\"status\":\"active\"}]"}}); 
   });
 
-  server.register_method("gettxout", [&chain, parse_id32](const RpcRequest& req) {
+  server.register_method("gettxout", [mempoolp, poolp, aggp, chainp, parse_id32](const RpcRequest& req) {
     auto txid_it = req.params.find("txid"); auto vout_it = req.params.find("vout");
     if (txid_it == req.params.end() || vout_it == req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing txid/vout");
     Hash256Bytes txh{}; if (!parse_id32(txid_it->second, txh)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid txid");
     std::uint32_t vout = static_cast<std::uint32_t>(std::stoul(vout_it->second));
-    auto u = chain.get_utxo(OutPoint{txh, vout});
+    auto u = chainp->get_utxo(OutPoint{txh, vout});
     if (!u.ok()) return err(req.id, RpcErrorCode::kInternalError, u.error().to_string());
     if (!u.value().has_value()) return ok(req.id, {{"found", "false"}});
     const auto& e = *u.value();
     return ok(req.id, {{"found","true"},{"amount_atoms",std::to_string(e.amount_atoms)},{"coinbase",e.coinbase?"true":"false"},{"height",std::to_string(e.height)}});
   });
 
-  server.register_method("getrawtransaction", [&mempool, parse_id32](const RpcRequest& req) {
+  server.register_method("getrawtransaction", [chainp, mempoolp, poolp, aggp, mempoolp, parse_id32](const RpcRequest& req) {
     auto h = req.params.find("txid"); if (h == req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing txid");
     Hash256Bytes txh{}; if (!parse_id32(h->second, txh)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid txid");
-    if (mempool.contains(txh)) {
-      auto e = mempool.get(txh);
+    if (mempoolp->contains(txh)) {
+      auto e = mempoolp->get(txh);
       return ok(req.id, {{"txid", h->second}, {"in_mempool","true"}, {"confirmations","0"}, {"fee_atoms", e.has_value()?std::to_string(e->fee_atoms):"0"}});
     }
     // chain lookup limited: report honest status
     return ok(req.id, {{"txid", h->second}, {"found", "false"}, {"status", "foundation: chain tx index lookup limited; use block scan"}});
   });
 
-  server.register_method("addnode", [p2p, rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("addnode", [chainp, mempoolp, poolp, aggp, p2p, rpc_role_allowed](const RpcRequest& req) {
     if (!rpc_role_allowed(req, {"admin","operator"})) return err(req.id, RpcErrorCode::kForbidden, "addnode requires admin/operator role");
     if (!p2p) return err(req.id, RpcErrorCode::kInternalError, "p2p disabled");
     auto it=req.params.find("node"); if (it==req.params.end()) it=req.params.find("addr");
@@ -4709,7 +4714,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     if (!r.ok()) return err(req.id, RpcErrorCode::kInternalError, r.error().to_string());
     return ok(req.id, {{"status","connecting"},{"node",it->second}});
   });
-  server.register_method("disconnectnode", [rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("disconnectnode", [chainp, mempoolp, poolp, aggp, rpc_role_allowed](const RpcRequest& req) {
     if (!rpc_role_allowed(req, {"admin","operator"})) return err(req.id, RpcErrorCode::kForbidden, "disconnectnode requires admin/operator role");
     return err(req.id, RpcErrorCode::kInternalError, "not implemented: disconnect by id not yet exposed");
   });
@@ -4718,9 +4723,9 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   // A pool block binds exactly one aggregator certificate. Every public read
   // path must use that binding hash instead of whichever certificate happens to
   // be newest in an in-memory list or in the current wallet session.
-  auto poi_binding_string = [&chain](const std::string& block_hash, const char* field) -> std::string {
+  auto poi_binding_string = [mempoolp, poolp, aggp, chainp](const std::string& block_hash, const char* field) -> std::string {
     if (block_hash.empty()) return std::string{};
-    auto meta = chain.get_metadata("poi_block_binding_" + block_hash);
+    auto meta = chainp->get_metadata("poi_block_binding_" + block_hash);
     if (!meta.ok() || !meta.value().has_value()) return std::string{};
     json_error_t je{};
     json_t* parsed = json_loads(meta.value()->c_str(), 0, &je);
@@ -4733,30 +4738,30 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     json_decref(parsed);
     return out;
   };
-  auto poi_effective_finalized = [&chain]() -> std::pair<std::uint64_t, std::string> {
+  auto poi_effective_finalized = [mempoolp, poolp, aggp, chainp]() -> std::pair<std::uint64_t, std::string> {
     std::uint64_t height = g_poi_finalized_height.load();
     std::string hash;
     { std::scoped_lock lk(g_poi_mu); hash = g_poi_finalized_hash; }
-    auto meta_h = chain.get_metadata("finalized_height");
+    auto meta_h = chainp->get_metadata("finalized_height");
     if (meta_h.ok() && meta_h.value().has_value()) {
       std::uint64_t stored = 0;
       try { stored = std::stoull(*meta_h.value()); } catch (...) { stored = 0; }
       if (stored > height) {
         height = stored;
-        auto meta_hash = chain.get_metadata("finalized_hash");
+        auto meta_hash = chainp->get_metadata("finalized_hash");
         hash = meta_hash.ok() && meta_hash.value().has_value() ? *meta_hash.value() : std::string{};
       }
     }
     return {height, hash};
   };
 
-  server.register_method("getpoiinfo", [&pool, p2p, &chain, load_verifiers, verifier_online, poi_binding_string, poi_effective_finalized, network](const RpcRequest& req) {
-    (void)chain;
+  server.register_method("getpoiinfo", [mempoolp, aggp, poolp, p2p, chainp, load_verifiers, verifier_online, poi_binding_string, poi_effective_finalized, network](const RpcRequest& req) {
+    (void)chainp;
     const auto now_sec = static_cast<std::uint64_t>(std::time(nullptr));
     const auto now_ms = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count());
-    const auto tip_for_info = chain.tip();
+    const auto tip_for_info = chainp->tip();
     const bool session_active = poi_session_authorized(now_ms);
     // A registered participant heartbeat is the primary liveness source. In
     // pool-authorized production an accepted pool session also proves at least
@@ -4830,7 +4835,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     r["algorithm"] = "poi";
     r["status"] = g_poi_running.load() ? "running" : "stopped";
     r["running"] = g_poi_running.load() ? "true" : "false";
-    r["workers"] = std::to_string(std::max(static_cast<std::uint64_t>(pool.pool_dashboard().workers), session_active ? std::uint64_t{1} : std::uint64_t{0}));
+    r["workers"] = std::to_string(std::max(static_cast<std::uint64_t>(poolp->pool_dashboard().workers), session_active ? std::uint64_t{1} : std::uint64_t{0}));
     r["connections"] = p2p ? std::to_string(p2p->peer_count()) : "0";
     const double local_mbps = poi_bandwidth_mbps(g_poi_bandwidth_bytes.load(), g_poi_bandwidth_unit);
     const double local_mib = poi_bandwidth_mib(g_poi_bandwidth_bytes.load(), g_poi_bandwidth_unit);
@@ -4966,7 +4971,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     r["bootstrap_verifier_address"] = g_poi_master.bootstrapVerifierAddress;
     r["required_verifier_quorum"] = std::to_string(
         poi_eligibility_enforced()
-            ? phantomx::poi::verifier_quorum_at_height(poi_next_height(chain), network)
+            ? phantomx::poi::verifier_quorum_at_height(poi_next_height(*chainp), network)
             : g_poi_q_min.load());
     r["verifier_reward_rolling"] = g_poi_master.verifierRolling ? "true" : "false";
     {
@@ -5005,7 +5010,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     const auto effective_finalized = poi_effective_finalized();
     {
       const auto fh = effective_finalized.first;
-      const auto tip_h = [&](){ auto t=chain.tip(); return t.ok()&&t.value().has_value()?t.value()->height:0; }();
+      const auto tip_h = [&, chainp, mempoolp, poolp, aggp](){ auto t=chainp->tip(); return t.ok()&&t.value().has_value()?t.value()->height:0; }();
       r["finality_status"] = (fh >= tip_h && tip_h > 0) ? "finalized" : (fh == 0 && tip_h == 0 ? "genesis" : "pending_attestation");
     }
     r["blocks_found"] = std::to_string(g_poi_blocks_found.load());
@@ -5043,11 +5048,11 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     r["score_formula"] = "100*(0.30*bw+0.20*lat+0.25*uptime+0.15*relay+0.10*network); bw=B/(B+500Mbps), lat=1/(1+L/100ms), uptime=verified_online/window, missing components reweighted and never treated as perfect";
     return ok(req.id, std::move(r));
   });
-  server.register_method("poi_session_heartbeat", [verify_session_certificate, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
+  server.register_method("poi_session_heartbeat", [chainp, mempoolp, poolp, aggp, verify_session_certificate, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
     if (!g_poi_master.requireActivePoolSession) {
       return ok(req.id, {{"status", "not_required"}});
     }
-    const auto param = [&req](const char* key) -> std::string {
+    const auto param = [chainp, mempoolp, poolp, aggp, &req](const char* key) -> std::string {
       const auto it = req.params.find(key);
       return it == req.params.end() ? std::string{} : it->second;
     };
@@ -5061,7 +5066,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     // from reward.pool_poi_address.
     const auto poolReward = trim_local(param("pool_reward_address"));
     auto token = trim_local(param("session_token"));
-    std::transform(token.begin(), token.end(), token.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::transform(token.begin(), token.end(), token.begin(), [chainp, mempoolp, poolp, aggp](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
     std::uint64_t epoch = 0;
     double units = 0.0;
@@ -5086,7 +5091,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     if (workerId.empty() || reward.empty() || epoch == 0 || units <= 0.0) {
       return err(req.id, RpcErrorCode::kInvalidParams, "worker_id, reward_address, epoch>0 and units>0 are required");
     }
-    if (evidence.size() != 64 || !std::all_of(evidence.begin(), evidence.end(), [](unsigned char c) { return std::isxdigit(c); })) {
+    if (evidence.size() != 64 || !std::all_of(evidence.begin(), evidence.end(), [chainp, mempoolp, poolp, aggp](unsigned char c) { return std::isxdigit(c); })) {
       return err(req.id, RpcErrorCode::kInvalidParams, "evidence_hash_hex must be 64 hex chars");
     }
     const auto expected = poi_session_token(workerId, epoch, evidence);
@@ -5123,10 +5128,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         if (anti_sybil_mu) lk = std::unique_lock<std::mutex>(*anti_sybil_mu);
         auto a = anti_sybil->assess_simple(sp, now);
         a.signals.erase(std::remove_if(a.signals.begin(), a.signals.end(),
-                                       [](const auto& s) { return s.code == "full_identity_required"; }),
+                                       [chainp, mempoolp, poolp, aggp](const auto& s) { return s.code == "full_identity_required"; }),
                         a.signals.end());
         a.allow_contribution = !std::any_of(a.signals.begin(), a.signals.end(),
-                                            [](const auto& s) { return s.severity >= 75; });
+                                            [chainp, mempoolp, poolp, aggp](const auto& s) { return s.severity >= 75; });
         if (anti_sybil && !anti_sybil_challenge_ok(sp.identity_pubkey_hex)) { phantomx::poi::AntiSybilAssessment ca; ca.allow_contribution=false; ca.risk_score=100; ca.signals.push_back({"challenge_required","verified challenge-response required",150}); a = ca; }
         reject = anti_sybil_reject(req, a, "poi_session_heartbeat", workerId, reward, g_rpc_remote_ip);
         if (!reject) {
@@ -5194,8 +5199,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   // The MiningPool is the only producer of verified throughput. Its MAC binds
   // the sample to a worker, epoch, reward address and evidence hash; no value
   // supplied by the wallet is accepted here.
-  server.register_method("poi_measurement_attest", [anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
-    const auto param = [&req](const char* key) -> std::string {
+  server.register_method("poi_measurement_attest", [chainp, mempoolp, poolp, aggp, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
+    const auto param = [chainp, mempoolp, poolp, aggp, &req](const char* key) -> std::string {
       const auto it = req.params.find(key);
       return it == req.params.end() ? std::string{} : it->second;
     };
@@ -5263,10 +5268,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         // secret above; a missing full NodeIdentity record after node restart/reset
         // must not block a trusted pool attestation.
         a.signals.erase(std::remove_if(a.signals.begin(), a.signals.end(),
-                                       [](const auto& s) { return s.code == "full_identity_required"; }),
+                                       [chainp, mempoolp, poolp, aggp](const auto& s) { return s.code == "full_identity_required"; }),
                         a.signals.end());
         a.allow_contribution = !std::any_of(a.signals.begin(), a.signals.end(),
-                                            [](const auto& s) { return s.severity >= 75; });
+                                            [chainp, mempoolp, poolp, aggp](const auto& s) { return s.severity >= 75; });
         if (!a.signals.empty()) a.risk_score = std::max<std::uint32_t>(a.risk_score, 0);
         if (anti_sybil && !anti_sybil_challenge_ok(sp.identity_pubkey_hex)) { phantomx::poi::AntiSybilAssessment ca; ca.allow_contribution=false; ca.risk_score=100; ca.signals.push_back({"challenge_required","verified challenge-response required",150}); a = ca; }
         reject = anti_sybil_reject(req, a, "poi_measurement_attest", workerId, reward, g_rpc_remote_ip);
@@ -5303,7 +5308,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                        {"ttl_seconds", std::to_string(g_poi_master.measurementTtlSeconds)}});
   });
 
-  server.register_method("poi_measurement_withdraw", [](const RpcRequest& req) {
+  server.register_method("poi_measurement_withdraw", [chainp, mempoolp, poolp, aggp](const RpcRequest& req) {
     const auto it = req.params.find("worker_id");
     const auto workerId = it == req.params.end() ? std::string{} : trim_local(it->second);
     const auto sigIt = req.params.find("signature");
@@ -5321,7 +5326,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status", removed ? "withdrawn" : "not_found"}, {"worker_id", workerId}});
   });
 
-  server.register_method("poi_session_clear", [rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("poi_session_clear", [chainp, mempoolp, poolp, aggp, rpc_role_allowed](const RpcRequest& req) {
     if (!rpc_role_allowed(req, {"admin", "operator"})) {
       return err(req.id, RpcErrorCode::kForbidden, "poi_session_clear requires admin/operator role");
     }
@@ -5329,7 +5334,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status", "cleared"}, {"pool_session_authorized", "false"}});
   });
 
-  server.register_method("startpoi", [p2p, save_poi_participants, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_challenge_ok, register_verified_anti_sybil_claim](const RpcRequest& req) {
+  server.register_method("startpoi", [chainp, mempoolp, poolp, aggp, p2p, save_poi_participants, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_challenge_ok, register_verified_anti_sybil_claim](const RpcRequest& req) {
     if (auto it = req.params.find("bandwidth_bytes"); it != req.params.end()) {
       try { g_poi_bandwidth_bytes.store(std::stoull(it->second)); } catch (...) {}
     }
@@ -5378,10 +5383,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         if (anti_sybil_mu) lk = std::unique_lock<std::mutex>(*anti_sybil_mu);
         auto a = anti_sybil->assess_simple(sp, now);
         a.signals.erase(std::remove_if(a.signals.begin(), a.signals.end(),
-                                       [](const auto& s) { return s.code == "full_identity_required"; }),
+                                       [chainp, mempoolp, poolp, aggp](const auto& s) { return s.code == "full_identity_required"; }),
                         a.signals.end());
         a.allow_contribution = !std::any_of(a.signals.begin(), a.signals.end(),
-                                            [](const auto& s) { return s.severity >= 75; });
+                                            [chainp, mempoolp, poolp, aggp](const auto& s) { return s.severity >= 75; });
         if (anti_sybil && !anti_sybil_challenge_ok(sp.identity_pubkey_hex)) { phantomx::poi::AntiSybilAssessment ca; ca.allow_contribution=false; ca.risk_score=100; ca.signals.push_back({"challenge_required","verified challenge-response required",150}); a = ca; }
         reject = anti_sybil_reject(req, a, "startpoi", participant, owner.empty() ? participant : owner, g_rpc_remote_ip);
         if (!reject) {
@@ -5462,7 +5467,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                        {"producer_mode", "poi"},
                        {"note","PoI production active. Uptime is deterministic heartbeat accounting (not cryptographic measurement proof). Missing uptime is never treated as perfect."}});
   });
-  server.register_method("stoppoi", [save_poi_participants, register_verified_anti_sybil_claim, rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("stoppoi", [chainp, mempoolp, poolp, aggp, save_poi_participants, register_verified_anti_sybil_claim, rpc_role_allowed](const RpcRequest& req) {
     // PTM-005: participant-scoped stop. Global node-wide PoI disable requires explicit admin token.
     std::string participant = "local";
     if (auto it = req.params.find("participant"); it != req.params.end() && !it->second.empty()) participant = it->second;
@@ -5525,7 +5530,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     if (!any_running) clear_poi_session();
     return ok(req.id, {{"status","stopped"},{"scope","participant"},{"running","false"},{"participant", participant}});
   });
-  server.register_method("poi_challenge_issue", [](const RpcRequest& req) {
+  server.register_method("poi_challenge_issue", [chainp, mempoolp, poolp, aggp](const RpcRequest& req) {
     auto itpk = req.params.find("identity_pubkey");
     if (itpk == req.params.end() || itpk->second.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "missing identity_pubkey");
     std::array<std::uint8_t,32> pk{};
@@ -5563,7 +5568,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status","issued"},{"nonce",nonce_hex},{"issued_at",std::to_string(c.issued_at)},{"expires_at",std::to_string(c.expires_at)},{"message",msg}});
   });
 
-  server.register_method("poi_challenge_verify", [anti_sybil, anti_sybil_mu, save_anti_sybil](const RpcRequest& req) {
+  server.register_method("poi_challenge_verify", [chainp, mempoolp, poolp, aggp, anti_sybil, anti_sybil_mu, save_anti_sybil](const RpcRequest& req) {
     auto itpk = req.params.find("identity_pubkey");
     auto itn = req.params.find("nonce");
     auto its = req.params.find("signature");
@@ -5608,7 +5613,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status","verified"},{"identity_pubkey",itpk->second},{"nonce",itn->second}});
   });
 
-  server.register_method("poi_heartbeat", [p2p, save_poi_participants, count_online_verifiers, poi_required_quorum, register_verified_anti_sybil_claim, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
+  server.register_method("poi_heartbeat", [chainp, mempoolp, poolp, aggp, p2p, save_poi_participants, count_online_verifiers, poi_required_quorum, register_verified_anti_sybil_claim, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
     std::string participant = "local";
     if (auto it = req.params.find("participant"); it != req.params.end() && !it->second.empty()) participant = it->second;
     else if (auto it2 = req.params.find("address"); it2 != req.params.end() && !it2->second.empty()) participant = it2->second;
@@ -5716,11 +5721,11 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     aggregate = poi_owner_aggregate_score(owner, now_sec, sr.score);
     return ok(req.id, {{"status","ok"},{"participant",participant},{"owner_address",owner},{"machine_id",machine},{"source_ip",g_rpc_remote_ip},{"active_miners",std::to_string(active_miners)},{"epoch",std::to_string(epoch)},{"score", sr.available ? std::to_string(static_cast<int>(std::lround(sr.score))) : "Not Available"},{"aggregate_score", sr.available ? std::to_string(static_cast<int>(std::lround(aggregate))) : "Not Available"},{"score_partial", sr.partial ? "true" : "false"},{"score_bandwidth", sr.bandwidth_component},{"score_latency", sr.latency_component},{"score_uptime", sr.uptime_component},{"score_relay", sr.relay_component},{"score_network", sr.network_component},{"score_weights","bandwidth=0.30,latency=0.20,uptime=0.25,relay=0.15,network=0.10"},{"score_formula_version","v2"}});
   });
-  server.register_method("poicapacitysubmit", [anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok, register_verified_anti_sybil_claim](const RpcRequest& req) {
+  server.register_method("poicapacitysubmit", [chainp, mempoolp, poolp, aggp, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok, register_verified_anti_sybil_claim](const RpcRequest& req) {
     std::string participant = "local";
     if (auto it = req.params.find("participant"); it != req.params.end() && !it->second.empty()) participant = it->second;
     const std::string owner = req.params.count("owner_address") ? req.params.at("owner_address") : std::string{};
-    auto parse_d = [&](const char* k, double def=-1.0) {
+    auto parse_d = [&, chainp, mempoolp, poolp, aggp](const char* k, double def=-1.0) {
       if (req.params.count(k)) { try { return std::stod(req.params.at(k)); } catch (...) {} }
       return def;
     };
@@ -5782,7 +5787,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                        {"measured_at", std::to_string(now_sec)}});
   });
 
-  server.register_method("getpoiscore", [p2p](const RpcRequest& req) {
+  server.register_method("getpoiscore", [chainp, mempoolp, poolp, aggp, p2p](const RpcRequest& req) {
     const std::string participant = req.params.count("participant") ? req.params.at("participant") : "local";
     const auto now_sec = static_cast<std::uint64_t>(std::time(nullptr));
     const auto active_miners = poi_active_miners(now_sec);
@@ -5824,33 +5829,33 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
     return ok(req.id, {{"participant", participant}, {"owner_address", owner}, {"status", sr.available ? "ok" : "Not Available"}, {"score", sr.available ? std::to_string(static_cast<int>(std::lround(sr.score))) : "Not Available"}, {"aggregate_score", sr.available ? std::to_string(static_cast<int>(std::lround(aggregate))) : "Not Available"}, {"score_partial", sr.partial ? "true" : "false"}, {"score_bandwidth", sr.bandwidth_component}, {"score_latency", sr.latency_component}, {"score_uptime", sr.uptime_component}, {"score_relay", sr.relay_component}, {"score_network", sr.network_component}, {"score_weights","bandwidth=0.30,latency=0.20,uptime=0.25,relay=0.15,network=0.10"}, {"score_formula_version","v2"}, {"uptime_ratio", uptime >= 0.0 ? std::to_string(uptime) : "Not Available"}, {"epoch", std::to_string(epoch)}, {"active_miners", std::to_string(active_miners)}});
   });
-  server.register_method("getparticipant", [](const RpcRequest& req) {
+  server.register_method("getparticipant", [chainp, mempoolp, poolp, aggp](const RpcRequest& req) {
     auto it=req.params.find("id"); return ok(req.id, {{"id", it==req.params.end()?"":it->second}, {"status","foundation"}});
   });
 
   // Verifier
-  server.register_method("getverifierinfo", [](const RpcRequest& req) { return ok(req.id, {{"status","foundation"}}); });
-  server.register_method("registerverifier", [&server](const RpcRequest& req) { return server.call(RpcRequest{req.id, "verifier_register", req.params, req.auth_token}, static_cast<std::uint64_t>(std::time(nullptr))); });
-  server.register_method("getverification", [](const RpcRequest& req) { return ok(req.id, {{"status","foundation"},{"id", req.params.count("id")?req.params.at("id"):""}}); });
-  server.register_method("getverifierassignment", [](const RpcRequest& req) { return ok(req.id, {{"status","foundation"}}); });
+  server.register_method("getverifierinfo", [chainp, mempoolp, poolp, aggp](const RpcRequest& req) { return ok(req.id, {{"status","foundation"}}); });
+  server.register_method("registerverifier", [chainp, mempoolp, poolp, aggp, &server](const RpcRequest& req) { return server.call(RpcRequest{req.id, "verifier_register", req.params, req.auth_token}, static_cast<std::uint64_t>(std::time(nullptr))); });
+  server.register_method("getverification", [chainp, mempoolp, poolp, aggp](const RpcRequest& req) { return ok(req.id, {{"status","foundation"},{"id", req.params.count("id")?req.params.at("id"):""}}); });
+  server.register_method("getverifierassignment", [chainp, mempoolp, poolp, aggp](const RpcRequest& req) { return ok(req.id, {{"status","foundation"}}); });
 
   // Aggregator RPC wiring
-  server.register_method("aggregator_register", [&aggregator, parse_id32, rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("aggregator_register", [chainp, mempoolp, poolp, aggp, aggp, parse_id32, rpc_role_allowed](const RpcRequest& req) {
     if (!rpc_role_allowed(req, {"admin","operator"})) return err(req.id, RpcErrorCode::kForbidden, "aggregator_register requires admin/operator role");
     auto pk=req.params.find("aggregator_pubkey"); auto op=req.params.find("operator_pubkey");
     if (pk==req.params.end()||op==req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing aggregator_pubkey/operator_pubkey");
     phantomx::aggregator::AggregatorRecord r;
     if (!parse_id32(pk->second,r.aggregator_pubkey)||!parse_id32(op->second,r.operator_pubkey)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid pubkey hex");
     r.endpoint = req.params.count("endpoint")?req.params.at("endpoint"):"";
-    auto res = aggregator.register_aggregator(std::move(r), static_cast<std::uint64_t>(std::time(nullptr)));
+    auto res = aggp->register_aggregator(std::move(r), static_cast<std::uint64_t>(std::time(nullptr)));
     if (!res.ok()) return err(req.id, RpcErrorCode::kInvalidParams, res.error().to_string());
     return ok(req.id, {{"status","registered"},{"aggregator_pubkey",pk->second}});
   });
-  server.register_method("aggregator_list", [&aggregator](const RpcRequest& req) {
+  server.register_method("aggregator_list", [chainp, mempoolp, poolp, aggp, aggp](const RpcRequest& req) {
     (void)req;
-    return ok(req.id, {{"status","ok"},{"certificates",std::to_string(aggregator.certificate_hashes().size())},{"disputes",std::to_string(aggregator.disputes().size())}});
+    return ok(req.id, {{"status","ok"},{"certificates",std::to_string(aggp->certificate_hashes().size())},{"disputes",std::to_string(aggp->disputes().size())}});
   });
-  server.register_method("aggregator_set_status", [&aggregator, parse_id32, rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("aggregator_set_status", [chainp, mempoolp, poolp, aggp, aggp, parse_id32, rpc_role_allowed](const RpcRequest& req) {
     if (!rpc_role_allowed(req, {"admin","operator"})) return err(req.id, RpcErrorCode::kForbidden, "aggregator_set_status requires admin/operator role");
     auto pk=req.params.find("aggregator_pubkey"); auto st=req.params.find("status");
     if (pk==req.params.end()||st==req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing aggregator_pubkey/status");
@@ -5859,20 +5864,20 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     if (st->second=="offline") as = phantomx::aggregator::AggregatorStatus::kOffline;
     else if (st->second=="suspended") as = phantomx::aggregator::AggregatorStatus::kSuspended;
     else if (st->second=="banned") as = phantomx::aggregator::AggregatorStatus::kBanned;
-    auto r = aggregator.set_aggregator_status(id, as, static_cast<std::uint64_t>(std::time(nullptr)));
+    auto r = aggp->set_aggregator_status(id, as, static_cast<std::uint64_t>(std::time(nullptr)));
     if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
     return ok(req.id, {{"status","ok"},{"aggregator_pubkey",pk->second},{"new_status",st->second}});
   });
-  server.register_method("aggregator_open_dispute", [&aggregator, parse_id32, rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("aggregator_open_dispute", [chainp, mempoolp, poolp, aggp, aggp, parse_id32, rpc_role_allowed](const RpcRequest& req) {
     if (!rpc_role_allowed(req, {"admin","operator","auditor"})) return err(req.id, RpcErrorCode::kForbidden, "aggregator_open_dispute requires role");
     auto aid=req.params.find("assignment_id"); auto rep=req.params.find("reporter_pubkey"); auto reason=req.params.find("reason");
     if (aid==req.params.end()||rep==req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing assignment_id/reporter_pubkey");
     std::array<std::uint8_t,32> a{},rp{}; if (!parse_id32(aid->second,a)||!parse_id32(rep->second,rp)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid hex");
-    auto d = aggregator.open_dispute(a, rp, reason==req.params.end()?"":reason->second, static_cast<std::uint64_t>(std::time(nullptr)));
+    auto d = aggp->open_dispute(a, rp, reason==req.params.end()?"":reason->second, static_cast<std::uint64_t>(std::time(nullptr)));
     if (!d.ok()) return err(req.id, RpcErrorCode::kInvalidParams, d.error().to_string());
     return ok(req.id, {{"status","open"},{"dispute_id",to_hex_local(d.value().dispute_id)}});
   });
-  server.register_method("aggregator_resolve_dispute", [&aggregator, parse_id32, rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("aggregator_resolve_dispute", [chainp, mempoolp, poolp, aggp, aggp, parse_id32, rpc_role_allowed](const RpcRequest& req) {
     if (!rpc_role_allowed(req, {"admin","operator"})) return err(req.id, RpcErrorCode::kForbidden, "aggregator_resolve_dispute requires admin/operator role");
     auto did=req.params.find("dispute_id"); auto st=req.params.find("status");
     if (did==req.params.end()||st==req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing dispute_id/status");
@@ -5880,15 +5885,15 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     phantomx::aggregator::DisputeStatus ds = phantomx::aggregator::DisputeStatus::kOpen;
     if (st->second=="accepted") ds = phantomx::aggregator::DisputeStatus::kAccepted;
     else if (st->second=="rejected") ds = phantomx::aggregator::DisputeStatus::kRejected;
-    auto r = aggregator.resolve_dispute(id, ds);
+    auto r = aggp->resolve_dispute(id, ds);
     if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
     return ok(req.id, {{"status","ok"},{"dispute_id",did->second},{"new_status",st->second}});
   });
-  server.register_method("aggregator_disputes", [&aggregator](const RpcRequest& req) {
+  server.register_method("aggregator_disputes", [chainp, mempoolp, poolp, aggp, aggp](const RpcRequest& req) {
     (void)req;
-    return ok(req.id, {{"status","ok"},{"count",std::to_string(aggregator.disputes().size())}});
+    return ok(req.id, {{"status","ok"},{"count",std::to_string(aggp->disputes().size())}});
   });
-  server.register_method("aggregator_register_assignment", [&aggregator, parse_id32, rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("aggregator_register_assignment", [chainp, mempoolp, poolp, aggp, aggp, parse_id32, rpc_role_allowed](const RpcRequest& req) {
     if (!rpc_role_allowed(req, {"admin","operator"})) return err(req.id, RpcErrorCode::kForbidden, "aggregator_register_assignment requires admin/operator role");
     auto aid=req.params.find("assignment_id"); auto sid=req.params.find("subject_id"); auto ag=req.params.find("aggregator_pubkey");
     if (aid==req.params.end()||sid==req.params.end()||ag==req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing assignment_id/subject_id/aggregator_pubkey");
@@ -5897,37 +5902,37 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       return err(req.id, RpcErrorCode::kInvalidParams, "invalid hex");
     r.created_at = static_cast<std::uint64_t>(std::time(nullptr));
     r.expires_at = r.created_at + 3600;
-    auto res = aggregator.register_assignment(r);
+    auto res = aggp->register_assignment(r);
     if (!res.ok()) return err(req.id, RpcErrorCode::kInvalidParams, res.error().to_string());
     return ok(req.id, {{"status","ok"},{"assignment_id",aid->second}});
   });
-  server.register_method("aggregator_get_assignment", [&aggregator, parse_id32](const RpcRequest& req) {
+  server.register_method("aggregator_get_assignment", [chainp, mempoolp, poolp, aggp, aggp, parse_id32](const RpcRequest& req) {
     auto aid=req.params.find("assignment_id"); if (aid==req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing assignment_id");
     std::array<std::uint8_t,32> a{}; if (!parse_id32(aid->second,a)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid assignment_id");
-    const auto rOpt = aggregator.get_assignment(a); const auto* r = rOpt ? &*rOpt : nullptr;
+    const auto rOpt = aggp->get_assignment(a); const auto* r = rOpt ? &*rOpt : nullptr;
     if (!r) return err(req.id, RpcErrorCode::kNotFound, "assignment not found");
     return ok(req.id, {{"status","ok"},{"assignment_id",aid->second},{"subject_id",to_hex_local(r->subject_id)},{"aggregator_pubkey",to_hex_local(r->aggregator_pubkey)},{"active",r->active?"true":"false"}});
   });
-  server.register_method("aggregator_rotate_assignment", [&aggregator, parse_id32, rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("aggregator_rotate_assignment", [chainp, mempoolp, poolp, aggp, aggp, parse_id32, rpc_role_allowed](const RpcRequest& req) {
     if (!rpc_role_allowed(req, {"admin","operator"})) return err(req.id, RpcErrorCode::kForbidden, "aggregator_rotate_assignment requires admin/operator role");
     auto aid=req.params.find("assignment_id"); auto ag=req.params.find("new_aggregator_pubkey");
     if (aid==req.params.end()||ag==req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing assignment_id/new_aggregator_pubkey");
     std::array<std::uint8_t,32> a{},np{}; if (!parse_id32(aid->second,a)||!parse_id32(ag->second,np)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid hex");
-    auto r = aggregator.rotate_assignment(a,np,static_cast<std::uint64_t>(std::time(nullptr)));
+    auto r = aggp->rotate_assignment(a,np,static_cast<std::uint64_t>(std::time(nullptr)));
     if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
     return ok(req.id, {{"status","ok"},{"assignment_id",aid->second}});
   });
-  server.register_method("getaggregatorinfo", [&aggregator, parse_id32](const RpcRequest& req) {
+  server.register_method("getaggregatorinfo", [chainp, mempoolp, poolp, aggp, aggp, parse_id32](const RpcRequest& req) {
     auto aid = req.params.find("assignment_id");
     if (aid != req.params.end()) {
       std::array<std::uint8_t,32> a{}; if (!parse_id32(aid->second,a)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid assignment_id");
-      return ok(req.id, {{"status","ok"},{"assignment_id",aid->second},{"attestation_count",std::to_string(aggregator.attestation_count(a))}});
+      return ok(req.id, {{"status","ok"},{"assignment_id",aid->second},{"attestation_count",std::to_string(aggp->attestation_count(a))}});
     }
     return ok(req.id, {{"status","foundation"},{"engine","AggregationEngine"}});
   });
-  server.register_method("submitattestation", [&aggregator, parse_id32, count_online_verifiers, poi_required_quorum, rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("submitattestation", [chainp, mempoolp, poolp, aggp, aggp, parse_id32, count_online_verifiers, poi_required_quorum, rpc_role_allowed](const RpcRequest& req) {
     if (!rpc_role_allowed(req, {"admin","operator"})) return err(req.id, RpcErrorCode::kForbidden, "submitattestation requires admin/operator role");
-    auto need = [&](const char* k)->const std::string*{ auto it=req.params.find(k); return it==req.params.end()?nullptr:&it->second; };
+    auto need = [&, chainp, mempoolp, poolp, aggp](const char* k)->const std::string*{ auto it=req.params.find(k); return it==req.params.end()?nullptr:&it->second; };
     const auto* vpk = need("verifier_pubkey"); const auto* aid = need("assignment_id"); const auto* sid = need("subject_id");
     const auto* evh = need("evidence_hash"); const auto* sig = need("signature");
     if (!vpk||!aid||!sid||!evh||!sig) return err(req.id, RpcErrorCode::kInvalidParams, "missing verifier_pubkey/assignment_id/subject_id/evidence_hash/signature");
@@ -5939,12 +5944,12 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     a.result = (req.params.count("result") && req.params.at("result")=="accept") ? phantomx::aggregator::AttestationResult::kAccept : phantomx::aggregator::AttestationResult::kReject;
     a.timestamp = req.params.count("timestamp") ? std::stoull(req.params.at("timestamp")) : static_cast<std::uint64_t>(std::time(nullptr));
     a.expires_at = req.params.count("expires_at") ? std::stoull(req.params.at("expires_at")) : a.timestamp + 3600;
-    auto u64 = [&](const char* k, std::uint64_t fallback) -> std::uint64_t {
+    auto u64 = [&, chainp, mempoolp, poolp, aggp](const char* k, std::uint64_t fallback) -> std::uint64_t {
       const auto* p = need(k);
       if (!p || p->empty()) return fallback;
       try { return std::stoull(*p); } catch (...) { return fallback; }
     };
-    auto str = [&](const char* k, const std::string& fallback) -> std::string {
+    auto str = [&, chainp, mempoolp, poolp, aggp](const char* k, const std::string& fallback) -> std::string {
       const auto* p = need(k);
       return p ? *p : fallback;
     };
@@ -5973,13 +5978,13 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     a.window_to = ar.window_to;
     a.worker_contribution_root = ar.worker_contribution_root;
     a.snapshot_id = phantomx::aggregator::snapshot_id_for(ar);
-    auto r = aggregator.submit_attestation(ar, a, static_cast<std::uint64_t>(std::time(nullptr)));
+    auto r = aggp->submit_attestation(ar, a, static_cast<std::uint64_t>(std::time(nullptr)));
     if (!r.ok()) return err(req.id, RpcErrorCode::kInvalidParams, r.error().to_string());
     return ok(req.id, {{"status","accepted"},{"assignment_id",*aid}});
   });
-  server.register_method("buildcertificate", [&aggregator, parse_id32, aggregator_state_path, aggregator_db_path, count_online_verifiers, poi_required_quorum, rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("buildcertificate", [chainp, mempoolp, poolp, aggp, aggp, parse_id32, aggregator_state_path, aggregator_db_path, count_online_verifiers, poi_required_quorum, rpc_role_allowed](const RpcRequest& req) {
     if (!rpc_role_allowed(req, {"admin","operator"})) return err(req.id, RpcErrorCode::kForbidden, "buildcertificate requires admin/operator role");
-    auto need = [&](const char* k)->const std::string*{ auto it=req.params.find(k); return it==req.params.end()?nullptr:&it->second; };
+    auto need = [&, chainp, mempoolp, poolp, aggp](const char* k)->const std::string*{ auto it=req.params.find(k); return it==req.params.end()?nullptr:&it->second; };
     const auto* aid=need("assignment_id"); const auto* sid=need("subject_id"); const auto* evh=need("evidence_hash"); const auto* agpk=need("aggregator_pubkey"); const auto* agsk=need("aggregator_secret_hex"); const auto* praw=need("pool_reward_address");
     const auto* pid=need("pool_id"); const auto* root=need("worker_contribution_root");
     if (!aid||!sid||!evh||!agpk||!agsk||!praw||praw->empty()||!pid||pid->empty()||!root||root->empty()) return err(req.id, RpcErrorCode::kInvalidParams, "missing assignment_id/subject_id/evidence_hash/aggregator_pubkey/aggregator_secret_hex/pool_reward_address/pool_id/worker_contribution_root");
@@ -5989,7 +5994,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     ar.pool_poi_reward_address = trim_local(*praw);
     ar.pool_id = trim_local(*pid);
     ar.worker_contribution_root = trim_local(*root);
-    auto req_u64 = [&](const char* k) -> std::uint64_t {
+    auto req_u64 = [&, chainp, mempoolp, poolp, aggp](const char* k) -> std::uint64_t {
       const auto* p = need(k);
       if (!p || p->empty()) return 0;
       try { return std::stoull(*p); } catch (...) { return 0; }
@@ -6005,39 +6010,39 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     std::array<std::uint8_t,32> agpub{}; if (!parse_id32(*agpk,agpub)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid aggregator_pubkey");
     auto sk = phantomx::crypto::parse_secret_key_hex(*agsk);
     if (!sk.ok()) return err(req.id, RpcErrorCode::kInvalidParams, "invalid aggregator_secret_hex");
-    auto cert = aggregator.build_certificate(ar, sk.value(), agpub, static_cast<std::uint64_t>(std::time(nullptr)));
+    auto cert = aggp->build_certificate(ar, sk.value(), agpub, static_cast<std::uint64_t>(std::time(nullptr)));
     if (!cert.ok()) return err(req.id, RpcErrorCode::kInvalidParams, cert.error().to_string());
     auto bh = phantomx::aggregator::certificate_hash(cert.value());
-    if (!aggregator_db_path.empty()) (void)aggregator.save_state_db(aggregator_db_path);
-    if (!aggregator_state_path.empty()) (void)aggregator.save_state(aggregator_state_path);
+    if (!aggregator_db_path.empty()) (void)aggp->save_state_db(aggregator_db_path);
+    if (!aggregator_state_path.empty()) (void)aggp->save_state(aggregator_state_path);
     return ok(req.id, {{"status","ok"},{"certificate_hash", to_hex_local(bh)}, {"quorum_achieved", std::to_string(cert.value().quorum_achieved)}, {"result", cert.value().result==phantomx::aggregator::AttestationResult::kAccept?"accept":"reject"}});
   });
-  server.register_method("getaggregation", [&aggregator, parse_id32](const RpcRequest& req) {
+  server.register_method("getaggregation", [chainp, mempoolp, poolp, aggp, aggp, parse_id32](const RpcRequest& req) {
     auto it=req.params.find("assignment_id"); if (it==req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing assignment_id");
     std::array<std::uint8_t,32> a{}; if (!parse_id32(it->second,a)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid assignment_id");
-    return ok(req.id, {{"assignment_id",it->second},{"attestation_count",std::to_string(aggregator.attestation_count(a))}});
+    return ok(req.id, {{"assignment_id",it->second},{"attestation_count",std::to_string(aggp->attestation_count(a))}});
   });
-  server.register_method("getcertificate", [&aggregator, parse_id32](const RpcRequest& req) {
+  server.register_method("getcertificate", [chainp, mempoolp, poolp, aggp, aggp, parse_id32](const RpcRequest& req) {
     auto it=req.params.find("certificate_hash");
     if (it==req.params.end()) {
-      auto hashes = aggregator.certificate_hashes();
+      auto hashes = aggp->certificate_hashes();
       std::string list="[";
       for (size_t i=0;i<hashes.size();++i){ if(i) list+=","; list += "\"" + to_hex_local(hashes[i]) + "\""; }
       list+="]";
       return ok(req.id, {{"status","ok"},{"count",std::to_string(hashes.size())},{"certificate_hashes",list}});
     }
     Hash256Bytes h{}; if (!parse_id32(it->second,h)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid certificate_hash");
-    const auto certOpt = aggregator.get_certificate(h); const auto* cert = certOpt ? &*certOpt : nullptr;
+    const auto certOpt = aggp->get_certificate(h); const auto* cert = certOpt ? &*certOpt : nullptr;
     if (!cert) return err(req.id, RpcErrorCode::kNotFound, "certificate not found");
     return ok(req.id, {{"status","ok"},{"certificate_hash",it->second},{"version",std::to_string(cert->version)},{"epoch_id",std::to_string(cert->epoch_id)},{"assignment_id",to_hex_local(cert->assignment_id)},{"subject_id",to_hex_local(cert->subject_id)},{"result",cert->result==phantomx::aggregator::AttestationResult::kAccept?"accept":"reject"},{"quorum_required",std::to_string(cert->quorum_required)},{"quorum_achieved",std::to_string(cert->quorum_achieved)},{"pool_id",cert->pool_id},{"pool_reward_address",cert->pool_poi_reward_address},{"units",std::to_string(cert->units)},{"window_from",std::to_string(cert->window_from)},{"window_to",std::to_string(cert->window_to)},{"worker_contribution_root",cert->worker_contribution_root},{"snapshot_id",to_hex_local(cert->snapshot_id)},{"certificate_id",to_hex_local(cert->certificate_id)},{"aggregator_pubkey",to_hex_local(cert->aggregator_pubkey)}});
   });
-  server.register_method("verifycertificate", [&aggregator, parse_id32](const RpcRequest& req) {
+  server.register_method("verifycertificate", [chainp, mempoolp, poolp, aggp, aggp, parse_id32](const RpcRequest& req) {
     auto it=req.params.find("certificate_hash");
     if (it!=req.params.end()) {
       Hash256Bytes h{}; if (!parse_id32(it->second,h)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid certificate_hash");
-      const auto certOpt = aggregator.get_certificate(h); const auto* cert = certOpt ? &*certOpt : nullptr;
+      const auto certOpt = aggp->get_certificate(h); const auto* cert = certOpt ? &*certOpt : nullptr;
       if (!cert) return ok(req.id, {{"valid","false"},{"reason","certificate not found"}});
-      bool v = aggregator.verify_certificate(*cert);
+      bool v = aggp->verify_certificate(*cert);
       return ok(req.id, {{"valid", v?"true":"false"}, {"mode","stored_certificate"}, {"certificate_hash",it->second}});
     }
     // fallback: signature-only check
@@ -6053,11 +6058,11 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   });
 
   // Consensus (PoI)
-  server.register_method("getvalidatorinfo", [](const RpcRequest& req) {
+  server.register_method("getvalidatorinfo", [chainp, mempoolp, poolp, aggp](const RpcRequest& req) {
     return ok(req.id, {{"status","ok"},{"mode","poi"},{"validators","0"},{"total_voting_power","0"},{"note","BFT validators removed; use verifier registry and getpoiinfo"}});
   });
-  server.register_method("getconsensusinfo", [&chain](const RpcRequest& req) {
-    auto tip = chain.tip();
+  server.register_method("getconsensusinfo", [mempoolp, poolp, aggp, chainp](const RpcRequest& req) {
+    auto tip = chainp->tip();
     return ok(req.id, {
       {"consensus","poi"},
       {"consensus_mode","poi"},
@@ -6066,8 +6071,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       {"finality_quorum",std::to_string(g_poi_finality_quorum.load())}
     });
   });
-  server.register_method("getfinalityinfo", [&chain, poi_binding_string](const RpcRequest& req) {
-    auto tip = chain.tip();
+  server.register_method("getfinalityinfo", [mempoolp, poolp, aggp, chainp, poi_binding_string](const RpcRequest& req) {
+    auto tip = chainp->tip();
     const auto tip_h = tip.ok()&&tip.value().has_value()?tip.value()->height:0;
 
     // PoI finality lives in these in-memory globals; BFT finality is persisted
@@ -6080,13 +6085,13 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       fhash = g_poi_finalized_hash;
     }
     bool bft_ahead = false;
-    auto meta_h = chain.get_metadata("finalized_height");
+    auto meta_h = chainp->get_metadata("finalized_height");
     if (meta_h.ok() && meta_h.value().has_value()) {
       std::uint64_t mh = 0;
       try { mh = std::stoull(*meta_h.value()); } catch (...) { mh = 0; }
       if (mh > fh) {
         fh = mh;
-        auto meta_hash = chain.get_metadata("finalized_hash");
+        auto meta_hash = chainp->get_metadata("finalized_hash");
         if (meta_hash.ok() && meta_hash.value().has_value()) fhash = *meta_hash.value();
         bft_ahead = true;
       }
@@ -6118,12 +6123,12 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     r["finality_status"] = (fh >= tip_h && tip_h > 0) ? "finalized" : (fh == 0 && tip_h == 0 ? "genesis" : "pending_attestation");
     return ok(req.id, r);
   });
-  server.register_method("getpoiblockbinding", [&chain](const RpcRequest& req) {
+  server.register_method("getpoiblockbinding", [mempoolp, poolp, aggp, chainp](const RpcRequest& req) {
     const auto it = req.params.find("block_hash");
     if (it == req.params.end() || it->second.empty()) {
       return err(req.id, RpcErrorCode::kInvalidParams, "missing param block_hash");
     }
-    const auto meta = chain.get_metadata("poi_block_binding_" + it->second);
+    const auto meta = chainp->get_metadata("poi_block_binding_" + it->second);
     if (!meta.ok() || !meta.value().has_value()) {
       return err(req.id, RpcErrorCode::kNotFound, "no pool-authorized binding for this block");
     }
@@ -6161,21 +6166,21 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, std::move(result));
   });
 
-  server.register_method("getquorumcertificate", [](const RpcRequest& req) {
+  server.register_method("getquorumcertificate", [chainp, mempoolp, poolp, aggp](const RpcRequest& req) {
     return ok(req.id, {{"status","poi"}, {"available","false"}, {"note","BFT quorum removed; use getfinalityinfo/getpoiinfo for PoI finality."}});
   });
 
-  server.register_method("bft_status", [bft](const RpcRequest& req) {
+  server.register_method("bft_status", [chainp, mempoolp, poolp, aggp, bft](const RpcRequest& req) {
     if (!bft) return ok(req.id, {{"status","bft_disabled"}});
     return ok(req.id, {{"status","ok"},{"epoch",std::to_string(bft->state().epoch)},{"view",std::to_string(bft->state().view)},{"height",std::to_string(bft->state().height)},{"locked", bft->state().locked_hash.has_value()?"true":"false"},{"equivocations",std::to_string(bft->equivocations().size())},{"slashed","0"}});
   });
-  server.register_method("bft_beacon", [bft](const RpcRequest& req) {
+  server.register_method("bft_beacon", [chainp, mempoolp, poolp, aggp, bft](const RpcRequest& req) {
     if (!bft) return ok(req.id, {{"status","bft_disabled"}});
     return ok(req.id, {{"status","foundation"},{"beacon",""},{"warning","randomness beacon unavailable"}});
   });
-  server.register_method("bft_submit_vote", [bft,parse_id32](const RpcRequest& req) {
+  server.register_method("bft_submit_vote", [chainp, mempoolp, poolp, aggp, bft,parse_id32](const RpcRequest& req) {
     if (!bft) return err(req.id, RpcErrorCode::kInternalError, "bft disabled");
-    auto gp=[&](const char* k)->const std::string*{ auto it=req.params.find(k); return it==req.params.end()?nullptr:&it->second; };
+    auto gp=[&, chainp, mempoolp, poolp, aggp](const char* k)->const std::string*{ auto it=req.params.find(k); return it==req.params.end()?nullptr:&it->second; };
     const auto *ph=gp("phase"),*ep=gp("epoch"),*vw=gp("view"),*ht=gp("height"),*bh=gp("block_hash"),*pk=gp("validator_pubkey"),*vp=gp("voting_power"),*sg=gp("signature");
     if (!ph||!ep||!vw||!ht||!bh||!pk||!vp||!sg) return err(req.id, RpcErrorCode::kInvalidParams, "missing vote fields");
     phantomx::consensus::Vote v;
@@ -6189,20 +6194,20 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     auto qc = bft->maybe_qc(v.phase,v.epoch,v.view,v.block_hash);
     return ok(req.id, {{"status","accepted"},{"qc_formed", qc.has_value()?"true":"false"}});
   });
-  server.register_method("bft_pacemaker_tick", [bft,rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("bft_pacemaker_tick", [chainp, mempoolp, poolp, aggp, bft,rpc_role_allowed](const RpcRequest& req) {
     if (!rpc_role_allowed(req, {"admin","operator"})) return err(req.id, RpcErrorCode::kForbidden, "bft_pacemaker_tick requires admin/operator role");
     if (!bft) return err(req.id, RpcErrorCode::kInternalError, "bft disabled");
     std::uint64_t now_ms = req.params.count("now_ms") ? std::stoull(req.params.at("now_ms")) : static_cast<std::uint64_t>(std::time(nullptr))*1000ULL;
     (void)now_ms;
     return ok(req.id, {{"status","foundation"},{"view",std::to_string(bft->state().view)}});
   });
-  server.register_method("bft_local_pubkey", [local_bft_key](const RpcRequest& req) {
+  server.register_method("bft_local_pubkey", [chainp, mempoolp, poolp, aggp, local_bft_key](const RpcRequest& req) {
     if (!local_bft_key) return ok(req.id, {{"status","no_local_key"}});
     return ok(req.id, {{"status","ok"},{"pubkey", to_hex_local(local_bft_key->pub.bytes)}});
   });
-  server.register_method("bft_selected_proposer", [bft, proposer_selector](const RpcRequest& req) {
+  server.register_method("bft_selected_proposer", [chainp, mempoolp, poolp, aggp, bft, proposer_selector](const RpcRequest& req) {
     if (!bft) return err(req.id, RpcErrorCode::kInternalError, "bft disabled");
-    const auto parse_u64 = [&req](const char* name, std::uint64_t fallback) {
+    const auto parse_u64 = [chainp, mempoolp, poolp, aggp, &req](const char* name, std::uint64_t fallback) {
       const auto it = req.params.find(name);
       return it == req.params.end() ? fallback : std::stoull(it->second);
     };
@@ -6212,7 +6217,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"status","ok"}, {"epoch",std::to_string(epoch)},
                        {"view",std::to_string(view)}, {"proposer_pubkey",to_hex_local(proposer)}});
   });
-  server.register_method("bft_add_validator", [bft,parse_id32,rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("bft_add_validator", [chainp, mempoolp, poolp, aggp, bft,parse_id32,rpc_role_allowed](const RpcRequest& req) {
     if (!rpc_role_allowed(req, {"admin"})) return err(req.id, RpcErrorCode::kForbidden, "bft_add_validator requires admin role");
     if (!bft) return err(req.id, RpcErrorCode::kInternalError, "bft disabled");
     auto pk=req.params.find("pubkey"); if (pk==req.params.end()) pk=req.params.find("--pubkey"); if (pk==req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing pubkey");
@@ -6226,13 +6231,13 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     bft->rotate_validators(vs);
     return ok(req.id, {{"status","added"},{"validators",std::to_string(bft->validators().validators.size())}});
   });
-  server.register_method("bft_propose", [&chain,bft,p2p,local_bft_key,on_local_proposal,proposer_selector,network,rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("bft_propose", [mempoolp, poolp, aggp, chainp,bft,p2p,local_bft_key,on_local_proposal,proposer_selector,network,rpc_role_allowed](const RpcRequest& req) {
     if (!rpc_role_allowed(req, {"admin","operator"})) return err(req.id, RpcErrorCode::kForbidden, "bft_propose requires admin/operator role");
     if (g_poi_master.requireActivePoolSession && !g_poi_master.bftBlockCreation) {
       return err(req.id, RpcErrorCode::kForbidden, "BFT block creation is disabled; BFT finalizes pool-authorized candidates only");
     }
     if (!bft || !local_bft_key || !p2p) return err(req.id, RpcErrorCode::kInternalError, "bft, p2p or local key disabled");
-    auto tip = chain.tip();
+    auto tip = chainp->tip();
     if (!tip.ok()) return err(req.id, RpcErrorCode::kInternalError, tip.error().to_string());
     const auto height = tip.value().has_value() ? tip.value()->height + 1 : 0;
     const auto selected = proposer_selector(bft->state().epoch, bft->state().view);
@@ -6259,10 +6264,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     txids.reserve(block.transactions.size());
     for (const auto& tx : block.transactions) txids.push_back(phantomx::txid(tx));
     block.header.merkle_root = phantomx::merkle_root(std::move(txids));
-    auto valid = chain.validate_block(block);
+    auto valid = chainp->validate_block(block);
     if (!valid.ok()) return err(req.id, RpcErrorCode::kInvalidParams, valid.error().to_string());
     const auto hash = phantomx::block_hash(block.header);
-    auto stored = chain.write_block(block);
+    auto stored = chainp->write_block(block);
     if (!stored.ok()) return err(req.id, RpcErrorCode::kInternalError, stored.error().to_string());
     phantomx::consensus::BlockProposal p;
     p.epoch=bft->state().epoch; p.view=bft->state().view; p.height=height;
@@ -6279,21 +6284,21 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   });
 
   // Rewards
-  server.register_method("getblockreward", [network](const RpcRequest& req) {
+  server.register_method("getblockreward", [chainp, mempoolp, poolp, aggp, network](const RpcRequest& req) {
     auto h = req.params.count("height") ? std::stoull(req.params.at("height")) : 0ULL;
     const auto subsidy = phantomx::rewards::block_subsidy_atoms(h, network);
     const auto ver = phantomx::rewards::bps_share(subsidy, phantomx::rewards::kVerifierShareBps);
     const auto poi = subsidy - ver;
     return ok(req.id, {{"height",std::to_string(h)},{"subsidy_atoms",std::to_string(subsidy)},{"poi_atoms",std::to_string(poi)},{"verifier_atoms",std::to_string(ver)}});
   });
-  server.register_method("getrewardinfo", [](const RpcRequest& req) {
+  server.register_method("getrewardinfo", [chainp, mempoolp, poolp, aggp](const RpcRequest& req) {
     return ok(req.id, {{"distribution","90/10"},{"contributor_percent","90"},{"verifier_percent","10"},{"status","foundation"}});
   });
-  server.register_method("getepochrewards", [](const RpcRequest& req) {
+  server.register_method("getepochrewards", [chainp, mempoolp, poolp, aggp](const RpcRequest& req) {
     auto e = req.params.count("epoch") ? req.params.at("epoch") : "0"; return ok(req.id, {{"epoch",e},{"status","foundation"}});
   });
 
-  server.register_method("backupwallet", [rpc_role_allowed](const RpcRequest& req) {
+  server.register_method("backupwallet", [chainp, mempoolp, poolp, aggp, rpc_role_allowed](const RpcRequest& req) {
     if (!rpc_role_allowed(req, {"admin"})) return err(req.id, RpcErrorCode::kForbidden, "backupwallet requires admin role");
     return ok(req.id, {{"status", "foundation: no-op"}});
   });
@@ -6307,7 +6312,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   if (p2p != nullptr && g_poi_producer_started.compare_exchange_strong(expected, true)) {
     g_poi_producer_stop.store(false);
     std::scoped_lock producer_lock(g_poi_producer_thread_mu);
-    g_poi_producer_thread = std::thread([&chain, &aggregator, p2p, mine_one, save_poi_attestations,
+    g_poi_producer_thread = std::thread([mempoolp, poolp, chainp, aggp, p2p, mine_one, save_poi_attestations,
                                          count_online_verifiers, poi_required_quorum,
                                          verify_session_certificate, select_attested_allocation]() mutable {
       using namespace std::chrono_literals;
@@ -6317,7 +6322,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         std::this_thread::sleep_for(1s);
         if (g_poi_producer_stop.load()) break;
         if (!g_poi_running.load()) continue;
-        const auto checkpoint_resync = chain.resync_required();
+        const auto checkpoint_resync = chainp->resync_required();
         if (checkpoint_resync.ok() && checkpoint_resync.value()) continue;
 
         const auto now_sec = static_cast<std::uint64_t>(std::time(nullptr));
@@ -6350,8 +6355,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                 g_poi_finalized_height.store(bf.height);
                 g_poi_finalized_hash = bf.block_hash;
               }
-              (void)chain.set_metadata("finalized_height", std::to_string(g_poi_finalized_height.load()));
-              (void)chain.set_metadata("finalized_hash", g_poi_finalized_hash);
+              (void)chainp->set_metadata("finalized_height", std::to_string(g_poi_finalized_height.load()));
+              (void)chainp->set_metadata("finalized_hash", g_poi_finalized_hash);
               changed = true;
             }
           }
@@ -6485,7 +6490,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         }
         std::string selectionReason;
         const auto selection = select_attested_allocation(
-            sessionEpoch, poi_next_height(chain), sessionCertificate, selectionReason);
+            sessionEpoch, poi_next_height(*chainp), sessionCertificate, selectionReason);
         if (!selection.has_value() || selection->reward_address != reward) {
           std::clog << "{\"event\":\"poi_pool_candidate_rejected\",\"reason\":\""
                     << (selectionReason.empty()
@@ -6496,7 +6501,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         }
         {
           std::clog << "{\"event\":\"poi_pool_candidate_attempt\",\"height\":\""
-                    << [&](){ auto t=chain.tip(); return (t.ok()&&t.value().has_value()) ? std::to_string(t.value()->height+1) : std::string("0"); }()
+                    << [&, chainp, mempoolp, poolp, aggp](){ auto t=chainp->tip(); return (t.ok()&&t.value().has_value()) ? std::to_string(t.value()->height+1) : std::string("0"); }()
                     << "\",\"worker\":\"" << sessionWorker << "\",\"pool_reward\":\"" << reward
                     << "\",\"session_reward\":\"" << sessionPayoutAddress
                     << "\",\"epoch\":\"" << sessionEpoch << "\",\"certificate\":\"" << sessionCertificate
@@ -6512,7 +6517,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
             g_poi_last_block_at.store(static_cast<std::uint64_t>(std::time(nullptr)));
             const auto bh = to_hex_local(mined.value());
             std::uint64_t bh_height = 0;
-            auto tipr = chain.tip();
+            auto tipr = chainp->tip();
             if (tipr.ok() && tipr.value().has_value()) bh_height = tipr.value()->height;
 
             if (poolMode) {
@@ -6556,7 +6561,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                 ? json_null() : json_string(attribution.verifier_pubkey.c_str()));
               char* bt = json_dumps(binding, JSON_COMPACT);
               if (bt) {
-                (void)chain.set_metadata("poi_block_binding_" + bh, bt);
+                (void)chainp->set_metadata("poi_block_binding_" + bh, bt);
                 free(bt);
               }
               json_decref(binding);
@@ -6585,13 +6590,13 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                 bf.finalized_at = static_cast<std::uint64_t>(std::time(nullptr));
                 g_poi_finalized_height.store(bh_height);
                 g_poi_finalized_hash = bh;
-                (void)chain.set_metadata("finalized_height", std::to_string(bh_height));
-                (void)chain.set_metadata("finalized_hash", bh);
+                (void)chainp->set_metadata("finalized_height", std::to_string(bh_height));
+                (void)chainp->set_metadata("finalized_hash", bh);
               }
               g_poi_finality_quorum.store(quorum);
             }
             if (p2p) {
-              auto stored = chain.read_block(mined.value());
+              auto stored = chainp->read_block(mined.value());
               if (stored.ok()) (void)p2p->broadcast_block(stored.value());
             }
             save_poi_attestations();
