@@ -212,7 +212,8 @@ QVariantList WalletBridge::poiStatusRows() const {
   const qint64 poolAgeSeconds = lastSeen > 0 ? std::max<qint64>(0, (QDateTime::currentMSecsSinceEpoch() - lastSeen) / 1000) : -1;
   const bool registered = registration == QStringLiteral("Registered") || registration == QStringLiteral("Session authorized");
   const bool authorized = session == QStringLiteral("Authorized");
-  const bool connected = running && enabled && !workerId.isEmpty() && registered && poolAgeSeconds >= 0 && poolAgeSeconds <= 120;
+  const bool recentShare = poolAgeSeconds >= 0 && poolAgeSeconds <= 120;
+  const bool connected = running && enabled && !workerId.isEmpty() && (authorized || (registered && (recentShare || poolAgeSeconds < 300)));
   add(QStringLiteral("Pool"), QStringLiteral("Connection"), connected ? QStringLiteral("Connected") : QStringLiteral("Not connected"),
       connected ? QStringLiteral("Connected") : QStringLiteral("Not connected"), connected ? QStringLiteral("success") : QStringLiteral("warning"));
   add(QStringLiteral("Pool"), QStringLiteral("Pool API"), poolApi.isEmpty() ? unavailable : poolApi, QStringLiteral("HTTP"), QStringLiteral("info"));
