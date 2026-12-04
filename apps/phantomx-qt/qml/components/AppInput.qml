@@ -10,7 +10,7 @@ TextField {
     color: Theme.text
     placeholderTextColor: Theme.textSubtle
     selectionColor: Theme.accent
-    selectedTextColor: "#FFFFFF"
+    selectedTextColor: Theme.text
     font.pixelSize: Theme.fontBody
     hoverEnabled: true
     opacity: enabled ? 1.0 : Theme.opacityDisabled

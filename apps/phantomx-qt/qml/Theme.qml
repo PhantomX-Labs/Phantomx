@@ -2,17 +2,47 @@ pragma Singleton
 import QtQuick 2.15
 
 QtObject {
-    // PhantomX brand
-    readonly property color primaryPurple: "#8B35FF"
-    readonly property color neonViolet: "#A855F7"
-    readonly property color electricPurple: "#7025D9"
-    readonly property color deepPurple: "#351064"
-    readonly property color purpleGlow: Qt.rgba(0x8B/255, 0x35/255, 0xFF/255, 0.25)
+    // Environment toggle (read once): PHANTOMX_QT_NO_ANIM=1 disables animations.
+    readonly property bool animEnabled: (typeof uiAnimationsDisabled !== "undefined") ? !uiAnimationsDisabled : true
+
+    // Palette (centralized)
+    readonly property color bg: "#0E0D12"
+    readonly property color windowBg: "#0E0D12"
+    readonly property color sidebarBg: "#121018"
+    readonly property color surface: "#17151E"
+    readonly property color surfaceRaised: "#1F1C29"
+    readonly property color overlay: "#17151E"
+    readonly property color inputBg: "#14121A"
+
+    readonly property color border: "#2A2635"
+    readonly property color borderStrong: "#3A3448"
+    readonly property color borderSubtle: "#23202C"
+    readonly property color dividerColor: borderSubtle
+
+    readonly property color text: "#EDEBF2"
+    readonly property color textMuted: "#9A95A8"
+    readonly property color textSubtle: "#7E798B"
+    readonly property color textDisabled: "#5E596A"
+    readonly property color textInverse: "#0E0D12"
+
+    readonly property color accent: "#8B5CF6"
+    readonly property color accentHover: "#A78BFA"
+    readonly property color accentPressed: "#7C4FE0"
+    readonly property color primaryPurple: accent
+    readonly property color neonViolet: accentHover
+    readonly property color electricPurple: accentPressed
+    readonly property color deepPurple: "#2D1F4A"
+    readonly property color purpleGlow: Qt.rgba(0x8B/255, 0x5C/255, 0xF6/255, 0.22)
+
+    readonly property color success: "#22C55E"
+    readonly property color warning: "#F59E0B"
+    readonly property color error: "#EF4444"
+    readonly property color info: "#8B78FF"
 
     // Radius
-    readonly property int radiusSmall: 6
-    readonly property int radiusMedium: 8
-    readonly property int radiusLarge: 12
+    readonly property int radiusSmall: 8
+    readonly property int radiusMedium: 12
+    readonly property int radiusLarge: 16
     readonly property int radiusPill: 999
 
     // Spacing
@@ -26,9 +56,6 @@ QtObject {
 
     // Border
     readonly property int borderWidth: 1
-    readonly property color border: "#373043"
-    readonly property color borderStrong: "#493A60"
-    readonly property color borderSubtle: "#2D2738"
 
     // Icons
     readonly property int iconSmall: 16
@@ -38,13 +65,13 @@ QtObject {
     // Typography
     readonly property string fontFamily: "Inter"
     readonly property string fontMono: "JetBrains Mono"
-    readonly property int fontTitle: 25
-    readonly property int fontSubtitle: 17
-    readonly property int fontBody: 14
+    readonly property int fontTitle: 22
+    readonly property int fontSubtitle: 15
+    readonly property int fontBody: 13
     readonly property int fontCaption: 12
-    readonly property int fontBalance: 28
+    readonly property int fontBalance: 30
     readonly property int fontMotif: 96
-    readonly property int weightBold: Font.Bold
+    readonly property int weightBold: Font.DemiBold
     readonly property int weightDemi: Font.DemiBold
     readonly property int weightNormal: Font.Normal
 
@@ -58,34 +85,13 @@ QtObject {
     readonly property real opacitySoft: 0.12
     readonly property real opacityBorderSoft: 0.35
 
-    // Animation
-    readonly property int durationFast: 120
-    readonly property int durationNormal: 200
-
-    // Background layers
-    readonly property color bg: "#101014"
-    readonly property color windowBg: "#15151B"
-    readonly property color sidebarBg: "#191820"
-    readonly property color surface: "#201C29"
-    readonly property color surfaceRaised: "#282332"
-    readonly property color overlay: "#17151E"
-    readonly property color inputBg: "#17151E"
-
-    // Text
-    readonly property color text: "#F5F3FA"
-    readonly property color textMuted: "#B5AEC2"
-    readonly property color textSubtle: "#81798F"
-    readonly property color textDisabled: "#5E5869"
-    readonly property color textInverse: "#101014"
-
-    // Accent / status
-    readonly property color accent: "#8B35FF"
-    readonly property color accentHover: "#A855F7"
-    readonly property color accentPressed: "#7025D9"
-    readonly property color success: "#35D69A"
-    readonly property color warning: "#F5B942"
-    readonly property color error: "#FF5B75"
-    readonly property color info: "#8B78FF"
+    // Animation (disabled by PHANTOMX_QT_NO_ANIM=1)
+    readonly property bool animationsEnabled: animEnabled
+    readonly property int durationFast: animationsEnabled ? 120 : 0
+    readonly property int durationNormal: animationsEnabled ? 200 : 0
+    readonly property int animFast: durationFast
+    readonly property int animNormal: durationNormal
+    readonly property int animPage: animationsEnabled ? 200 : 0
 
     // Layout / control tokens
     readonly property int pageMargin: 20
@@ -94,10 +100,12 @@ QtObject {
     readonly property int buttonHeightM: 40
     readonly property int buttonHeightL: 44
     readonly property int formLabelWidth: 180
-    readonly property int navItemHeight: 43
+    readonly property int navItemHeight: 40
     readonly property int statusRowHeight: 28
     readonly property int sidebarWidth: 228
+    readonly property int sidebarCollapsedWidth: 72
     readonly property int titleBarHeight: 52
+
     readonly property int statusDotSize: 8
     readonly property int navActiveMarkerWidth: 3
     readonly property int badgeHeight: 24
@@ -113,14 +121,14 @@ QtObject {
     readonly property int cardPadding: 16
     readonly property int cardPaddingCompact: 12
     readonly property int cardGap: 12
-    readonly property int cardRadius: 14
+    readonly property int cardRadius: 12
     readonly property int rowHeight: 52
     readonly property int rowPaddingX: 16
     readonly property int listLabelWidth: 120
-    readonly property color dividerColor: borderSubtle
     readonly property color rowHoverColor: Qt.rgba(1, 1, 1, 0.04)
     readonly property int balanceCardHeight: 128
-    readonly property int balanceCardRadius: 14
+    readonly property int balanceCardRadius: 16
 
     function withAlpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
+    function monoFamily() { return fontMono }
 }

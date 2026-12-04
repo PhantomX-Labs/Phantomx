@@ -216,6 +216,10 @@ class WalletService final : public QObject {
   bool cached_poi_info_ok_ = false;
   QVariantList tx_history_cache_;
   qint64 tx_history_cache_ms_ = 0;
+  std::atomic<bool> tx_history_refreshing_{false};
+  QVariantList peer_info_cache_;
+  qint64 peer_info_cache_ms_ = 0;
+  std::atomic<bool> peer_info_refreshing_{false};
   bool node_online_ = false;
   uint32_t chain_height_ = 0;
   uint32_t header_height_ = 0;

@@ -6,13 +6,19 @@ import "../components"
 
 Item {
     id: page
+    property bool wide: width >= 900
 
-    Flickable {
+    function middleElide(text, left, right) {
+        var s = (text || "").toString()
+        if (s.length <= left + right + 3) return s
+        return s.slice(0, left) + "..." + s.slice(s.length - right)
+    }
+
+    SmoothFlickable {
         anchors.fill: parent
         contentWidth: width
         contentHeight: col.implicitHeight + Theme.pageMargin * 2
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
+
         ScrollBar.vertical: StyledScrollBar { }
 
         ColumnLayout {
@@ -27,60 +33,107 @@ Item {
 
             SectionHeader { text: qsTr("Overview") }
 
-            Rectangle {
+            GridLayout {
                 Layout.fillWidth: true
-                implicitHeight: overviewCol.implicitHeight + Theme.cardPaddingCompact * 2
-                radius: Theme.cardRadius
-                color: Theme.surface
-                border.width: Theme.borderWidth
-                border.color: Theme.border
+                columns: page.wide ? 2 : 1
+                columnSpacing: Theme.spacing16
+                rowSpacing: Theme.spacing16
 
-                ColumnLayout {
-                    id: overviewCol
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    anchors.margins: Theme.cardPaddingCompact
-                    spacing: Theme.spacing12
+                AppCard {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    Layout.alignment: Qt.AlignTop
 
-                    Text {
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        text: {
-                            if (!walletBridge) return qsTr("Balance: —")
-                            return walletBridge.hideBalance ? qsTr("Balance: •••• PHX") : qsTr("Balance: %1").arg(walletBridge.balanceDisplay)
+                        spacing: Theme.spacing12
+
+                        Text { text: qsTr("Balance"); color: Theme.textMuted; font.pixelSize: Theme.fontCaption; font.weight: Theme.weightDemi }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: {
+                                if (!walletBridge) return "—"
+                                return walletBridge.hideBalance ? "•••• PHX" : (walletBridge.balanceDisplay || "—")
+                            }
+                            color: Theme.text
+                            font.pixelSize: 32
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.WordWrap
                         }
-                        color: Theme.text
-                        font.pixelSize: Theme.fontSubtitle
-                        font.weight: Theme.weightBold
-                        wrapMode: Text.WordWrap
-                    }
 
-                    Text {
-                        Layout.fillWidth: true
-                        visible: walletBridge ? (walletBridge.online || walletBridge.hasImmatureBalance) : false
-                        text: {
-                            if (!walletBridge) return qsTr("Immature Balance: —")
-                            return walletBridge.hideBalance ? qsTr("Immature Balance: •••• PHX") : qsTr("Immature Balance: %1").arg(walletBridge.immatureBalanceDisplay)
+                        Text {
+                            Layout.fillWidth: true
+                            visible: walletBridge ? (walletBridge.online || walletBridge.hasImmatureBalance) : false
+                            text: {
+                                if (!walletBridge) return qsTr("Immature Balance: —")
+                                return walletBridge.hideBalance ? qsTr("Immature Balance: •••• PHX") : qsTr("Immature Balance: %1").arg(walletBridge.immatureBalanceDisplay)
+                            }
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fontBody
+                            wrapMode: Text.WordWrap
                         }
-                        color: Theme.textMuted
-                        font.pixelSize: Theme.fontBody
-                        wrapMode: Text.WordWrap
-                    }
 
-                    Text {
+                        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSubtle }
+
+                        Text { text: qsTr("Address"); color: Theme.textMuted; font.pixelSize: Theme.fontCaption; font.weight: Theme.weightDemi }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: walletBridge && walletBridge.address.length > 0 ? page.middleElide(walletBridge.address, 18, 12) : "—"
+                            color: Theme.text
+                            font.pixelSize: Theme.fontBody
+                            font.family: Theme.fontMono
+                            elide: Text.ElideMiddle
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spacing8
+                            AppButton {
+                                text: qsTr("Copy Address")
+                                variant: "secondary"
+                                size: "S"
+                                onClicked: if (walletBridge) walletBridge.copyAddress()
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                    }
+                }
+
+                AppCard {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    Layout.alignment: Qt.AlignTop
+
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        text: qsTr("Address: %1").arg(walletBridge && walletBridge.address.length > 0 ? walletBridge.address : "—")
-                        color: Theme.textMuted
-                        font.pixelSize: Theme.fontBody
-                        font.family: Theme.fontMono
-                        wrapMode: Text.WrapAnywhere
-                    }
+                        spacing: 0
 
-                    AppButton {
-                        text: qsTr("Copy Address")
-                        variant: "secondary"
-                        size: "S"
-                        onClicked: if (walletBridge) walletBridge.copyAddress()
+                        Text { text: qsTr("Wallet Status"); color: Theme.textMuted; font.pixelSize: Theme.fontCaption; font.weight: Theme.weightDemi; Layout.bottomMargin: Theme.spacing8 }
+
+                        StatusRow {
+                            label: qsTr("Node")
+                            value: walletBridge ? (walletBridge.online ? qsTr("Online") : (walletBridge.usingLocalData ? qsTr("Offline (Local Data)") : qsTr("Offline"))) : "—"
+                            badge: walletBridge ? (walletBridge.online ? qsTr("Online") : (walletBridge.usingLocalData ? qsTr("Local") : qsTr("Offline"))) : ""
+                            badgeTone: walletBridge ? (walletBridge.online ? "success" : (walletBridge.usingLocalData ? "warning" : "error")) : "muted"
+                        }
+                        StatusRow {
+                            label: qsTr("Sync")
+                            value: walletBridge ? (walletBridge.syncText || "—") : "—"
+                        }
+                        StatusRow {
+                            label: qsTr("Block Height")
+                            value: walletBridge ? (walletBridge.heightDisplay || "—") : "—"
+                        }
+                        StatusRow {
+                            label: qsTr("Peers")
+                            value: walletBridge ? (walletBridge.peersDisplay || "—") : "—"
+                        }
+                        StatusRow {
+                            label: qsTr("Network")
+                            value: walletBridge ? (walletBridge.network || "—") : "—"
+                        }
                     }
                 }
             }

@@ -59,7 +59,7 @@ Rectangle {
                 opacity: 1
                 SequentialAnimation on opacity {
                     loops: Animation.Infinite
-                    running: root.animating
+                    running: root.animating && Theme.animationsEnabled && (root.Window.window ? root.Window.window.visible : true)
                     NumberAnimation { to: 0.35; duration: 650 }
                     NumberAnimation { to: 1.0; duration: 650 }
                 }
@@ -151,7 +151,7 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 5
                 radius: 3
-                color: "#373043"
+                color: Theme.border
                 Rectangle {
                     width: root.progressValid ? parent.width * Math.max(0, Math.min(1, root.progressValue)) : 0
                     height: parent.height

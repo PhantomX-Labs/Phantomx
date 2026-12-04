@@ -9,16 +9,19 @@ ScrollBar {
     padding: 1
 
     contentItem: Rectangle {
-        implicitWidth: 8
-        implicitHeight: 24
-        radius: 4
-        color: control.pressed ? Theme.accent : (control.hovered ? Theme.accent : "#49365F")
-        opacity: control.pressed || control.hovered ? 1.0 : 0.85
+        implicitWidth: (control.hovered || control.pressed) ? 10 : 6
+        implicitHeight: 100
+        radius: width / 2
+        color: control.pressed ? Theme.withAlpha(Theme.textMuted, 0.75)
+             : (control.hovered ? Theme.withAlpha(Theme.textMuted, 0.55)
+                                : Theme.withAlpha(Theme.textMuted, 0.28))
+        Behavior on color { enabled: Theme.animationsEnabled; ColorAnimation { duration: Theme.animFast } }
+        Behavior on implicitWidth { enabled: Theme.animationsEnabled; NumberAnimation { duration: Theme.animFast } }
     }
 
     background: Rectangle {
-        implicitWidth: 8
-        radius: 4
-        color: Theme.inputBg
+        implicitWidth: (control.hovered || control.pressed) ? 10 : 6
+        radius: width / 2
+        color: "transparent"
     }
 }

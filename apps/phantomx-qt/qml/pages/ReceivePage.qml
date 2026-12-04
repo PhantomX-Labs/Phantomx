@@ -87,9 +87,10 @@ Item {
                 anchors.margins: Theme.borderWidth
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
+                reuseItems: true
                 model: walletBridge ? walletBridge.addressList : []
                 spacing: 0
-                ScrollBar.vertical: StyledScrollBar { }
+                ScrollBar.vertical: StyledScrollBar { policy: ScrollBar.AsNeeded }
 
                 delegate: Item {
                     width: addrList.width

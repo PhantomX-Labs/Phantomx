@@ -575,8 +575,9 @@ Item {
                             Layout.minimumHeight: 120
                             clip: true
                             boundsBehavior: Flickable.StopAtBounds
+                            reuseItems: true
                             model: page.peerRows
-                            ScrollBar.vertical: StyledScrollBar { }
+                            ScrollBar.vertical: StyledScrollBar { policy: ScrollBar.AsNeeded }
 
                             delegate: Rectangle {
                                 width: peerList.width
@@ -699,15 +700,13 @@ Item {
                         anchors.margins: 10
                         spacing: 8
 
-                        Flickable {
+                        SmoothFlickable {
                             id: consoleFlick
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             contentWidth: width
                             contentHeight: consoleCol.implicitHeight
-                            clip: true
-                            boundsBehavior: Flickable.StopAtBounds
-                            ScrollBar.vertical: StyledScrollBar { }
+                            ScrollBar.vertical: StyledScrollBar { policy: ScrollBar.AsNeeded }
 
                             Column {
                                 id: consoleCol
@@ -931,13 +930,11 @@ Item {
             Layout.fillHeight: true
             visible: page.activeTab === 2
 
-            Flickable {
+            SmoothFlickable {
                 anchors.fill: parent
                 contentWidth: width
                 contentHeight: verifierCol.implicitHeight
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: StyledScrollBar { }
+                ScrollBar.vertical: StyledScrollBar { policy: ScrollBar.AsNeeded }
 
                 ColumnLayout {
                     id: verifierCol

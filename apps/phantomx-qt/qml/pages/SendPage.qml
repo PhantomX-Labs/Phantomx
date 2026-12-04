@@ -10,13 +10,11 @@ Item {
     property bool resultError: false
     property string txid: ""
 
-    Flickable {
+    SmoothFlickable {
         id: flick
         anchors.fill: parent
         contentWidth: width
         contentHeight: col.implicitHeight + Theme.pageMargin * 2
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: StyledScrollBar { }
 
         ColumnLayout {

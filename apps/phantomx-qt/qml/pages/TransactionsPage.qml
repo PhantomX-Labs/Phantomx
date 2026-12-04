@@ -40,14 +40,17 @@ Item {
                 anchors.margins: Theme.borderWidth
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
+                reuseItems: true
+                cacheBuffer: 400
                 model: walletBridge ? walletBridge.transactions : []
                 spacing: 0
-                ScrollBar.vertical: StyledScrollBar { }
+                ScrollBar.vertical: StyledScrollBar { policy: ScrollBar.AsNeeded }
 
                 delegate: Column {
                     id: txDelegate
                     width: txList.width
                     property bool expanded: false
+                    ListView.onReused: expanded = false
 
                     Item {
                         width: parent.width

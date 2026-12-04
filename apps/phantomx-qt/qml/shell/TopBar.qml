@@ -7,7 +7,7 @@ Rectangle {
     property string pageTitle: ""
     property bool online: false
     property bool usingLocalData: false
-    color: Theme.windowBg
+    color: Theme.bg
     border.width: 0
 
     Rectangle {
@@ -28,20 +28,39 @@ Rectangle {
             Layout.fillWidth: true
             text: root.pageTitle
             color: Theme.text
-            font.pixelSize: 24
-            font.weight: Theme.weightBold
+            font.pixelSize: Theme.fontTitle
+            font.weight: Theme.weightDemi
             elide: Text.ElideRight
         }
 
         Rectangle {
-            width: 8; height: 8; radius: 4
-            color: root.online ? Theme.success : (root.usingLocalData ? Theme.warning : Theme.error)
-        }
-        Text {
-            text: root.online ? qsTr("Node Online") : (root.usingLocalData ? qsTr("Offline (Local Data)") : qsTr("Node Offline"))
-            color: root.online ? Theme.success : (root.usingLocalData ? Theme.warning : Theme.error)
-            font.pixelSize: 13
-            font.weight: Theme.weightDemi
+            implicitHeight: 28
+            implicitWidth: statusRow.implicitWidth + 16
+            radius: Theme.radiusPill
+            color: Theme.withAlpha(statusDot.color, 0.10)
+            border.width: 1
+            border.color: Theme.withAlpha(statusDot.color, 0.22)
+
+            Row {
+                id: statusRow
+                anchors.centerIn: parent
+                spacing: 8
+
+                Rectangle {
+                    id: statusDot
+                    width: 8; height: 8; radius: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: root.online ? Theme.success : (root.usingLocalData ? Theme.warning : Theme.error)
+                    Behavior on color { enabled: Theme.animationsEnabled; ColorAnimation { duration: Theme.animNormal } }
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.online ? qsTr("Node Online") : (root.usingLocalData ? qsTr("Offline (Local Data)") : qsTr("Node Offline"))
+                    color: root.online ? Theme.success : (root.usingLocalData ? Theme.warning : Theme.error)
+                    font.pixelSize: 12
+                    font.weight: Theme.weightDemi
+                }
+            }
         }
     }
 }

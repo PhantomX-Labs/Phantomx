@@ -52,6 +52,7 @@ qt_add_qml_module(phantomx-qt
     qml/components/Toast.qml
     qml/components/EmptyState.qml
     qml/components/StyledScrollBar.qml
+    qml/components/SmoothFlickable.qml
     qml/components/IconButton.qml
     qml/components/BalanceCard.qml
     qml/components/SyncSection.qml
