@@ -50,13 +50,11 @@ Item {
         walletBridge.copyText(lines.join("\n"))
     }
 
-    Flickable {
+    SmoothFlickable {
         id: flick
         anchors.fill: parent
         contentWidth: width
         contentHeight: contentCol.implicitHeight + Theme.pageMargin * 2
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: StyledScrollBar { }
 
         ColumnLayout {
