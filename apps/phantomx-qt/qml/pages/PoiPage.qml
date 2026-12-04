@@ -19,6 +19,37 @@ Item {
         return out
     }
 
+    function copyPageText() {
+        if (!walletBridge) return
+        var lines = []
+        lines.push("PoI Page")
+        lines.push("")
+        lines.push("[Settings]")
+        lines.push("Enable PoI: " + (walletBridge.poiEnabled ? "true" : "false"))
+        lines.push("Running: " + (walletBridge.poiRunning ? "true" : "false"))
+        lines.push("Bandwidth limit: " + walletBridge.poiBandwidthValue + " " + walletBridge.poiBandwidthUnit)
+        lines.push("Pool Domain: " + (walletBridge.poiDomain || "—"))
+        lines.push("Worker Name: " + (walletBridge.poiWorkerName || "—"))
+        var groups = ["Connection", "Verified PoI", "Performance", "Pool", "Configuration"]
+        for (var g = 0; g < groups.length; g++) {
+            var group = groups[g]
+            var rows = rowsFor(group)
+            if (rows.length === 0) continue
+            lines.push("")
+            lines.push("[" + group + "]")
+            for (var i = 0; i < rows.length; i++) {
+                var r = rows[i]
+                var line = r.label + ": " + r.value
+                if (r.badge && r.badge.length > 0) line += " (" + r.badge + ")"
+                lines.push(line)
+            }
+        }
+        lines.push("")
+        lines.push("[Backend]")
+        lines.push(walletBridge.poiBackendNote || "—")
+        walletBridge.copyText(lines.join("\n"))
+    }
+
     Flickable {
         id: flick
         anchors.fill: parent
@@ -115,7 +146,13 @@ Item {
                 Layout.fillWidth: true
                 compact: true
 
-                Text { text: qsTr("Status"); color: Theme.text; font.pixelSize: Theme.fontSubtitle; font.weight: Theme.weightBold }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spacing12
+                    Text { text: qsTr("Status"); color: Theme.text; font.pixelSize: Theme.fontSubtitle; font.weight: Theme.weightBold }
+                    Item { Layout.fillWidth: true }
+                    AppButton { text: qsTr("Copy Page"); variant: "secondary"; size: "S"; onClicked: page.copyPageText() }
+                }
                 Text { text: qsTr("Connection"); color: Theme.textMuted; font.pixelSize: Theme.fontCaption; font.weight: Theme.weightDemi }
                 Repeater {
                     model: page.rowsFor("Connection")
