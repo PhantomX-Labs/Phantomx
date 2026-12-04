@@ -44,8 +44,8 @@ Rectangle {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: Theme.spacing16
-        spacing: Theme.spacing8
+        anchors.margins: 14
+        spacing: 6
 
         RowLayout {
             Layout.fillWidth: true

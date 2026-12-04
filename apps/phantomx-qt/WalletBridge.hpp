@@ -169,6 +169,9 @@ class WalletBridge final : public QObject {
   Q_INVOKABLE void setTreasuryAddress(const QString& address);
   Q_INVOKABLE void setAutoSweep(bool enabled);
 
+  Q_INVOKABLE QVariantList getPeerInfo();
+  Q_INVOKABLE QVariantMap executeRpcCommand(const QString& command);
+
  signals:
   void stateChanged();
   void hideBalanceChanged();

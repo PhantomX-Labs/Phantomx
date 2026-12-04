@@ -8,10 +8,10 @@ import "pages"
 ApplicationWindow {
     id: window
     visible: false
-    width: 1180
-    height: 860
-    minimumWidth: 1000
-    minimumHeight: 760
+    width: 1100
+    height: 800
+    minimumWidth: 940
+    minimumHeight: 700
     title: "PhantomX Wallet"
     color: Theme.bg
     font.family: Theme.fontFamily
@@ -23,6 +23,7 @@ ApplicationWindow {
         { label: qsTr("Receive"), icon: "receive", component: receiveComp },
         { label: qsTr("Transactions"), icon: "transactions", component: transactionsComp },
         { label: qsTr("PoI"), icon: "poi", tooltip: qsTr("Proof of Internet"), component: poiComp },
+        { label: qsTr("Info"), icon: "info", component: infoComp },
         { label: qsTr("Settings"), icon: "settings", component: settingsComp }
     ]
 
@@ -45,7 +46,7 @@ ApplicationWindow {
 
             TopBar {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 56
+                Layout.preferredHeight: Theme.titleBarHeight
                 pageTitle: window.navItems[window.currentPage].label
                 online: walletBridge ? walletBridge.online : false
                 usingLocalData: walletBridge ? walletBridge.usingLocalData : false
@@ -64,5 +65,6 @@ ApplicationWindow {
     Component { id: receiveComp; ReceivePage {} }
     Component { id: transactionsComp; TransactionsPage {} }
     Component { id: poiComp; PoiPage {} }
+    Component { id: infoComp; InfoPage {} }
     Component { id: settingsComp; SettingsPage {} }
 }

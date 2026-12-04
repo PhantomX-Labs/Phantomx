@@ -61,6 +61,7 @@ qt_add_qml_module(phantomx-qt
     qml/pages/SendPage.qml
     qml/pages/ReceivePage.qml
     qml/pages/TransactionsPage.qml
+    qml/pages/InfoPage.qml
     qml/pages/SettingsPage.qml
   RESOURCES
     assets/logo.png

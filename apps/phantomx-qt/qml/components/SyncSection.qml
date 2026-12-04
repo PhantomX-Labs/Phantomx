@@ -42,12 +42,12 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        height: 44
+        height: 38
 
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: 12
-            anchors.rightMargin: 12
+            anchors.leftMargin: 10
+            anchors.rightMargin: 10
             spacing: 8
 
             Rectangle {
@@ -113,7 +113,7 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: headerItem.bottom
-        height: root.expanded ? detailsCol.implicitHeight + 16 : 0
+        height: root.expanded ? detailsCol.implicitHeight + 12 : 0
         opacity: root.expanded ? 1 : 0
         clip: true
 
@@ -124,8 +124,8 @@ Rectangle {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.leftMargin: 12
-            anchors.rightMargin: 12
+            anchors.leftMargin: 10
+            anchors.rightMargin: 10
             height: 1
             color: Theme.borderSubtle
         }
@@ -135,10 +135,10 @@ Rectangle {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.leftMargin: 12
-            anchors.rightMargin: 12
-            anchors.topMargin: 10
-            spacing: 6
+            anchors.leftMargin: 10
+            anchors.rightMargin: 10
+            anchors.topMargin: 8
+            spacing: 4
 
             RowLayout {
                 Layout.fillWidth: true
@@ -149,7 +149,7 @@ Rectangle {
 
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 6
+                Layout.preferredHeight: 5
                 radius: 3
                 color: "#373043"
                 Rectangle {
@@ -161,7 +161,7 @@ Rectangle {
                 }
             }
 
-            Item { Layout.preferredHeight: 2 }
+            Item { Layout.preferredHeight: 0 }
 
             Repeater {
                 model: root.metrics
