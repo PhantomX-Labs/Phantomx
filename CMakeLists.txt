@@ -169,6 +169,7 @@ add_library(phantomx_common
   src/consensus/bft.cpp
   src/consensus/bft_config.cpp
   src/consensus/slot_allocation.cpp
+  src/consensus/pool_only.cpp
   src/consensus/checkpoint.cpp
   src/consensus/pow.cpp
   src/consensus/chainwork.cpp

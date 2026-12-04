@@ -1,0 +1,466 @@
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "../test_framework.hpp"
+#include "phantomx/blockchain/chain.hpp"
+#include "phantomx/blockchain/genesis.hpp"
+#include "phantomx/common/crypto.hpp"
+#include "phantomx/common/serialization.hpp"
+#include "phantomx/consensus/pool_only.hpp"
+#include "phantomx/primitives/block.hpp"
+#include "phantomx/primitives/hash.hpp"
+#include "phantomx/primitives/merkle.hpp"
+#include "phantomx/primitives/transaction.hpp"
+#include "phantomx/rewards/rewards.hpp"
+#include "phantomx/primitives/bech32m.hpp"
+#include "phantomx/utxo/validation.hpp"
+
+namespace {
+
+struct TestVerifier {
+  phantomx::crypto::KeyPair kp{};
+};
+
+std::array<std::uint8_t, 32> seed_for(std::uint8_t n) {
+  std::array<std::uint8_t, 32> s{};
+  for (size_t i = 0; i < s.size(); ++i) s[i] = static_cast<std::uint8_t>(n + i);
+  return s;
+}
+
+std::vector<TestVerifier> make_verifiers() {
+  std::vector<TestVerifier> out;
+  for (std::uint8_t i = 1; i <= 4; ++i) {
+    auto seed = seed_for(i);
+    auto kp = phantomx::crypto::keypair_from_seed(phantomx::crypto::KeyRole::kVerifierIdentity, std::span<const std::uint8_t, 32>(seed.data(), seed.size()));
+    PHX_EXPECT(kp.ok()); if(!kp.ok()) return {};
+    out.push_back(TestVerifier{kp.value()});
+  }
+  return out;
+}
+
+phantomx::consensus::PoolOnlyParams make_params(const std::vector<TestVerifier>& vs, std::uint64_t activation_height) {
+  phantomx::consensus::PoolOnlyParams p;
+  p.enabled = true;
+  p.activation_height = activation_height;
+  p.bits = phantomx::consensus::kPoolOnlyBits;
+  p.threshold = 3;
+  p.network = phantomx::Network::kRegtest;
+  for (size_t i = 0; i < vs.size() && i < p.verifier_pubkeys.size(); ++i) {
+    p.verifier_pubkeys[i] = vs[i].kp.pub.bytes;
+    p.verifier_pubkey_set[i] = true;
+  }
+  return p;
+}
+
+phantomx::Transaction make_coinbase(std::uint64_t /*height*/, std::uint64_t subsidy, const std::string& commitment) {
+  phantomx::Transaction tx;
+  tx.version = phantomx::kTxVersionV1;
+  tx.kind = phantomx::kTxKindCoinbase;
+  phantomx::TxIn in;
+  in.prevout.txid = phantomx::Hash256Bytes{};
+  in.prevout.vout = 0xFFFFFFFFu;
+  in.script_sig.assign(commitment.begin(), commitment.end());
+  in.sequence = 0xFFFFFFFFu;
+  tx.inputs.push_back(in);
+  phantomx::TxOut out;
+  out.amount_atoms = subsidy;
+  // simple OP_TRUE-like placeholder script for test; in real block payout script is used.
+  out.script_pubkey = {0x51};
+  tx.outputs.push_back(out);
+  tx.locktime = 0;
+  return tx;
+}
+
+std::string make_commitment_sig(const phantomx::consensus::BlockAttestationCommitment& base,
+                                const std::vector<TestVerifier>& signers,
+                                std::uint32_t bits) {
+  auto c = base;
+  c.signatures.clear();
+  const auto msg = phantomx::consensus::block_attestation_signing_message(c, bits);
+  for (const auto& v : signers) {
+    auto sig = phantomx::crypto::sign(std::span<const std::uint8_t>(msg.data(), msg.size()), v.kp.sec);
+    PHX_EXPECT(sig.ok()); if(!sig.ok()) return {};
+    std::array<std::uint8_t, 64> sigb{};
+    std::copy(sig.value().bytes.begin(), sig.value().bytes.end(), sigb.begin());
+    c.signatures.push_back({v.kp.pub.bytes, sigb});
+  }
+  return phantomx::consensus::serialize_block_attestation_commitment(c);
+}
+
+[[maybe_unused]] phantomx::Block make_attested_block(const phantomx::Hash256Bytes& prev, std::uint32_t height,
+                                    const std::string& reward_addr,
+                                    const std::vector<TestVerifier>& verifiers,
+                                    const std::vector<size_t>& signer_idx,
+                                    std::uint32_t bits = phantomx::consensus::kPoolOnlyBits,
+                                    bool break_merkle = false,
+                                    bool break_reward = false,
+                                    bool bad_height = false,
+                                    std::uint64_t attested_weight = 100) {
+  phantomx::Block b;
+  b.header.version = phantomx::kBlockVersionV1;
+  b.header.prev_hash = prev;
+  b.header.timestamp = 1800000000ULL + height;
+  b.header.height = height;
+  b.header.nonce = 0;
+  b.header.bits = bits;
+
+  phantomx::consensus::BlockAttestationCommitment c;
+  c.network_tag = "regtest";
+  c.height = bad_height ? (height + 1) : height;
+  c.prev_hash = prev;
+  c.merkle_noncoinbase_root = phantomx::Hash256Bytes{}; // no non-coinbase txs
+  c.pool_reward_address = reward_addr;
+  c.slot_id = height;
+  c.attested_weight = attested_weight;
+  c.active_miners = 1;
+  c.epoch = 0;
+  c.certificate_hash_hex = std::string(64, '0');
+  c.evidence_hash_hex = std::string(64, '0');
+  c.snapshot_id_hex = std::string(64, '0');
+
+  std::vector<TestVerifier> signers;
+  for (auto i : signer_idx) signers.push_back(verifiers[i]);
+  const std::string commitment = make_commitment_sig(c, signers, bits);
+
+  const std::uint64_t subsidy = phantomx::rewards::block_subsidy_atoms(height, phantomx::Network::kRegtest);
+  auto tx = make_coinbase(height, subsidy, commitment);
+  if (break_reward) tx.outputs[0].script_pubkey = {0x52};
+  b.transactions.push_back(tx);
+  std::vector<phantomx::Hash256Bytes> ids;
+  for (const auto& t : b.transactions) ids.push_back(phantomx::txid(t));
+  b.header.merkle_root = phantomx::merkle_root(std::move(ids));
+  if (break_merkle) b.header.merkle_root[0] ^= 0xff;
+  return b;
+}
+
+
+} // namespace
+
+PHX_TEST(pool_only_params_reject_non_majority) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1);
+  p.threshold = 2; // 2-of-4 is not majority
+  auto r = phantomx::consensus::validate_pool_only_params(p);
+  PHX_EXPECT(!r.ok());
+}
+
+PHX_TEST(pool_only_signature_threshold_3of4_and_duplicate) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1);
+  auto prev = phantomx::block_hash(phantomx::genesis_block(phantomx::Network::kRegtest).header);
+
+  phantomx::consensus::BlockAttestationCommitment c;
+  c.network_tag = "regtest"; c.height = 1; c.prev_hash = prev;
+  c.merkle_noncoinbase_root = phantomx::Hash256Bytes{}; c.pool_reward_address = "rphx1test";
+  c.certificate_hash_hex = std::string(64,'0'); c.evidence_hash_hex = std::string(64,'0'); c.snapshot_id_hex = std::string(64,'0');
+  // 2-of-4
+  auto s2 = make_commitment_sig(c, {vs[0], vs[1]}, p.bits);
+  auto p2 = phantomx::consensus::parse_block_attestation_commitment(s2);
+  PHX_EXPECT(p2.ok()); if(!p2.ok()) return;
+  PHX_EXPECT(!phantomx::consensus::verify_block_attestation(p2.value(), p, p.bits).ok());
+  // 3-of-4
+  auto s3 = make_commitment_sig(c, {vs[0], vs[1], vs[2]}, p.bits);
+  auto p3 = phantomx::consensus::parse_block_attestation_commitment(s3);
+  PHX_EXPECT(p3.ok()); if(!p3.ok()) return;
+  PHX_EXPECT(phantomx::consensus::verify_block_attestation(p3.value(), p, p.bits).ok());
+  // duplicate signer counted once (3 entries but one duplicated => only 2 unique)
+  auto cdup = p3.value();
+  cdup.signatures.push_back(cdup.signatures[0]);
+  auto sdup = phantomx::consensus::serialize_block_attestation_commitment(cdup);
+  auto pdup = phantomx::consensus::parse_block_attestation_commitment(sdup);
+  PHX_EXPECT(pdup.ok()); if(!pdup.ok()) return;
+  // still 3 unique + duplicate = 3 unique valid
+  PHX_EXPECT(phantomx::consensus::verify_block_attestation(pdup.value(), p, p.bits).ok());
+}
+
+PHX_TEST(pool_only_reject_wrong_network_tag) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1);
+  phantomx::consensus::BlockAttestationCommitment c;
+  c.network_tag = "testnet"; // wrong for regtest params
+  c.height = 1; c.prev_hash = phantomx::Hash256Bytes{};
+  c.merkle_noncoinbase_root = phantomx::Hash256Bytes{}; c.pool_reward_address = "rphx1test";
+  c.certificate_hash_hex = std::string(64,'0'); c.evidence_hash_hex = std::string(64,'0'); c.snapshot_id_hex = std::string(64,'0');
+  auto s = make_commitment_sig(c, {vs[0],vs[1],vs[2]}, p.bits);
+  auto parsed = phantomx::consensus::parse_block_attestation_commitment(s);
+  PHX_EXPECT(parsed.ok()); if(!parsed.ok()) return;
+  PHX_EXPECT(!phantomx::consensus::verify_block_attestation(parsed.value(), p, p.bits).ok());
+}
+
+static std::string regtest_reward_address() {
+  auto seed = seed_for(9);
+  auto kp = phantomx::crypto::keypair_from_seed(phantomx::crypto::KeyRole::kWalletSigning, std::span<const std::uint8_t, 32>(seed.data(), seed.size()));
+  if (!kp.ok()) return {};
+  auto addr = phantomx::encode_phantomx_address(phantomx::address_hrp(phantomx::Network::kRegtest), 0, std::span<const std::uint8_t>(kp.value().pub.bytes.data(), kp.value().pub.bytes.size()));
+  return addr.ok() ? addr.value() : std::string{};
+}
+
+static phantomx::Block make_signed_block(const phantomx::Hash256Bytes& prev, std::uint32_t height,
+                                         const std::string& reward_addr,
+                                         const std::vector<TestVerifier>& verifiers,
+                                         const std::vector<size_t>& signer_idx,
+                                         std::uint32_t bits = phantomx::consensus::kPoolOnlyBits,
+                                         std::uint64_t attested_weight = 100,
+                                         bool tamper_height = false,
+                                         bool tamper_reward = false,
+                                         bool tamper_prev = false,
+                                         bool tamper_merkle_noncoinbase = false) {
+  phantomx::Block b;
+  b.header.version = phantomx::kBlockVersionV1;
+  b.header.prev_hash = prev;
+  b.header.timestamp = 1800000000ULL + height;
+  b.header.height = height;
+  b.header.nonce = 0;
+  b.header.bits = bits;
+
+  phantomx::consensus::BlockAttestationCommitment c;
+  c.network_tag = "regtest";
+  c.height = tamper_height ? (height + 1) : height;
+  c.prev_hash = tamper_prev ? phantomx::Hash256Bytes{} : prev;
+  c.merkle_noncoinbase_root = phantomx::Hash256Bytes{};
+  if (tamper_merkle_noncoinbase) c.merkle_noncoinbase_root[0] = 0x42;
+  c.pool_reward_address = tamper_reward ? "rphx1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq0k8z9z" : reward_addr;
+  c.slot_id = height;
+  c.attested_weight = attested_weight;
+  c.active_miners = 7; // observability only
+  c.epoch = 0;
+  c.certificate_hash_hex = std::string(64, '0');
+  c.evidence_hash_hex = std::string(64, '0');
+  c.snapshot_id_hex = std::string(64, '0');
+  std::vector<TestVerifier> signers;
+  for (auto i : signer_idx) signers.push_back(verifiers[i]);
+  const std::string commitment = make_commitment_sig(c, signers, bits);
+
+  phantomx::Transaction tx;
+  tx.version = phantomx::kTxVersionV1;
+  tx.kind = phantomx::kTxKindCoinbase;
+  phantomx::TxIn in;
+  in.prevout.txid = phantomx::Hash256Bytes{};
+  in.prevout.vout = 0xFFFFFFFFu;
+  in.script_sig.assign(commitment.begin(), commitment.end());
+  in.sequence = 0xFFFFFFFFu;
+  tx.inputs.push_back(in);
+
+  const auto subsidy = phantomx::rewards::block_subsidy_atoms(height, phantomx::Network::kRegtest);
+  const auto vshare = phantomx::rewards::bps_share(subsidy, phantomx::rewards::kVerifierShareBps);
+  const auto cshare = subsidy - vshare;
+
+  phantomx::TxOut out;
+  out.amount_atoms = cshare;
+  auto spk = phantomx::script_pubkey_for_address(reward_addr, phantomx::address_hrp(phantomx::Network::kRegtest));
+  if (spk.ok()) out.script_pubkey = spk.value();
+  tx.outputs.push_back(out);
+
+  // Deterministic verifier payout (decision #6)
+  phantomx::TxOut vout;
+  vout.amount_atoms = vshare;
+  // derive deterministic verifier address from test params (height % n)
+  auto test_params = make_params(verifiers, 1);
+  const auto vaddr = phantomx::consensus::deterministic_verifier_payout_address(test_params, height, phantomx::address_hrp(phantomx::Network::kRegtest));
+  auto vspk = phantomx::script_pubkey_for_address(vaddr, phantomx::address_hrp(phantomx::Network::kRegtest));
+  if (vspk.ok()) vout.script_pubkey = vspk.value();
+  tx.outputs.push_back(vout);
+  tx.locktime = 0;
+  b.transactions.push_back(tx);
+  std::vector<phantomx::Hash256Bytes> ids;
+  for (const auto& t : b.transactions) ids.push_back(phantomx::txid(t));
+  b.header.merkle_root = phantomx::merkle_root(std::move(ids));
+  return b;
+}
+
+PHX_TEST(pool_only_validate_block_self_contained_and_rejects_tamper) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1);
+  phantomx::consensus::set_pool_only_params_for_test(p);
+
+  auto dbpath = std::filesystem::temp_directory_path() / "phantomx_poolonly_selfcontained.db";
+  std::error_code ec; std::filesystem::remove(dbpath, ec);
+  auto db = phantomx::blockchain::ChainDatabase::open(dbpath);
+  PHX_EXPECT(db.ok()); if(!db.ok()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  db.value().set_network(phantomx::Network::kRegtest);
+
+  auto tip = db.value().tip();
+  PHX_EXPECT(tip.ok() && tip.value().has_value());
+  if(!tip.ok() || !tip.value().has_value()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+
+  const std::string reward = regtest_reward_address();
+  PHX_EXPECT(!reward.empty());
+  auto good = make_signed_block(tip.value()->hash, 1, reward, vs, {0,1,2}, phantomx::consensus::kPoolOnlyBits, 100);
+  PHX_EXPECT(db.value().validate_block_structure(good).ok());
+
+  auto bad_bits = make_signed_block(tip.value()->hash, 1, reward, vs, {0,1,2}, 0x1d00ffffu, 100);
+  PHX_EXPECT(!db.value().validate_block_structure(bad_bits).ok());
+
+  auto bad_quorum = make_signed_block(tip.value()->hash, 1, reward, vs, {0,1}, phantomx::consensus::kPoolOnlyBits, 100);
+  PHX_EXPECT(!db.value().validate_block_structure(bad_quorum).ok());
+
+  auto bad_reward = make_signed_block(tip.value()->hash, 1, reward, vs, {0,1,2}, phantomx::consensus::kPoolOnlyBits, 100, false, true);
+  PHX_EXPECT(!db.value().validate_block_structure(bad_reward).ok());
+
+  auto bad_height = make_signed_block(tip.value()->hash, 1, reward, vs, {0,1,2}, phantomx::consensus::kPoolOnlyBits, 100, true, false);
+  PHX_EXPECT(!db.value().validate_block_structure(bad_height).ok());
+
+  (void)db.value().close();
+  std::filesystem::remove(dbpath, ec);
+  phantomx::consensus::clear_pool_only_params_for_test();
+}
+
+PHX_TEST(pool_only_pre_activation_block_still_valid) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 100); // activation far in future
+  phantomx::consensus::set_pool_only_params_for_test(p);
+
+  auto dbpath = std::filesystem::temp_directory_path() / "phantomx_poolonly_preact.db";
+  std::error_code ec; std::filesystem::remove(dbpath, ec);
+  auto db = phantomx::blockchain::ChainDatabase::open(dbpath);
+  PHX_EXPECT(db.ok()); if(!db.ok()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  db.value().set_network(phantomx::Network::kRegtest);
+
+  // Old-style block (no PHXATT1) should still be valid before activation height.
+  auto tip = db.value().tip();
+  PHX_EXPECT(tip.ok() && tip.value().has_value());
+  if(!tip.ok() || !tip.value().has_value()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  phantomx::Block b;
+  b.header.version = phantomx::kBlockVersionV1;
+  b.header.prev_hash = tip.value()->hash;
+  b.header.timestamp = 1800000001ULL;
+  b.header.height = 1;
+  b.header.nonce = 0;
+  b.header.bits = 0x207fffff;
+  phantomx::Transaction tx;
+  tx.version = phantomx::kTxVersionV1; tx.kind = phantomx::kTxKindCoinbase;
+  phantomx::TxIn in; in.prevout.txid = phantomx::Hash256Bytes{}; in.prevout.vout = 0xFFFFFFFFu;
+  std::string cb = "legacy-pre-activation"; in.script_sig.assign(cb.begin(), cb.end()); in.sequence = 0xFFFFFFFFu; tx.inputs.push_back(in);
+  phantomx::TxOut out; out.amount_atoms = phantomx::rewards::block_subsidy_atoms(1, phantomx::Network::kRegtest); out.script_pubkey = {0x51}; tx.outputs.push_back(out); tx.locktime = 0;
+  b.transactions.push_back(tx);
+  std::vector<phantomx::Hash256Bytes> ids; for (const auto& t : b.transactions) ids.push_back(phantomx::txid(t)); b.header.merkle_root = phantomx::merkle_root(std::move(ids));
+  PHX_EXPECT(db.value().validate_block_structure(b).ok());
+
+  (void)db.value().close();
+  std::filesystem::remove(dbpath, ec);
+  phantomx::consensus::clear_pool_only_params_for_test();
+}
+
+PHX_TEST(pool_only_reorg_tiebreak_attested_weight_then_hash) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1); // active from height 1
+  phantomx::consensus::set_pool_only_params_for_test(p);
+
+  auto dbpath = std::filesystem::temp_directory_path() / "phantomx_poolonly_reorg.db";
+  std::error_code ec; std::filesystem::remove(dbpath, ec);
+  auto db = phantomx::blockchain::ChainDatabase::open(dbpath);
+  PHX_EXPECT(db.ok()); if(!db.ok()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  db.value().set_network(phantomx::Network::kRegtest);
+  auto tip = db.value().tip();
+  PHX_EXPECT(tip.ok() && tip.value().has_value());
+  if(!tip.ok() || !tip.value().has_value()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+
+  const std::string reward = regtest_reward_address();
+  PHX_EXPECT(!reward.empty());
+  auto low = make_signed_block(tip.value()->hash, 1, reward, vs, {0,1,2}, phantomx::consensus::kPoolOnlyBits, 10);
+  auto high = make_signed_block(tip.value()->hash, 1, reward, vs, {0,1,2}, phantomx::consensus::kPoolOnlyBits, 20);
+
+  // Apply lower-weight block first.
+  auto a1 = db.value().apply_block(low);
+  PHX_EXPECT(a1.ok());
+  auto tip1 = db.value().tip();
+  PHX_EXPECT(tip1.ok() && tip1.value().has_value());
+  if (tip1.ok() && tip1.value().has_value()) {
+    PHX_EXPECT(tip1.value()->hash == phantomx::block_hash(low.header));
+  }
+
+  // Higher attested_weight should win on equal chainwork.
+  auto rr = db.value().consider_block_for_reorg(high);
+  PHX_EXPECT(rr.ok());
+  if (rr.ok()) {
+    PHX_EXPECT(rr.value().reorged);
+  }
+  auto tip2 = db.value().tip();
+  PHX_EXPECT(tip2.ok() && tip2.value().has_value());
+  if (tip2.ok() && tip2.value().has_value()) {
+    PHX_EXPECT(tip2.value()->hash == phantomx::block_hash(high.header));
+  }
+
+  (void)db.value().close();
+  std::filesystem::remove(dbpath, ec);
+  phantomx::consensus::clear_pool_only_params_for_test();
+}
+
+PHX_TEST(pool_only_rejects_unknown_signer_and_tampered_fields) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1);
+  auto prev = phantomx::Hash256Bytes{};
+  phantomx::consensus::BlockAttestationCommitment c;
+  c.network_tag = "regtest"; c.height = 1; c.prev_hash = prev;
+  c.merkle_noncoinbase_root = phantomx::Hash256Bytes{}; c.pool_reward_address = "rphx1test";
+  c.certificate_hash_hex = std::string(64,'0'); c.evidence_hash_hex = std::string(64,'0'); c.snapshot_id_hex = std::string(64,'0');
+
+  // unknown signer key
+  auto rogue_seed = seed_for(99);
+  auto rogue = phantomx::crypto::keypair_from_seed(phantomx::crypto::KeyRole::kVerifierIdentity, std::span<const std::uint8_t,32>(rogue_seed.data(), rogue_seed.size()));
+  PHX_EXPECT(rogue.ok()); if(!rogue.ok()) return;
+  TestVerifier rv{rogue.value()};
+  auto s_bad = make_commitment_sig(c, {vs[0], vs[1], rv}, p.bits);
+  auto p_bad = phantomx::consensus::parse_block_attestation_commitment(s_bad);
+  PHX_EXPECT(p_bad.ok()); if(!p_bad.ok()) return;
+  PHX_EXPECT(!phantomx::consensus::verify_block_attestation(p_bad.value(), p, p.bits).ok());
+
+  // tampered weight after signing => signature invalid
+  auto s_good = make_commitment_sig(c, {vs[0],vs[1],vs[2]}, p.bits);
+  auto p_good = phantomx::consensus::parse_block_attestation_commitment(s_good);
+  PHX_EXPECT(p_good.ok()); if(!p_good.ok()) return;
+  auto tampered = p_good.value();
+  tampered.attested_weight = 999999;
+  PHX_EXPECT(!phantomx::consensus::verify_block_attestation(tampered, p, p.bits).ok());
+}
+
+PHX_TEST(pool_only_active_miners_does_not_affect_validity) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1);
+  phantomx::consensus::BlockAttestationCommitment c;
+  c.network_tag = "regtest"; c.height = 1; c.prev_hash = phantomx::Hash256Bytes{};
+  c.merkle_noncoinbase_root = phantomx::Hash256Bytes{}; c.pool_reward_address = "rphx1test";
+  c.active_miners = 1;
+  c.certificate_hash_hex = std::string(64,'0'); c.evidence_hash_hex = std::string(64,'0'); c.snapshot_id_hex = std::string(64,'0');
+  auto s = make_commitment_sig(c, {vs[0],vs[1],vs[2]}, p.bits);
+  auto parsed = phantomx::consensus::parse_block_attestation_commitment(s);
+  PHX_EXPECT(parsed.ok()); if(!parsed.ok()) return;
+  auto mutated = parsed.value();
+  mutated.active_miners = 9999; // observability only
+  PHX_EXPECT(phantomx::consensus::verify_block_attestation(mutated, p, p.bits).ok());
+}
+
+PHX_TEST(pool_only_apply_block_end_to_end_self_contained) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1);
+  phantomx::consensus::set_pool_only_params_for_test(p);
+
+  auto dbpath = std::filesystem::temp_directory_path() / "phantomx_poolonly_apply.db";
+  std::error_code ec; std::filesystem::remove(dbpath, ec);
+  auto db = phantomx::blockchain::ChainDatabase::open(dbpath);
+  PHX_EXPECT(db.ok()); if(!db.ok()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  db.value().set_network(phantomx::Network::kRegtest);
+  auto tip = db.value().tip();
+  PHX_EXPECT(tip.ok() && tip.value().has_value());
+  if(!tip.ok() || !tip.value().has_value()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+
+  const std::string reward = regtest_reward_address();
+  PHX_EXPECT(!reward.empty());
+  auto good = make_signed_block(tip.value()->hash, 1, reward, vs, {0,1,2}, phantomx::consensus::kPoolOnlyBits, 100);
+  auto applied = db.value().apply_block(good);
+  PHX_EXPECT(applied.ok());
+
+  // wrong verifier payout (tamper output[1])
+  auto bad = make_signed_block(tip.value()->hash, 1, reward, vs, {0,1,2}, phantomx::consensus::kPoolOnlyBits, 100);
+  bad.transactions[0].outputs[1].amount_atoms = 1; // wrong share
+  // recompute merkle after tamper? no, tamper makes block invalid; also keep merkle consistent? easier just tamper and expect fail
+  std::vector<phantomx::Hash256Bytes> ids; for (const auto& t : bad.transactions) ids.push_back(phantomx::txid(t));
+  bad.header.merkle_root = phantomx::merkle_root(std::move(ids));
+  auto rbad = db.value().validate_block_structure(bad);
+  PHX_EXPECT(!rbad.ok());
+
+  (void)db.value().close();
+  std::filesystem::remove(dbpath, ec);
+  phantomx::consensus::clear_pool_only_params_for_test();
+}

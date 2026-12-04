@@ -41,6 +41,7 @@
 #include "phantomx/consensus/checkpoint.hpp"
 #include "phantomx/consensus/pow.hpp"
 #include "phantomx/consensus/slot_allocation.hpp"
+#include "phantomx/consensus/pool_only.hpp"
 #include "phantomx/poi/anti_sybil/anti_sybil.hpp"
 #include "phantomx/poi/challenge/challenge.hpp"
 #include "phantomx/poi/score.hpp"
@@ -3056,43 +3057,107 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     // it does not mint less than the contributor share or create a pool subsidy.
     const std::uint64_t contributor_share = subsidy - verifier_share;
     const std::uint64_t miner_share = contributor_share;
-    json_t* vpick = pick_rolling_verifier(static_cast<std::uint64_t>(next_height));
-    if (phantomx::rewards::verifier_share_fail_closed(
-            g_poi_master.verifierRewardAddresses.size(), vpick != nullptr)) {
-      if (vpick) json_decref(vpick);
-      return MakeError(ErrorCode::kConfigError,
-                       "no online configured verifier; refusing to mint a block with an unattributed verifier share");
-    }
-    const char* vaddr = vpick ? json_string_value(json_object_get(vpick, "address")) : nullptr;
-    bool paid_verifier = false;
-    if (vaddr && verifier_share > 0) {
-      auto vscript = phantomx::script_pubkey_for_address(vaddr, phantomx::address_hrp(network));
-      if (vscript.ok()) {
-        block_txs[0].outputs[0].amount_atoms = miner_share + fees;
-        TxOut vout;
-        vout.amount_atoms = verifier_share;
-        vout.script_pubkey = vscript.value();
-        block_txs[0].outputs.push_back(vout);
-        paid_verifier = true;
+
+    const bool pool_only = phantomx::consensus::pool_only_active(network, next_height);
+    if (pool_only) {
+      // R1 post-activation: deterministic verifier payout from chainparams (no local state).
+      const auto pop = phantomx::consensus::pool_only_params(network);
+      auto pv = phantomx::consensus::validate_pool_only_params(pop);
+      if (!pv.ok()) return pv.error();
+      const std::string vaddr = phantomx::consensus::deterministic_verifier_payout_address(pop, next_height, phantomx::address_hrp(network));
+      if (vaddr.empty()) {
+        return MakeError(ErrorCode::kConfigError, "pool-only: unable to derive deterministic verifier payout address");
       }
+      auto vscript = phantomx::script_pubkey_for_address(vaddr, phantomx::address_hrp(network));
+      if (!vscript.ok()) return vscript.error();
+      block_txs[0].outputs[0].amount_atoms = miner_share + fees;
+      TxOut vout;
+      vout.amount_atoms = verifier_share;
+      vout.script_pubkey = vscript.value();
+      block_txs[0].outputs.push_back(vout);
+
+      // Build PHXATT1 commitment (self-contained). active_miners is observability only.
+      std::vector<Hash256Bytes> noncoinbase;
+      noncoinbase.reserve(block_txs.size() > 1 ? block_txs.size() - 1 : 0);
+      for (std::size_t i = 1; i < block_txs.size(); ++i) noncoinbase.push_back(txid(block_txs[i]));
+      phantomx::consensus::BlockAttestationCommitment c;
+      c.network_tag = phantomx::consensus::pool_only_network_tag(network);
+      c.height = next_height;
+      c.prev_hash = prev;
+      c.merkle_noncoinbase_root = phantomx::consensus::merkle_root_noncoinbase(noncoinbase);
+      c.pool_reward_address = reward_address;
+      c.slot_id = (allocation != nullptr && allocation->valid) ? allocation->slot : static_cast<std::uint64_t>(next_height);
+      c.attested_weight = (allocation != nullptr && allocation->valid) ? allocation->shares : 0;
+      c.active_miners = static_cast<std::uint64_t>(poi_m);
+      c.epoch = (allocation != nullptr && allocation->valid) ? allocation->epoch : poi_e;
+      c.certificate_hash_hex = (allocation != nullptr && allocation->valid && !allocation->certificate_hash.empty()) ? allocation->certificate_hash : std::string(64, '0');
+      c.evidence_hash_hex = g_poi_session_evidence_hash.empty() ? std::string(64, '0') : g_poi_session_evidence_hash;
+      c.snapshot_id_hex = std::string(64, '0');
+      if (allocation != nullptr && allocation->valid && !allocation->certificate_hash.empty()) {
+        std::vector<std::uint8_t> cert_h_bytes;
+        if (from_hex(allocation->certificate_hash, cert_h_bytes) && cert_h_bytes.size() == 32) {
+          phantomx::Hash256Bytes cert_h{};
+          std::copy(cert_h_bytes.begin(), cert_h_bytes.end(), cert_h.begin());
+          auto cert = aggp->get_certificate(cert_h);
+          if (cert.has_value()) c.snapshot_id_hex = to_hex(std::span<const std::uint8_t>(cert->snapshot_id.data(), cert->snapshot_id.size()));
+        }
+      }
+
+      auto sigs = phantomx::consensus::sign_block_attestation_with_test_signers(c, pop.bits, pop.threshold);
+      // Regtest dev fallback: deterministic test signers when explicitly enabled.
+      if (sigs.size() < pop.threshold && network == Network::kRegtest) {
+        const char* env = std::getenv("PHX_REGTEST_POOL_ONLY_TEST_SIGNERS");
+        if (env && std::string(env) == "1") {
+          phantomx::consensus::set_pool_only_test_signers(phantomx::consensus::regtest_test_verifier_seeds());
+          sigs = phantomx::consensus::sign_block_attestation_with_test_signers(c, pop.bits, pop.threshold);
+          phantomx::consensus::clear_pool_only_test_signers();
+        }
+      }
+      if (sigs.size() < pop.threshold) {
+        return MakeError(ErrorCode::kConfigError, "pool-only: insufficient verifier signatures for block commitment");
+      }
+      c.signatures = std::move(sigs);
+      const std::string commitment = phantomx::consensus::serialize_block_attestation_commitment(c);
+      block_txs[0].inputs[0].script_sig.assign(commitment.begin(), commitment.end());
+    } else {
+      json_t* vpick = pick_rolling_verifier(static_cast<std::uint64_t>(next_height));
+      if (phantomx::rewards::verifier_share_fail_closed(
+              g_poi_master.verifierRewardAddresses.size(), vpick != nullptr)) {
+        if (vpick) json_decref(vpick);
+        return MakeError(ErrorCode::kConfigError,
+                         "no online configured verifier; refusing to mint a block with an unattributed verifier share");
+      }
+      const char* vaddr = vpick ? json_string_value(json_object_get(vpick, "address")) : nullptr;
+      bool paid_verifier = false;
+      if (vaddr && verifier_share > 0) {
+        auto vscript = phantomx::script_pubkey_for_address(vaddr, phantomx::address_hrp(network));
+        if (vscript.ok()) {
+          block_txs[0].outputs[0].amount_atoms = miner_share + fees;
+          TxOut vout;
+          vout.amount_atoms = verifier_share;
+          vout.script_pubkey = vscript.value();
+          block_txs[0].outputs.push_back(vout);
+          paid_verifier = true;
+        }
+      }
+      if (!paid_verifier) {
+        block_txs[0].outputs[0].amount_atoms = subsidy + fees;
+      }
+      if (paid_verifier && vpick) {
+        PoiVerifierAttribution attribution;
+        auto read_json_string = [chainp, mempoolp, poolp, aggp, vpick](const char* key) -> std::string {
+          const char* value = json_string_value(json_object_get(vpick, key));
+          return value ? std::string(value) : std::string();
+        };
+        attribution.verifier_id = read_json_string("id");
+        attribution.verifier_name = read_json_string("name");
+        attribution.verifier_address = read_json_string("address");
+        attribution.verifier_pubkey = read_json_string("pubkey");
+        std::scoped_lock lk(g_poi_block_verifier_mu);
+        g_poi_block_verifier[static_cast<std::uint64_t>(next_height)] = std::move(attribution);
+      }
+      if (vpick) json_decref(vpick);
     }
-    if (!paid_verifier) {
-      block_txs[0].outputs[0].amount_atoms = subsidy + fees;
-    }
-    if (paid_verifier && vpick) {
-      PoiVerifierAttribution attribution;
-      auto read_json_string = [chainp, mempoolp, poolp, aggp, vpick](const char* key) -> std::string {
-        const char* value = json_string_value(json_object_get(vpick, key));
-        return value ? std::string(value) : std::string();
-      };
-      attribution.verifier_id = read_json_string("id");
-      attribution.verifier_name = read_json_string("name");
-      attribution.verifier_address = read_json_string("address");
-      attribution.verifier_pubkey = read_json_string("pubkey");
-      std::scoped_lock lk(g_poi_block_verifier_mu);
-      g_poi_block_verifier[static_cast<std::uint64_t>(next_height)] = std::move(attribution);
-    }
-    if (vpick) json_decref(vpick);
 
     // Build header and mine
     std::uint64_t ts = static_cast<std::uint64_t>(
@@ -3120,7 +3185,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     block.header.prev_hash = prev;
     block.header.timestamp = ts;
     block.header.height = next_height;
-    block.header.bits = phantomx::consensus::kRegtestPowBits;
+    block.header.bits = pool_only ? phantomx::consensus::kPoolOnlyBits : phantomx::consensus::kRegtestPowBits;
     block.header.nonce = 0;
     block.transactions = block_txs;
 
@@ -4856,6 +4921,37 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
     return {height, hash};
   };
+
+  server.register_method("getdoublesignevidence", [](const RpcRequest& req) {
+    std::string evidence_json = "[]";
+    std::size_t count = 0;
+    try {
+      namespace fs = std::filesystem;
+      std::vector<fs::path> dirs;
+      if (const char* env = std::getenv("PHX_POI_DATA_DIR")) dirs.push_back(fs::path(env) / "double-sign-evidence");
+      dirs.push_back(fs::path("/tmp/opencode/phantomx-poi") / "double-sign-evidence");
+      json_t* out = json_array();
+      for (const auto& dir : dirs) {
+        std::error_code ec;
+        if (!fs::exists(dir, ec)) continue;
+        for (const auto& e : fs::directory_iterator(dir, ec)) {
+          if (ec || !e.is_regular_file()) continue;
+          std::ifstream f(e.path());
+          std::stringstream ss; ss << f.rdbuf();
+          json_error_t jerr; json_t* item = json_loads(ss.str().c_str(), 0, &jerr);
+          if (item) { json_array_append_new(out, item); ++count; }
+          else { json_array_append_new(out, json_pack("{s:s}", "file", e.path().string().c_str())); ++count; }
+        }
+      }
+      char* dumped = json_dumps(out, JSON_COMPACT);
+      if (dumped) { evidence_json = dumped; free(dumped); }
+      json_decref(out);
+    } catch (...) {}
+    std::unordered_map<std::string, std::string> r;
+    r["count"] = std::to_string(count);
+    r["evidence_json"] = evidence_json;
+    return ok(req.id, r);
+  });
 
   server.register_method("getpoiinfo", [mempoolp, aggp, poolp, p2p, chainp, load_verifiers, verifier_online, poi_binding_string, poi_effective_finalized, network](const RpcRequest& req) {
     (void)chainp;

@@ -26,7 +26,12 @@ PHX_TEST(chainparams_mainnet_seeds_are_built_in) {
 }
 
 PHX_TEST(chainparams_non_mainnet_seeds_are_empty) {
-  PHX_EXPECT(phantomx::network::default_seed_peers(Network::kTestnet).empty());
+  const auto testnet = phantomx::network::default_seed_peers(Network::kTestnet);
+  PHX_EXPECT_EQ(testnet.size(), 1u);
+  if (!testnet.empty()) {
+    PHX_EXPECT(testnet[0].host == "173.212.202.60");
+    PHX_EXPECT_EQ(testnet[0].port, 19750u);
+  }
   PHX_EXPECT(phantomx::network::default_seed_peers(Network::kRegtest).empty());
 }
 

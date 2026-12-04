@@ -27,6 +27,7 @@
 #include "phantomx/consensus/consensus.hpp"
 #include "phantomx/consensus/bft.hpp"
 #include "phantomx/consensus/bft_config.hpp"
+#include "phantomx/consensus/pool_only.hpp"
 #include "phantomx/consensus/checkpoint.hpp"
 #include "phantomx/network/chainparams.hpp"
 #include "phantomx/network/node.hpp"
@@ -335,6 +336,15 @@ int main(int argc, char* argv[]) {
   auto chain_result = phantomx::blockchain::ChainDatabase::open(datadir / "chain.db");
   if (!chain_result.ok()) { logger.error("chain_open_failed", {{"error", chain_result.error().to_string()}}); return 1; }
   auto chain = std::move(chain_result.value());
+  chain.set_network(network);
+  {
+    const auto pop = phantomx::consensus::pool_only_params(network);
+    auto pv = phantomx::consensus::validate_pool_only_params(pop);
+    if (!pv.ok()) {
+      logger.error("pool_only_params_invalid", {{"error", pv.error().to_string()}});
+      return 2;
+    }
+  }
 
   // AssumeUTXO-style checkpoints are built into chainparams, like seeds and
   // genesis. A rebuilt daemon always carries the descriptor compiled into its

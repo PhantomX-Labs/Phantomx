@@ -1,0 +1,290 @@
+#include "phantomx/consensus/pool_only.hpp"
+
+#include <algorithm>
+#include <optional>
+#include <cctype>
+#include <set>
+#include <sstream>
+
+#include "phantomx/common/crypto.hpp"
+#include "phantomx/common/serialization.hpp"
+#include "phantomx/primitives/merkle.hpp"
+#include "phantomx/primitives/bech32m.hpp"
+
+namespace phantomx::consensus {
+namespace {
+
+bool is_hex(const std::string& s) {
+  if (s.empty() || (s.size() % 2) != 0) return false;
+  for (char c : s) if (!std::isxdigit(static_cast<unsigned char>(c))) return false;
+  return true;
+}
+
+std::string to_hex32(const std::array<std::uint8_t, 32>& b) {
+  return to_hex(std::span<const std::uint8_t>(b.data(), b.size()));
+}
+std::string to_hex64(const std::array<std::uint8_t, 64>& b) {
+  return to_hex(std::span<const std::uint8_t>(b.data(), b.size()));
+}
+
+template <size_t N>
+Result<std::array<std::uint8_t, N>> parse_hex_fixed(const std::string& s) {
+  std::vector<std::uint8_t> out;
+  if (!from_hex(s, out) || out.size() != N) return MakeError(ErrorCode::kInvalidArgument, "bad hex length");
+  std::array<std::uint8_t, N> a{};
+  std::copy(out.begin(), out.end(), a.begin());
+  return a;
+}
+
+std::vector<std::string> split_pipe(const std::string& s) {
+  std::vector<std::string> out;
+  std::string cur;
+  for (char c : s) {
+    if (c == '|') { out.push_back(cur); cur.clear(); }
+    else cur.push_back(c);
+  }
+  out.push_back(cur);
+  return out;
+}
+
+void append_u64_le(std::vector<std::uint8_t>& out, std::uint64_t v) {
+  for (int i = 0; i < 8; ++i) out.push_back(static_cast<std::uint8_t>((v >> (8 * i)) & 0xff));
+}
+void append_u32_le(std::vector<std::uint8_t>& out, std::uint32_t v) {
+  for (int i = 0; i < 4; ++i) out.push_back(static_cast<std::uint8_t>((v >> (8 * i)) & 0xff));
+}
+void append_str(std::vector<std::uint8_t>& out, std::string_view s) {
+  append_u64_le(out, static_cast<std::uint64_t>(s.size()));
+  out.insert(out.end(), s.begin(), s.end());
+}
+void append_bytes(std::vector<std::uint8_t>& out, const std::array<std::uint8_t, 32>& b) {
+  out.insert(out.end(), b.begin(), b.end());
+}
+
+}  // namespace
+
+std::string pool_only_network_tag(Network network) {
+  return std::string(network_name(network));
+}
+
+static std::optional<PoolOnlyParams> g_test_override;
+static std::vector<std::array<std::uint8_t, 32>> g_test_signer_seeds;
+
+void set_pool_only_params_for_test(const PoolOnlyParams& p) { g_test_override = p; }
+void clear_pool_only_params_for_test() { g_test_override.reset(); }
+void set_pool_only_test_signers(const std::vector<std::array<std::uint8_t, 32>>& seeds) { g_test_signer_seeds = seeds; }
+void clear_pool_only_test_signers() { g_test_signer_seeds.clear(); }
+
+std::vector<std::pair<std::array<std::uint8_t, 32>, std::array<std::uint8_t, 64>>>
+sign_block_attestation_with_test_signers(const BlockAttestationCommitment& c, std::uint32_t bits, std::size_t count) {
+  std::vector<std::pair<std::array<std::uint8_t, 32>, std::array<std::uint8_t, 64>>> out;
+  const auto msg = block_attestation_signing_message(c, bits);
+  for (std::size_t i = 0; i < g_test_signer_seeds.size() && out.size() < count; ++i) {
+    auto kp = crypto::keypair_from_seed(crypto::KeyRole::kVerifierIdentity,
+                                        std::span<const std::uint8_t, 32>(g_test_signer_seeds[i].data(), g_test_signer_seeds[i].size()));
+    if (!kp.ok()) continue;
+    auto sig = crypto::sign(std::span<const std::uint8_t>(msg.data(), msg.size()), kp.value().sec);
+    if (!sig.ok()) continue;
+    std::array<std::uint8_t, 64> sigb{};
+    std::copy(sig.value().bytes.begin(), sig.value().bytes.end(), sigb.begin());
+    out.push_back({kp.value().pub.bytes, sigb});
+  }
+  return out;
+}
+
+PoolOnlyParams pool_only_params(Network network) {
+  if (g_test_override.has_value() && g_test_override->network == network) return *g_test_override;
+  PoolOnlyParams p;
+  p.network = network;
+  p.bits = kPoolOnlyBits;
+  p.threshold = kPoolOnlyThreshold;
+  // Activation heights (decision #2). Mainnet disabled. Testnet TBD (current+20000) => disabled for now.
+  // Regtest activation is configurable by tests via override; default disabled.
+  if (network == Network::kRegtest) {
+    p.enabled = false;
+    p.activation_height = 0;
+  } else if (network == Network::kTestnet) {
+    p.enabled = false; // TODO(owner): set activation_height = current_testnet_height + 20000
+    p.activation_height = 0;
+  } else {
+    p.enabled = false;
+    p.activation_height = 0;
+  }
+  // Verifier pubkeys: testnet/mainnet slots intentionally unset until owner provides keys.
+  // Regtest fixtures inject deterministic keys via test override.
+  return p;
+}
+
+bool pool_only_active(Network network, std::uint64_t height) {
+  const auto p = pool_only_params(network);
+  return p.enabled && height >= p.activation_height;
+}
+
+Result<void> validate_pool_only_params(const PoolOnlyParams& p) {
+  if (!p.enabled) return Result<void>{};
+  if (p.threshold == 0 || p.verifier_pubkeys.size() == 0) return MakeError(ErrorCode::kConfigError, "pool-only params invalid");
+  if (p.threshold <= p.verifier_pubkeys.size() / 2) return MakeError(ErrorCode::kConfigError, "pool-only threshold must be majority (m > n/2)");
+  if (p.threshold > p.verifier_pubkeys.size()) return MakeError(ErrorCode::kConfigError, "pool-only threshold exceeds verifier count");
+  std::set<std::string> seen;
+  std::size_t set_count = 0;
+  for (std::size_t i = 0; i < p.verifier_pubkeys.size(); ++i) {
+    if (!p.verifier_pubkey_set[i]) continue;
+    ++set_count;
+    bool all_zero = true;
+    for (auto b : p.verifier_pubkeys[i]) if (b != 0) { all_zero = false; break; }
+    if (all_zero) return MakeError(ErrorCode::kConfigError, "pool-only verifier pubkey is zero");
+    auto hx = to_hex32(p.verifier_pubkeys[i]);
+    if (!seen.insert(hx).second) return MakeError(ErrorCode::kConfigError, "duplicate verifier pubkey in chainparams");
+  }
+  if (set_count != p.verifier_pubkeys.size()) return MakeError(ErrorCode::kConfigError, "pool-only verifier pubkeys must be fully configured when activation enabled");
+  return Result<void>{};
+}
+
+std::size_t pool_only_payout_verifier_index(std::uint64_t height, std::size_t verifier_count) {
+  if (verifier_count == 0) return 0;
+  return static_cast<std::size_t>(height % verifier_count);
+}
+
+Hash256Bytes merkle_root_noncoinbase(const std::vector<Hash256Bytes>& noncoinbase_txids) {
+  if (noncoinbase_txids.empty()) return Hash256Bytes{}; // sentinel zero
+  return merkle_root(std::vector<Hash256Bytes>(noncoinbase_txids));
+}
+
+std::vector<std::uint8_t> block_attestation_signing_message(const BlockAttestationCommitment& c, std::uint32_t bits) {
+  std::vector<std::uint8_t> out;
+  append_str(out, "PHXATT1");
+  append_str(out, c.network_tag);
+  append_str(out, "v1");
+  append_str(out, "block_commitment");
+  append_u32_le(out, c.height);
+  append_bytes(out, c.prev_hash);
+  append_bytes(out, c.merkle_noncoinbase_root);
+  append_str(out, c.pool_reward_address);
+  append_u64_le(out, c.slot_id);
+  append_u64_le(out, c.attested_weight);
+  append_u64_le(out, c.epoch);
+  append_str(out, c.certificate_hash_hex);
+  append_str(out, c.evidence_hash_hex);
+  append_str(out, c.snapshot_id_hex);
+  append_u32_le(out, bits);
+  // active_miners intentionally excluded (decision #5, observability only)
+  return out;
+}
+
+std::string serialize_block_attestation_commitment(const BlockAttestationCommitment& c) {
+  std::ostringstream os;
+  os << "PHXATT1"
+     << "|" << c.network_tag
+     << "|" << c.height
+     << "|" << to_hex32(c.prev_hash)
+     << "|" << to_hex32(c.merkle_noncoinbase_root)
+     << "|" << c.pool_reward_address
+     << "|" << c.slot_id
+     << "|" << c.attested_weight
+     << "|" << c.active_miners
+     << "|" << c.epoch
+     << "|" << c.certificate_hash_hex
+     << "|" << c.evidence_hash_hex
+     << "|" << c.snapshot_id_hex;
+  os << "|" << c.signatures.size();
+  for (const auto& s : c.signatures) {
+    os << "|" << to_hex32(s.first) << ":" << to_hex64(s.second);
+  }
+  return os.str();
+}
+
+Result<BlockAttestationCommitment> parse_block_attestation_commitment(std::string_view script_sig_text) {
+  const std::string s(script_sig_text);
+  auto parts = split_pipe(s);
+  if (parts.size() < 14) return MakeError(ErrorCode::kInvalidArgument, "bad attestation commitment");
+  if (parts[0] != "PHXATT1") return MakeError(ErrorCode::kInvalidArgument, "bad attestation prefix");
+  BlockAttestationCommitment c;
+  c.network_tag = parts[1];
+  try {
+    c.height = static_cast<std::uint32_t>(std::stoul(parts[2]));
+    c.slot_id = static_cast<std::uint64_t>(std::stoull(parts[6]));
+    c.attested_weight = static_cast<std::uint64_t>(std::stoull(parts[7]));
+    c.active_miners = static_cast<std::uint64_t>(std::stoull(parts[8]));
+    c.epoch = static_cast<std::uint64_t>(std::stoull(parts[9]));
+  } catch (...) {
+    return MakeError(ErrorCode::kInvalidArgument, "bad attestation numeric field");
+  }
+  auto prev = parse_hex_fixed<32>(parts[3]); if (!prev.ok()) return prev.error();
+  auto mer = parse_hex_fixed<32>(parts[4]); if (!mer.ok()) return mer.error();
+  c.prev_hash = prev.value();
+  c.merkle_noncoinbase_root = mer.value();
+  c.pool_reward_address = parts[5];
+  c.certificate_hash_hex = parts[10];
+  c.evidence_hash_hex = parts[11];
+  c.snapshot_id_hex = parts[12];
+  std::size_t sig_count = 0;
+  try { sig_count = static_cast<std::size_t>(std::stoull(parts[13])); } catch (...) { return MakeError(ErrorCode::kInvalidArgument, "bad sig count"); }
+  if (parts.size() != 14 + sig_count) return MakeError(ErrorCode::kInvalidArgument, "bad attestation signature count");
+  for (std::size_t i = 0; i < sig_count; ++i) {
+    const auto& item = parts[14 + i];
+    auto colon = item.find(':');
+    if (colon == std::string::npos) return MakeError(ErrorCode::kInvalidArgument, "bad signature encoding");
+    auto pk = parse_hex_fixed<32>(item.substr(0, colon)); if (!pk.ok()) return pk.error();
+    auto sig = parse_hex_fixed<64>(item.substr(colon + 1)); if (!sig.ok()) return sig.error();
+    c.signatures.push_back({pk.value(), sig.value()});
+  }
+  return c;
+}
+
+Result<void> verify_block_attestation(const BlockAttestationCommitment& c,
+                                      const PoolOnlyParams& params,
+                                      std::uint32_t bits) {
+  if (c.network_tag != pool_only_network_tag(params.network)) {
+    return MakeError(ErrorCode::kInvalidArgument, "attestation network tag mismatch");
+  }
+  if (bits != params.bits) return MakeError(ErrorCode::kInvalidArgument, "invalid block bits");
+  std::set<std::string> allowed;
+  for (std::size_t i = 0; i < params.verifier_pubkeys.size(); ++i) {
+    if (params.verifier_pubkey_set[i]) allowed.insert(to_hex32(params.verifier_pubkeys[i]));
+  }
+  if (allowed.empty()) return MakeError(ErrorCode::kConfigError, "no verifier pubkeys configured");
+  std::set<std::string> seen;
+  const auto msg = block_attestation_signing_message(c, bits);
+  std::size_t valid = 0;
+  for (const auto& s : c.signatures) {
+    const auto pkhex = to_hex32(s.first);
+    if (!allowed.count(pkhex)) return MakeError(ErrorCode::kInvalidArgument, "attestation signer not in chainparams");
+    if (!seen.insert(pkhex).second) continue; // duplicate counted once
+    crypto::PublicKey pk; pk.bytes = s.first;
+    crypto::Signature sig; sig.bytes = s.second;
+    if (!crypto::verify(std::span<const std::uint8_t>(msg.data(), msg.size()), sig, pk)) {
+      return MakeError(ErrorCode::kInvalidArgument, "invalid attestation signature");
+    }
+    ++valid;
+  }
+  if (valid < params.threshold) return MakeError(ErrorCode::kInvalidArgument, "attestation quorum not met");
+  return Result<void>{};
+}
+
+std::optional<std::uint64_t> attested_weight_from_coinbase_script(std::string_view script_sig_text) {
+  auto parsed = parse_block_attestation_commitment(script_sig_text);
+  if (!parsed.ok()) return std::nullopt;
+  return parsed.value().attested_weight;
+}
+
+std::vector<std::array<std::uint8_t,32>> regtest_test_verifier_seeds() {
+  std::vector<std::array<std::uint8_t,32>> out;
+  for (std::uint8_t i = 1; i <= 4; ++i) {
+    std::array<std::uint8_t, 32> s{};
+    for (size_t k = 0; k < s.size(); ++k) s[k] = static_cast<std::uint8_t>(i + k);
+    out.push_back(s);
+  }
+  return out;
+}
+
+std::string deterministic_verifier_payout_address(const PoolOnlyParams& params, std::uint64_t height, std::string_view hrp) {
+  if (params.verifier_pubkeys.empty()) return {};
+  const auto idx = pool_only_payout_verifier_index(height, params.verifier_pubkeys.size());
+  if (idx >= params.verifier_pubkeys.size() || !params.verifier_pubkey_set[idx]) return {};
+  const auto& pk = params.verifier_pubkeys[idx];
+  auto enc = encode_phantomx_address(std::string(hrp), 0, std::span<const std::uint8_t>(pk.data(), pk.size()));
+  if (!enc.ok()) return {};
+  return enc.value();
+}
+
+}  // namespace phantomx::consensus

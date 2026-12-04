@@ -24,6 +24,9 @@
 #include "phantomx/primitives/merkle.hpp"
 #include "phantomx/utxo/commitment.hpp"
 #include "phantomx/utxo/validation.hpp"
+#include "phantomx/consensus/pool_only.hpp"
+#include "phantomx/primitives/bech32m.hpp"
+#include "phantomx/rewards/rewards.hpp"
 
 #include <iostream>
 
@@ -623,6 +626,60 @@ Result<void> ChainDatabase::validate_block_structure(const Block& block) const {
   }
   const auto mr = merkle_root(std::move(txids));
   if (mr != block.header.merkle_root) return MakeError(ErrorCode::kInvalidArgument, "bad_merkle");
+
+  // R0/R1/R3: pool-only consensus enforcement after activation (self-contained).
+  if (consensus::pool_only_active(network_, block.header.height)) {
+    if (block.header.bits != consensus::kPoolOnlyBits) {
+      return MakeError(ErrorCode::kInvalidArgument, "bad_bits");
+    }
+    const auto& ss = block.transactions[0].inputs[0].script_sig;
+    const std::string sigtxt(ss.begin(), ss.end());
+    auto parsed = consensus::parse_block_attestation_commitment(sigtxt);
+    if (!parsed.ok()) return parsed.error();
+    const auto& c = parsed.value();
+    if (c.network_tag != consensus::pool_only_network_tag(network_)) {
+      return MakeError(ErrorCode::kInvalidArgument, "attestation network mismatch");
+    }
+    if (c.height != block.header.height) return MakeError(ErrorCode::kInvalidArgument, "attestation height mismatch");
+    if (c.prev_hash != block.header.prev_hash) return MakeError(ErrorCode::kInvalidArgument, "attestation prev_hash mismatch");
+
+    std::vector<Hash256Bytes> noncoinbase;
+    noncoinbase.reserve(block.transactions.size() > 1 ? block.transactions.size() - 1 : 0);
+    for (std::size_t i = 1; i < block.transactions.size(); ++i) noncoinbase.push_back(txid(block.transactions[i]));
+    const auto noncoinbase_root = consensus::merkle_root_noncoinbase(noncoinbase);
+    if (c.merkle_noncoinbase_root != noncoinbase_root) return MakeError(ErrorCode::kInvalidArgument, "attestation merkle_noncoinbase_root mismatch");
+
+    // Coinbase must pay attested pool reward address.
+    auto expected_script = phantomx::script_pubkey_for_address(c.pool_reward_address, phantomx::address_hrp(network_));
+    if (!expected_script.ok()) return MakeError(ErrorCode::kInvalidArgument, "attestation pool reward address invalid");
+    if (block.transactions[0].outputs.empty() || block.transactions[0].outputs[0].script_pubkey != expected_script.value()) {
+      return MakeError(ErrorCode::kInvalidArgument, "coinbase does not pay attested pool reward address");
+    }
+
+    const auto params = consensus::pool_only_params(network_);
+    auto pv = consensus::validate_pool_only_params(params);
+    if (!pv.ok()) return pv; // fail closed
+    auto sv = consensus::verify_block_attestation(c, params, block.header.bits);
+    if (!sv.ok()) return sv;
+
+    // Decision #6: verifier payout deterministic from chainparams (height % n), no local state.
+    const std::uint64_t subsidy = phantomx::rewards::block_subsidy_atoms(block.header.height, network_);
+    const std::uint64_t verifier_share = phantomx::rewards::bps_share(subsidy, phantomx::rewards::kVerifierShareBps);
+    const std::uint64_t contributor_share = subsidy - verifier_share;
+    if (block.transactions[0].outputs.size() < 2) {
+      return MakeError(ErrorCode::kInvalidArgument, "coinbase missing deterministic verifier payout output");
+    }
+    if (block.transactions[0].outputs[0].amount_atoms < contributor_share) {
+      return MakeError(ErrorCode::kInvalidArgument, "coinbase contributor share below minimum");
+    }
+    const std::string vaddr = consensus::deterministic_verifier_payout_address(params, block.header.height, phantomx::address_hrp(network_));
+    auto vscript = phantomx::script_pubkey_for_address(vaddr, phantomx::address_hrp(network_));
+    if (!vscript.ok()) return MakeError(ErrorCode::kConfigError, "unable to derive deterministic verifier payout address");
+    if (block.transactions[0].outputs[1].amount_atoms != verifier_share ||
+        block.transactions[0].outputs[1].script_pubkey != vscript.value()) {
+      return MakeError(ErrorCode::kInvalidArgument, "coinbase verifier payout not deterministic chainparams selection");
+    }
+  }
   return Result<void>{};
 }
 
@@ -947,18 +1004,37 @@ Result<ReorgResult> ChainDatabase::consider_block_for_reorg(const Block& block) 
   if (!tip_idx.ok()) return tip_idx.error();
   consensus::ChainWork tip_cw = tip_idx.value().has_value() ? tip_idx.value()->chainwork : consensus::ChainWork::zero();
 
-  // H2 comparison: greater chainwork wins; D02 tie-break lower tip hash (big-endian)
+  // H2 comparison: greater chainwork wins; R2 post-activation tie-break:
+  // higher attested_weight wins, then lower tip hash (big-endian).
   bool candidate_better = false;
-  if (cw > tip_cw) candidate_better = true;
-  else if (cw == tip_cw) {
+  if (cw > tip_cw) {
+    candidate_better = true;
+  } else if (cw == tip_cw) {
     const auto cand_hash = block_hash(branch.back().header);
-    // lower hash wins
-    bool cand_lower = false; bool equal = true;
-    for (size_t i = 0; i < 32; ++i) {
-      if (cand_hash[i] < cur_tip.hash[i]) { cand_lower = true; equal = false; break; }
-      if (cand_hash[i] > cur_tip.hash[i]) { equal = false; break; }
+    auto weight_of = [&](const Block& b) -> std::optional<std::uint64_t> {
+      if (b.transactions.empty() || b.transactions[0].inputs.empty()) return std::nullopt;
+      const auto& ss = b.transactions[0].inputs[0].script_sig;
+      return consensus::attested_weight_from_coinbase_script(std::string_view(reinterpret_cast<const char*>(ss.data()), ss.size()));
+    };
+    std::optional<std::uint64_t> cand_w = weight_of(branch.back());
+    std::optional<std::uint64_t> tip_w;
+    auto tip_block = read_block(cur_tip.hash);
+    if (tip_block.ok()) tip_w = weight_of(tip_block.value());
+
+    bool decided = false;
+    if (cand_w.has_value() && tip_w.has_value() && *cand_w != *tip_w) {
+      candidate_better = *cand_w > *tip_w;
+      decided = true;
     }
-    if (cand_lower && !equal) candidate_better = true;
+    if (!decided) {
+      // D02 legacy tie-break: lower hash wins
+      bool cand_lower = false; bool equal = true;
+      for (size_t i = 0; i < 32; ++i) {
+        if (cand_hash[i] < cur_tip.hash[i]) { cand_lower = true; equal = false; break; }
+        if (cand_hash[i] > cur_tip.hash[i]) { equal = false; break; }
+      }
+      if (cand_lower && !equal) candidate_better = true;
+    }
   }
   if (!candidate_better) { rr.reason = "not_better_than_current_tip"; return rr; }
 

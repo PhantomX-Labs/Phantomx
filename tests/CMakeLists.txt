@@ -11,6 +11,7 @@ add_executable(phantomx_unit_tests
   unit/test_database.cpp
   unit/test_poi.cpp
   unit/test_consensus.cpp
+  unit/test_pool_only_consensus.cpp
   unit/test_checkpoint.cpp
   unit/test_rewards.cpp
   unit/test_property.cpp

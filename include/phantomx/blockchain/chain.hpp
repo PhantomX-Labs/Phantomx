@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "phantomx/common/error.hpp"
+#include "phantomx/blockchain/genesis.hpp"
 #include "phantomx/consensus/chainwork.hpp"
 #include "phantomx/consensus/checkpoint.hpp"
 #include "phantomx/database/sqlite_db.hpp"
@@ -213,6 +214,9 @@ class ChainDatabase {
   [[nodiscard]] db::SqliteDb& db() noexcept { return db_; }
   [[nodiscard]] const db::SqliteDb& db() const noexcept { return db_; }
 
+  void set_network(phantomx::Network network) { network_ = network; }
+  [[nodiscard]] phantomx::Network network() const { return network_; }
+
  private:
   [[nodiscard]] Result<void> init_schema();
   [[nodiscard]] Result<void> apply_genesis_if_needed();
@@ -228,6 +232,7 @@ class ChainDatabase {
   mutable std::unique_ptr<std::recursive_mutex> mu_{std::make_unique<std::recursive_mutex>()};
   db::SqliteDb db_;
   std::filesystem::path path_;
+  phantomx::Network network_ = phantomx::Network::kMainnet;
   mutable std::uint64_t quota_conn_seq_{0};
   std::uint64_t quota_conn_id_{0};
   QuotaTxDiagObserver quota_obs_{};
