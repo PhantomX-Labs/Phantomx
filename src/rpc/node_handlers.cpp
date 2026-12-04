@@ -3227,10 +3227,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       reason = "aggregator certificate not found";
       return false;
     }
-    if (!aggp->verify_certificate(*cert)) {
-      reason = "aggregator certificate signature is invalid";
-      return false;
-    }
+    const auto now = static_cast<std::uint64_t>(std::time(nullptr));
+    // Cheap reject-only checks before expensive crypto verification.
     if (cert->result != phantomx::aggregator::AttestationResult::kAccept) {
       reason = "aggregator certificate result is not accept";
       return false;
@@ -3243,18 +3241,17 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       reason = "aggregator certificate epoch does not match pool session epoch";
       return false;
     }
-    Hash256Bytes evidence_hash{};
-    if (!parse_id32(evidence_hex, evidence_hash) || cert->evidence_hash != evidence_hash) {
-      reason = "aggregator certificate evidence does not match pool session evidence";
-      return false;
-    }
-    const auto now = static_cast<std::uint64_t>(std::time(nullptr));
     if (cert->expires_at != 0 && now > cert->expires_at) {
       reason = "aggregator certificate expired";
       return false;
     }
     if (cert->issued_at > now + 300ULL) {
       reason = "aggregator certificate timestamp is too far in the future";
+      return false;
+    }
+    Hash256Bytes evidence_hash{};
+    if (!parse_id32(evidence_hex, evidence_hash) || cert->evidence_hash != evidence_hash) {
+      reason = "aggregator certificate evidence does not match pool session evidence";
       return false;
     }
     if (cert->pool_id.empty() || cert->units < phantomx::consensus::kMinVerifiedShares) {
@@ -3270,6 +3267,10 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     if (pool_reward_address.empty() || cert->pool_poi_reward_address.empty() ||
         cert->pool_poi_reward_address != pool_reward_address) {
       reason = "pool reward address does not match verifier-attested certificate";
+      return false;
+    }
+    if (!aggp->verify_certificate(*cert)) {
+      reason = "aggregator certificate signature is invalid";
       return false;
     }
     auto reward_script = phantomx::script_pubkey_for_address(
@@ -3308,11 +3309,13 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     std::size_t canonical_weight = canonicalWeight;
     for (const auto& candidateHash : aggp->certificate_hashes()) {
       const auto candidateOpt = aggp->get_certificate(candidateHash); const auto* candidate = candidateOpt ? &*candidateOpt : nullptr;
-      if (!candidate || !aggp->verify_certificate(*candidate) ||
+      // Cheap filters before expensive signature verification.
+      if (!candidate ||
           candidate->epoch_id != cert->epoch_id ||
           candidate->snapshot_id != cert->snapshot_id ||
           candidate->result != phantomx::aggregator::AttestationResult::kAccept ||
-          (candidate->expires_at != 0 && now > candidate->expires_at)) {
+          (candidate->expires_at != 0 && now > candidate->expires_at) ||
+          !aggp->verify_certificate(*candidate)) {
         continue;
       }
       std::string candidateReason;
@@ -3368,12 +3371,14 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                                         std::string& reason)
       -> std::optional<PoiAttestedAllocation> {
     std::unordered_map<std::string, PoiAttestedAllocation> best_by_pool;
+    const auto now = static_cast<std::uint64_t>(std::time(nullptr));
     for (const auto& cert_hash : aggp->certificate_hashes()) {
       const auto certOpt = aggp->get_certificate(cert_hash); const auto* cert = certOpt ? &*certOpt : nullptr;
       if (cert == nullptr || cert->version < 2 ||
           cert->result != phantomx::aggregator::AttestationResult::kAccept ||
           cert->epoch_id != epoch || cert->units < phantomx::consensus::kMinVerifiedShares ||
-          cert->pool_id.empty() || cert->pool_poi_reward_address.empty()) {
+          cert->pool_id.empty() || cert->pool_poi_reward_address.empty() ||
+          (cert->expires_at != 0 && now > cert->expires_at)) {
         continue;
       }
       if (cert->snapshot_id != phantomx::aggregator::snapshot_id_for(*cert)) continue;
