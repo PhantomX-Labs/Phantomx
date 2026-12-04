@@ -32,6 +32,12 @@ target_compile_definitions(phantomx_unit_tests PRIVATE
 target_compile_features(phantomx_unit_tests PRIVATE cxx_std_20)
 phantomx_apply_warnings(phantomx_unit_tests)
 add_test(NAME phantomx.unit COMMAND phantomx_unit_tests)
+find_program(PHX_NODE_EXECUTABLE node)
+find_program(PHX_PYTHON_EXECUTABLE python3)
+if(PHX_NODE_EXECUTABLE AND PHX_PYTHON_EXECUTABLE)
+  add_test(NAME phantomx.pool_only.signer_double_sign
+    COMMAND bash ${CMAKE_SOURCE_DIR}/tests/test_verifier_signer_double_sign.sh)
+endif()
 
 if(PHANTOMX_BUILD_INTEGRATION_TESTS)
   add_executable(phantomx_integration_tests
