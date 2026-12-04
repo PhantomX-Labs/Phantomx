@@ -88,7 +88,7 @@ QtObject {
     readonly property color info: "#8B78FF"
 
     // Layout / control tokens
-    readonly property int pageMargin: 24
+    readonly property int pageMargin: 20
     readonly property int controlHeight: 40
     readonly property int buttonHeightS: 36
     readonly property int buttonHeightM: 40
@@ -96,8 +96,8 @@ QtObject {
     readonly property int formLabelWidth: 180
     readonly property int navItemHeight: 43
     readonly property int statusRowHeight: 28
-    readonly property int sidebarWidth: 240
-    readonly property int titleBarHeight: 56
+    readonly property int sidebarWidth: 228
+    readonly property int titleBarHeight: 52
     readonly property int statusDotSize: 8
     readonly property int navActiveMarkerWidth: 3
     readonly property int badgeHeight: 24
@@ -119,7 +119,7 @@ QtObject {
     readonly property int listLabelWidth: 120
     readonly property color dividerColor: borderSubtle
     readonly property color rowHoverColor: Qt.rgba(1, 1, 1, 0.04)
-    readonly property int balanceCardHeight: 140
+    readonly property int balanceCardHeight: 128
     readonly property int balanceCardRadius: 14
 
     function withAlpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }

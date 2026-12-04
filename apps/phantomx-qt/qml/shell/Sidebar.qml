@@ -17,7 +17,7 @@ Rectangle {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: Theme.spacing16
-        spacing: Theme.spacing12
+        spacing: 10
 
         BalanceCard {
             Layout.fillWidth: true
@@ -29,14 +29,14 @@ Rectangle {
             onToggleHideBalance: if (walletBridge) walletBridge.setHideBalance(!walletBridge.hideBalance)
         }
 
-        Item { Layout.preferredHeight: Theme.spacing4 }
+        Item { Layout.preferredHeight: 0 }
 
         Repeater {
             model: root.navModel
             delegate: Rectangle {
                 id: navItem
                 Layout.fillWidth: true
-                Layout.preferredHeight: 44
+                Layout.preferredHeight: 34
                 radius: 8
                 color: root.currentIndex === index ? Theme.withAlpha(Theme.accent, 0.16) : (mouse.containsMouse ? Theme.surfaceRaised : "transparent")
 

@@ -53,7 +53,7 @@ Item {
         id: col
         anchors.left: parent.left
         anchors.right: parent.right
-        spacing: 8
+        spacing: 6
 
         SyncSection {
             id: walletSection
@@ -89,7 +89,7 @@ Item {
         SyncSection {
             id: nodeSection
             Layout.fillWidth: true
-            title: qsTr("Node Status")
+            title: qsTr("Node Sync")
             statusText: root.nodeState().text
             statusTone: root.nodeState().tone
             animating: root.nodeState().animating
