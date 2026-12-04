@@ -1354,16 +1354,25 @@ QVariantMap WalletService::submitPoolShare() {
     auto fail = [&](const QString& status, const QString& err, bool unauth = false) {
       finish([status, err, unauth](WalletService& s) {
         // Keep last known good status on transient failures to avoid UI flicker/reset.
-        if (s.pool_status_ == QStringLiteral("Session authorized") ||
-            s.pool_status_ == QStringLiteral("Registered")) {
-          // keep status, only record error
+        const bool transientNet = err.contains(QStringLiteral("Timeout"), Qt::CaseInsensitive) ||
+                                  err.contains(QStringLiteral("timed out"), Qt::CaseInsensitive) ||
+                                  err.contains(QStringLiteral("Operation canceled"), Qt::CaseInsensitive) ||
+                                  err.contains(QStringLiteral("Connection refused"), Qt::CaseInsensitive) ||
+                                  err.contains(QStringLiteral("temporarily unavailable"), Qt::CaseInsensitive);
+        const bool keepSession = s.pool_session_authorized_ ||
+                                 s.pool_status_ == QStringLiteral("Session authorized") ||
+                                 s.pool_status_ == QStringLiteral("Registered");
+        if (keepSession) {
+          // keep status; only surface non-transient errors
+          if (!transientNet) s.pool_last_error_ = err;
         } else {
           s.pool_status_ = status;
+          s.pool_last_error_ = err;
         }
-        s.pool_last_error_ = err;
         if (unauth) {
           s.pool_session_authorized_ = false;
           s.pool_session_status_ = QStringLiteral("Not authorized");
+          if (!err.isEmpty()) s.pool_last_error_ = err;
         }
       });
     };
@@ -1943,6 +1952,22 @@ void WalletService::refreshPoolStatus() {
         if (!self) return;
         self->pool_status_refreshing_.store(false);
         if (!err.isEmpty()) {
+          const bool transientNet = err.contains(QStringLiteral("Timeout"), Qt::CaseInsensitive) ||
+                                    err.contains(QStringLiteral("timed out"), Qt::CaseInsensitive) ||
+                                    err.contains(QStringLiteral("Operation canceled"), Qt::CaseInsensitive) ||
+                                    err.contains(QStringLiteral("Connection refused"), Qt::CaseInsensitive) ||
+                                    err.contains(QStringLiteral("temporarily unavailable"), Qt::CaseInsensitive);
+          const bool keepSession = self->pool_session_authorized_ ||
+                                   self->pool_status_ == QStringLiteral("Session authorized") ||
+                                   self->pool_status_ == QStringLiteral("Registered");
+          if (keepSession && transientNet) {
+            // transient blip: keep authorized status, don't surface sticky error
+            return;
+          }
+          if (keepSession) {
+            self->pool_last_error_ = err;
+            return;
+          }
           self->pool_status_ = QStringLiteral("Pool API unavailable");
           self->pool_last_error_ = err;
           return;
