@@ -3104,6 +3104,87 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       }
 
       auto sigs = phantomx::consensus::sign_block_attestation_with_test_signers(c, pop.bits, pop.threshold);
+      // External signer integration (Decision A): PHX_POOL_ONLY_SIGNER_CMDS is a ';;'-separated list
+      // of commands. Each command receives the JSON signing request on stdin and must return a JSON
+      // response {"ok":true,"verifier_pubkey":"...","signature_hex":"..."} on stdout.
+      if (sigs.size() < pop.threshold) {
+        const char* cmds_env = std::getenv("PHX_POOL_ONLY_SIGNER_CMDS");
+        if (cmds_env && *cmds_env) {
+          std::string cmds(cmds_env);
+          // build request json
+          auto jhex = [](const phantomx::Hash256Bytes& h){ return phantomx::to_hex(std::span<const std::uint8_t>(h.data(), h.size())); };
+          std::ostringstream req;
+          req << "{"
+              << "\"network\":\"" << c.network_tag << "\","
+              << "\"height\":" << c.height << ","
+              << "\"prev_hash\":\"" << jhex(c.prev_hash) << "\","
+              << "\"merkle_noncoinbase_root\":\"" << jhex(c.merkle_noncoinbase_root) << "\","
+              << "\"pool_reward_address\":\"" << c.pool_reward_address << "\","
+              << "\"slot_id\":" << c.slot_id << ","
+              << "\"attested_weight\":" << c.attested_weight << ","
+              << "\"epoch\":" << c.epoch << ","
+              << "\"certificate_hash_hex\":\"" << c.certificate_hash_hex << "\","
+              << "\"evidence_hash_hex\":\"" << c.evidence_hash_hex << "\","
+              << "\"snapshot_id_hex\":\"" << c.snapshot_id_hex << "\","
+              << "\"bits\":" << pop.bits
+              << "}";
+          const std::string req_s = req.str();
+          std::size_t start = 0;
+          while (start <= cmds.size() && sigs.size() < pop.verifier_pubkeys.size()) {
+            auto sep = cmds.find(";;", start);
+            std::string cmd = (sep == std::string::npos) ? cmds.substr(start) : cmds.substr(start, sep - start);
+            // trim
+            while (!cmd.empty() && (cmd.front()==' '||cmd.front()=='\n'||cmd.front()=='\t')) cmd.erase(cmd.begin());
+            while (!cmd.empty() && (cmd.back()==' '||cmd.back()=='\n'||cmd.back()=='\t')) cmd.pop_back();
+            if (!cmd.empty()) {
+              // Run command with request JSON on stdin, capture JSON response on stdout.
+              char tmpp[] = "/tmp/phx-signer-req-XXXXXX";
+              int fd = ::mkstemp(tmpp);
+              if (fd >= 0) {
+                ::write(fd, req_s.data(), req_s.size());
+                ::close(fd);
+                std::string shcmd = cmd + " < " + std::string(tmpp);
+                FILE* pipe = ::popen(shcmd.c_str(), "r");
+                std::string out;
+                if (pipe) {
+                  char buf[512];
+                  while (fgets(buf, sizeof(buf), pipe)) out += buf;
+                  ::pclose(pipe);
+                }
+                ::unlink(tmpp);
+                // Parse minimal JSON response (ok, verifier_pubkey, signature_hex).
+                auto find_str = [&](const std::string& key)->std::string{
+                  std::string needle = "\"" + key + "\":\"";
+                  auto p = out.find(needle);
+                  if (p == std::string::npos) return {};
+                  p += needle.size();
+                  auto e = out.find('"', p);
+                  if (e == std::string::npos) return {};
+                  return out.substr(p, e-p);
+                };
+                auto find_bool = [&](const std::string& key)->bool{
+                  std::string needle = "\"" + key + "\":true";
+                  return out.find(needle) != std::string::npos;
+                };
+                if (find_bool("ok")) {
+                  std::string pkhex = find_str("verifier_pubkey");
+                  std::string sighex = find_str("signature_hex");
+                  std::vector<std::uint8_t> pkb, sigb;
+                  if (phantomx::from_hex(pkhex, pkb) && pkb.size()==32 && phantomx::from_hex(sighex, sigb) && sigb.size()==64) {
+                    std::pair<std::array<std::uint8_t,32>, std::array<std::uint8_t,64>> as;
+                    std::copy(pkb.begin(), pkb.end(), as.first.begin());
+                    std::copy(sigb.begin(), sigb.end(), as.second.begin());
+                    bool dup=false; for (const auto& e : sigs) if (e.first == as.first) { dup=true; break; }
+                    if (!dup) sigs.push_back(std::move(as));
+                  }
+                }
+              }
+            }
+            if (sep == std::string::npos) break;
+            start = sep + 2;
+          }
+        }
+      }
       // Regtest dev fallback: deterministic test signers when explicitly enabled.
       if (sigs.size() < pop.threshold && network == Network::kRegtest) {
         const char* env = std::getenv("PHX_REGTEST_POOL_ONLY_TEST_SIGNERS");
