@@ -3375,7 +3375,18 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                                         const std::string& preferred_certificate_hash,
                                         std::string& reason)
       -> std::optional<PoiAttestedAllocation> {
-    std::unordered_map<std::string, PoiAttestedAllocation> best_by_pool;
+    struct CheapCand {
+      std::string pool_id;
+      std::string cert_hash_hex;
+      std::string evidence_hex;
+      std::string reward_address;
+      std::string certificate_id;
+      std::string snapshot_id;
+      std::uint64_t shares = 0;
+      std::size_t verifier_votes = 0;
+      std::uint64_t expires_at = 0;
+    };
+    std::unordered_map<std::string, std::vector<CheapCand>> by_pool;
     const auto now = static_cast<std::uint64_t>(std::time(nullptr));
     for (const auto& cert_hash : aggp->certificate_hashes()) {
       const auto certOpt = aggp->get_certificate(cert_hash); const auto* cert = certOpt ? &*certOpt : nullptr;
@@ -3387,32 +3398,47 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         continue;
       }
       if (cert->snapshot_id != phantomx::aggregator::snapshot_id_for(*cert)) continue;
-      if (!verify_session_certificate(to_hex_local(cert_hash), cert->epoch_id,
-                                      to_hex_local(cert->evidence_hash),
-                                      cert->pool_poi_reward_address, reason)) {
-        continue;
-      }
-      PoiAttestedAllocation candidate;
-      candidate.valid = true;
-      candidate.pool_id = cert->pool_id;
-      candidate.certificate_id = to_hex_local(cert->certificate_id);
-      candidate.certificate_hash = to_hex_local(cert_hash);
-      candidate.snapshot_id = to_hex_local(cert->snapshot_id);
-      candidate.reward_address = cert->pool_poi_reward_address;
-      candidate.epoch = epoch;
-      candidate.shares = cert->units;
-      candidate.verifier_votes = cert->verifier_set.size();
-      auto it = best_by_pool.find(candidate.pool_id);
-      if (it == best_by_pool.end()) {
-        best_by_pool.emplace(candidate.pool_id, candidate);
-      } else if (candidate.verifier_votes > it->second.verifier_votes ||
-                 (candidate.verifier_votes == it->second.verifier_votes &&
-                  candidate.certificate_hash < it->second.certificate_hash)) {
-        it->second = candidate;
+      CheapCand c;
+      c.pool_id = cert->pool_id;
+      c.cert_hash_hex = to_hex_local(cert_hash);
+      c.evidence_hex = to_hex_local(cert->evidence_hash);
+      c.reward_address = cert->pool_poi_reward_address;
+      c.certificate_id = to_hex_local(cert->certificate_id);
+      c.snapshot_id = to_hex_local(cert->snapshot_id);
+      c.shares = cert->units;
+      c.verifier_votes = cert->verifier_set.size();
+      c.expires_at = cert->expires_at;
+      by_pool[c.pool_id].push_back(std::move(c));
+    }
+    // Verify only the best candidates per pool (by votes, then cert hash) to avoid O(N) expensive checks.
+    std::unordered_map<std::string, PoiAttestedAllocation> best_by_pool;
+    for (auto& [pool, vec] : by_pool) {
+      std::sort(vec.begin(), vec.end(), [](const CheapCand& a, const CheapCand& b) {
+        if (a.verifier_votes != b.verifier_votes) return a.verifier_votes > b.verifier_votes;
+        return a.cert_hash_hex < b.cert_hash_hex;
+      });
+      for (const auto& c : vec) {
+        std::string vReason;
+        if (!verify_session_certificate(c.cert_hash_hex, epoch, c.evidence_hex, c.reward_address, vReason)) {
+          reason = vReason;
+          continue;
+        }
+        PoiAttestedAllocation candidate;
+        candidate.valid = true;
+        candidate.pool_id = c.pool_id;
+        candidate.certificate_id = c.certificate_id;
+        candidate.certificate_hash = c.cert_hash_hex;
+        candidate.snapshot_id = c.snapshot_id;
+        candidate.reward_address = c.reward_address;
+        candidate.epoch = epoch;
+        candidate.shares = c.shares;
+        candidate.verifier_votes = c.verifier_votes;
+        best_by_pool[pool] = candidate;
+        break;
       }
     }
     if (best_by_pool.empty()) {
-      reason = "no verifier-attested certificate is eligible for this epoch";
+      if (reason.empty()) reason = "no verifier-attested certificate is eligible for this epoch";
       return std::nullopt;
     }
     std::vector<phantomx::consensus::PoolAllocationInput> inputs;
