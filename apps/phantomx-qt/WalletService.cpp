@@ -1130,7 +1130,6 @@ void WalletService::clearPoolSessionState() {
   pool_last_seen_ms_ = 0;
   pool_last_refresh_ms_ = 0;
   pool_last_measurement_ms_ = 0;
-  pool_last_auto_reauth_ms_ = 0;
   pool_session_authorized_ = false;
   pool_session_status_ = QStringLiteral("Not authorized");
   pool_session_error_.clear();
@@ -2165,40 +2164,9 @@ QVariantMap WalletService::miningStatus() {
     out["node_cumulative_units"] = nodeField("cumulative_units");
     out["node_cumulative_shares"] = nodeField("cumulative_shares");
     if (res.count("pool_session_authorized") != 0) {
-      const bool coreAuthorized = res.at("pool_session_authorized") == "true";
-      pool_session_authorized_ = coreAuthorized;
+      pool_session_authorized_ = res.at("pool_session_authorized") == "true";
       pool_session_status_ = pool_session_authorized_ ? QStringLiteral("Authorized")
                                                       : QStringLiteral("Not authorized");
-      if (!coreAuthorized && mining_.enabled && poi_running_ && !pool_worker_id_.isEmpty()) {
-        const qint64 reauthNowMs = QDateTime::currentMSecsSinceEpoch();
-        if (pool_last_auto_reauth_ms_ == 0 || reauthNowMs - pool_last_auto_reauth_ms_ > 60000) {
-          pool_last_auto_reauth_ms_ = reauthNowMs;
-          QTimer::singleShot(0, this, [this]() {
-            if (!mining_.enabled || !poi_running_ || pool_worker_id_.isEmpty()) return;
-            if (pool_session_authorized_) return;
-            if (!pool_session_token_.isEmpty() && !pool_certificate_hash_.isEmpty() &&
-                !pool_evidence_hash_.isEmpty() && pool_session_epoch_ > 0) {
-              QJsonObject body;
-              body[QStringLiteral("session_token")] = pool_session_token_;
-              body[QStringLiteral("certificate_hash")] = pool_certificate_hash_;
-              body[QStringLiteral("pool_reward_address")] = pool_reward_address_.isEmpty() ? address() : pool_reward_address_;
-              body[QStringLiteral("poi_rate")] = pool_poi_rate_;
-              body[QStringLiteral("share_rate")] = pool_share_rate_;
-              body[QStringLiteral("network_poi_rate")] = pool_network_poi_rate_;
-              body[QStringLiteral("network_poi_target")] = pool_network_poi_target_;
-              body[QStringLiteral("cumulative_units")] = static_cast<qint64>(local_cumulative_units_);
-              body[QStringLiteral("cumulative_shares")] = static_cast<qint64>(local_cumulative_shares_);
-              QVariantMap synthetic;
-              synthetic[QStringLiteral("ok")] = true;
-              synthetic[QStringLiteral("body")] = body.toVariantMap();
-              const double units = static_cast<double>(local_cumulative_units_ > 0 ? 1 : 1);
-              (void)authorizePoolSession(synthetic, static_cast<int>(pool_session_epoch_), pool_evidence_hash_, units);
-            } else {
-              (void)submitPoolShare();
-            }
-          });
-        }
-      }
     }
   } else {
     out["poi_available"] = false;
