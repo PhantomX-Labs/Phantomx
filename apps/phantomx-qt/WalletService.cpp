@@ -2310,12 +2310,26 @@ QVariantMap WalletService::miningStatus() {
       std::unordered_map<std::string, std::string> res;
       bool ok = r.ok();
       if (ok) res = r.value().result;
-      QMetaObject::invokeMethod(self.data(), [self, res = std::move(res), ok]() {
+      QMetaObject::invokeMethod(self.data(), [self, res = std::move(res), ok]() mutable {
         if (!self) return;
         {
           std::lock_guard<std::mutex> lk(self->poi_info_mu_);
           if (ok) {
-            self->cached_poi_info_ = res;
+            // Keep last verified measurement on transient node flip to not_available,
+            // as long as session is still authorized/running.
+            auto newMs = res.find("measurement_status");
+            const bool newVerified = (newMs != res.end() && newMs->second == "pool_verified");
+            auto oldMs = self->cached_poi_info_.find("measurement_status");
+            const bool oldVerified = self->cached_poi_info_ok_ && oldMs != self->cached_poi_info_.end() && oldMs->second == "pool_verified";
+            auto sess = res.find("pool_session_authorized");
+            const bool sessAuth = (sess != res.end() && sess->second == "true");
+            if (!newVerified && oldVerified && sessAuth) {
+              for (const char* k : {"measurement_status","measurement_availability","measurement_source","measurement_age_seconds","measurement_sample_at_ms","measurement_sample_count","measurement_reason","measured_download_bytes_per_sec","measured_download_display","measured_upload_bytes_per_sec","measured_upload_display","poi_power_bytes_per_sec","poi_power_display","declared_capacity_bytes","declared_capacity_display","poi_threshold_bytes","poi_threshold_display","cumulative_visibility"}) {
+                auto it = self->cached_poi_info_.find(k);
+                if (it != self->cached_poi_info_.end()) res[k] = it->second;
+              }
+            }
+            self->cached_poi_info_ = std::move(res);
             self->cached_poi_info_ok_ = true;
           } else if (!self->cached_poi_info_ok_) {
             self->cached_poi_info_.clear();
