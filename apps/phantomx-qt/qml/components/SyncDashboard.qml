@@ -9,7 +9,8 @@ Item {
     property bool nodeExpanded: false
     property int nowMs: Date.now()
 
-    Timer { interval: 1000; running: true; repeat: true; onTriggered: root.nowMs = Date.now() }
+    property bool windowVisible: Window.window ? (Window.window.visible && Window.window.visibility !== Window.Hidden && Window.window.visibility !== Window.Minimized) : true
+    Timer { interval: 1000; running: root.windowVisible; repeat: true; onTriggered: root.nowMs = Date.now() }
 
     function groupNumber(v) { const n = Math.max(0, Math.floor(Number(v || 0))); return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",") }
     function heightText(v) { const n = Number(v || 0); return n > 0 ? "#" + groupNumber(n) : "—" }
