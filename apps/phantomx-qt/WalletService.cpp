@@ -1096,7 +1096,7 @@ QString WalletService::poolApiUrlForDomain(const QString& poolDomain) const {
   return scheme + QStringLiteral("://") + authority + QStringLiteral(":") + QString::number(port);
 }
 
-QString WalletService::poolIdForDomain(const QString& poolDomain) const {
+QString WalletService::poolIdForDomain(const QString& poolDomain) {
   // Canonical pool ID: first 8 bytes of SHA256d("PHX/pool/id/v1|host:port").
   // The domain is the only identity input; scheme, path, and worker data never
   // change it, and no secret or registry is involved.
@@ -1308,108 +1308,200 @@ QVariantMap WalletService::submitPoolShare() {
     out["error"] = tr("PoI pool worker is not registered");
     return out;
   }
-
-  const auto info = nodeCall("getpoiinfo", {});
-  if (staleGeneration(generation)) {
-    out["error"] = tr("PoI stopped while the share was being prepared");
-    emit miningChanged();
-    return out;
-  }
-  if (!info.ok()) {
-    pool_status_ = QStringLiteral("PoI RPC unavailable");
-    pool_last_error_ = errText(info.error());
-    out["error"] = pool_last_error_;
-    emit miningChanged();
+  bool expected = false;
+  if (!pool_share_submitting_.compare_exchange_strong(expected, true)) {
+    out["error"] = QStringLiteral("in_progress");
     return out;
   }
 
-  const auto& r = info.value().result;
-  auto field = [&r](const char* key) -> QString {
-    const auto it = r.find(key);
-    return it == r.end() ? QString() : QString::fromStdString(it->second);
-  };
-  bool parsed = false;
-  int epoch = field("epoch").toInt(&parsed);
-  if (!parsed || epoch < 0) epoch = 1;
-  int score = field("score").toInt(&parsed);
-  if (!parsed || score <= 0) score = 1;
+  const QString workerId = pool_worker_id_;
+  const QString poolApi = mining_.poolApiUrl.trimmed();
+  const QString rewardAddr = address().trimmed();
+  const QString domain = mining_.domain;
+  const QString rpc = node_rpc_;
+  const QString tok = rpc_token_;
+  const QString net = network_;
+  QPointer<WalletService> self(this);
 
-  QString evidence = field("last_block_hash");
-  if (evidence.isEmpty() || evidence == QStringLiteral("Not Available")) {
-    const auto best = nodeCall("getbestblockhash", {});
-    if (best.ok()) {
-      const auto it = best.value().result.find("best_block_hash");
-      if (it != best.value().result.end()) evidence = QString::fromStdString(it->second);
+  std::thread([self, generation, workerId, poolApi, rewardAddr, domain, rpc, tok, net]() {
+    auto finish = [self](const std::function<void(WalletService&)>& fn) {
+      QMetaObject::invokeMethod(self.data(), [self, fn]() {
+        if (!self) return;
+        fn(*self);
+        self->pool_share_submitting_.store(false);
+        emit self->miningChanged();
+      }, Qt::QueuedConnection);
+    };
+    auto fail = [&](const QString& status, const QString& err, bool unauth = false) {
+      finish([status, err, unauth](WalletService& s) {
+        s.pool_status_ = status;
+        s.pool_last_error_ = err;
+        if (unauth) {
+          s.pool_session_authorized_ = false;
+          s.pool_session_status_ = QStringLiteral("Not authorized");
+        }
+      });
+    };
+
+    // Temp wallet for RPC in background thread
+    phantomx::wallet::Wallet w({}, rpc.toStdString());
+    w.set_network(net.toStdString());
+    w.set_rpc_token(tok.toStdString());
+
+    auto info = w.call_rpc("getpoiinfo", {});
+    if (!info.ok()) { fail(QStringLiteral("PoI RPC unavailable"), errText(info.error())); return; }
+    const auto& r = info.value().result;
+    auto field = [&r](const char* key) -> QString {
+      const auto it = r.find(key);
+      return it == r.end() ? QString() : QString::fromStdString(it->second);
+    };
+    bool parsed = false;
+    int epoch = field("epoch").toInt(&parsed);
+    if (!parsed || epoch < 0) epoch = 1;
+    int score = field("score").toInt(&parsed);
+    if (!parsed || score <= 0) score = 1;
+
+    QString evidence = field("last_block_hash");
+    if (evidence.isEmpty() || evidence == QStringLiteral("Not Available")) {
+      auto best = w.call_rpc("getbestblockhash", {});
+      if (best.ok()) {
+        const auto it = best.value().result.find("best_block_hash");
+        if (it != best.value().result.end()) evidence = QString::fromStdString(it->second);
+      }
     }
-  }
-  if (evidence.isEmpty() || evidence == QStringLiteral("Not Available")) evidence = QStringLiteral("not_available");
+    if (evidence.isEmpty() || evidence == QStringLiteral("Not Available")) evidence = QStringLiteral("not_available");
 
-  const qint64 stamp = QDateTime::currentMSecsSinceEpoch();
-  const QString material = evidence + QStringLiteral("|") + QString::number(epoch) + QStringLiteral("|") +
-                           QString::number(score) + QStringLiteral("|") + QString::number(stamp) + QStringLiteral("|") + pool_worker_id_;
-  const QString digest = QString::fromLatin1(QCryptographicHash::hash(material.toUtf8(), QCryptographicHash::Sha256).toHex());
+    const qint64 stamp = QDateTime::currentMSecsSinceEpoch();
+    const QString material = evidence + QStringLiteral("|") + QString::number(epoch) + QStringLiteral("|") +
+                             QString::number(score) + QStringLiteral("|") + QString::number(stamp) + QStringLiteral("|") + workerId;
+    const QString digest = QString::fromLatin1(QCryptographicHash::hash(material.toUtf8(), QCryptographicHash::Sha256).toHex());
 
-  QJsonObject body;
-  body[QStringLiteral("protocol_version")] = kWorkerProtocolVersion;
-  body[QStringLiteral("pool_id")] = poolIdForDomain(mining_.domain);
-  body[QStringLiteral("worker_id")] = pool_worker_id_;
-  body[QStringLiteral("role")] = QStringLiteral("poi_worker");
-  body[QStringLiteral("epoch")] = epoch;
-  body[QStringLiteral("units")] = score;
-  body[QStringLiteral("evidence_hash_hex")] = digest;
-  body[QStringLiteral("bandwidth_milli")] = scoreMilli(field("score_bandwidth"));
-  body[QStringLiteral("uptime_milli")] = scoreMilli(field("score_uptime"));
-  body[QStringLiteral("latency_milli")] = scoreMilli(field("score_latency"));
-  body[QStringLiteral("relay_milli")] = scoreMilli(field("score_relay"));
-  body[QStringLiteral("score_milli")] = std::clamp(score * 1000, 0, 100000);
+    QJsonObject body;
+    body[QStringLiteral("protocol_version")] = kWorkerProtocolVersion;
+    body[QStringLiteral("pool_id")] = poolIdForDomain(domain);
+    body[QStringLiteral("worker_id")] = workerId;
+    body[QStringLiteral("role")] = QStringLiteral("poi_worker");
+    body[QStringLiteral("epoch")] = epoch;
+    body[QStringLiteral("units")] = score;
+    body[QStringLiteral("evidence_hash_hex")] = digest;
+    body[QStringLiteral("bandwidth_milli")] = scoreMilli(field("score_bandwidth"));
+    body[QStringLiteral("uptime_milli")] = scoreMilli(field("score_uptime"));
+    body[QStringLiteral("latency_milli")] = scoreMilli(field("score_latency"));
+    body[QStringLiteral("relay_milli")] = scoreMilli(field("score_relay"));
+    body[QStringLiteral("score_milli")] = std::clamp(score * 1000, 0, 100000);
 
-  out = poolRequest(QStringLiteral("POST"), QStringLiteral("/api/poi/submit"), body);
-  // poolRequest runs a nested event loop. A Stop clicked during the request
-  // must not let this now-stale share update counters, rates, or the session.
-  if (staleGeneration(generation)) {
-    out = QVariantMap{{QStringLiteral("ok"), false},
-                      {QStringLiteral("error"), tr("PoI stopped while the share was in flight")}};
-    emit miningChanged();
-    return out;
-  }
-  if (out.value(QStringLiteral("ok")).toBool()) {
-    pool_last_seen_ms_ = stamp;
-    ++pool_shares_;
-    pool_units_ += static_cast<qulonglong>(score);
-
-    const auto response = out.value(QStringLiteral("body")).toMap();
-    pool_evidence_hash_ = digest;
-    pool_reward_address_ = address().trimmed();
-    pool_session_epoch_ = epoch;
-    pool_session_token_ = response.value(QStringLiteral("session_token")).toString();
-    pool_certificate_hash_ = response.value(QStringLiteral("certificate_hash")).toString();
-    pool_poi_rate_ = response.value(QStringLiteral("poi_rate")).toDouble();
-    pool_share_rate_ = response.value(QStringLiteral("share_rate")).toDouble();
-    pool_network_poi_rate_ = response.value(QStringLiteral("network_poi_rate")).toDouble();
-    pool_network_poi_target_ = response.value(QStringLiteral("network_poi_target")).toDouble();
-    // Cumulative counters shown in Qt come from this wallet's own accounting,
-    // not from the pool's cumulative_* response values (those stay in the
-    // authorization payload only). A start alone never increments them.
-    ++local_cumulative_shares_;
-    local_cumulative_units_ += static_cast<qulonglong>(score);
-
-    const auto session = authorizePoolSession(out, epoch, digest, score);
-    out[QStringLiteral("session_authorized")] = session.value(QStringLiteral("ok")).toBool();
-    out[QStringLiteral("session_status")] = session.value(QStringLiteral("status")).toString();
-    if (out[QStringLiteral("session_authorized")].toBool()) {
-      pool_status_ = QStringLiteral("Session authorized");
-      pool_last_error_.clear();
+    // HTTP POST to pool (background thread, own NAM)
+    QString base = poolApi;
+    while (base.endsWith('/')) base.chop(1);
+    QUrl url(base + QStringLiteral("/api/poi/submit"));
+    QVariantMap responseBody;
+    QString httpErr;
+    bool httpOk = false;
+    if (!url.isValid() || (url.scheme() != QStringLiteral("http") && url.scheme() != QStringLiteral("https"))) {
+      httpErr = QStringLiteral("Invalid pool API URL");
     } else {
-      pool_status_ = QStringLiteral("Session unauthorized");
-      pool_last_error_ = session.value(QStringLiteral("error")).toString();
+      QNetworkAccessManager nam;
+      QNetworkRequest request(url);
+      request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+      QNetworkReply* reply = nam.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+      QEventLoop loop;
+      QTimer timeout; timeout.setSingleShot(true);
+      QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+      QObject::connect(&timeout, &QTimer::timeout, &loop, [reply, &loop]() { reply->abort(); loop.quit(); });
+      timeout.start(30000);
+      loop.exec();
+      const QByteArray raw = reply->readAll();
+      const QString replyError = reply->error() != QNetworkReply::NoError ? reply->errorString() : QString();
+      QJsonParseError pe;
+      const QJsonDocument doc = QJsonDocument::fromJson(raw, &pe);
+      if (pe.error == QJsonParseError::NoError && doc.isObject()) {
+        responseBody = doc.object().toVariantMap();
+        httpOk = responseBody.contains(QStringLiteral("ok")) ? responseBody.value(QStringLiteral("ok")).toBool() : true;
+        if (!httpOk) {
+          const QString e = responseBody.value(QStringLiteral("error")).toString();
+          httpErr = e.isEmpty() ? (replyError.isEmpty() ? QStringLiteral("Pool request rejected") : replyError) : e;
+        }
+      } else if (!replyError.isEmpty()) {
+        httpErr = replyError;
+      } else {
+        httpErr = QStringLiteral("Pool API returned invalid JSON");
+      }
+      reply->deleteLater();
     }
-  } else {
-    pool_status_ = QStringLiteral("Submit failed");
-    pool_session_authorized_ = false;
-    pool_session_status_ = QStringLiteral("Not authorized");
-    pool_last_error_ = out.value(QStringLiteral("error")).toString();
-  }
-  emit miningChanged();
+
+    if (!httpOk) { fail(QStringLiteral("Submit failed"), httpErr, true); return; }
+
+    // Authorize session via RPC in background
+    const QString token = responseBody.value(QStringLiteral("session_token")).toString().trimmed();
+    const QString certificate = responseBody.value(QStringLiteral("certificate_hash")).toString().trimmed();
+    const QString poolReward = responseBody.value(QStringLiteral("pool_reward_address")).toString().trimmed();
+    bool authorized = false;
+    QString authStatus = QStringLiteral("Not authorized");
+    QString authErr;
+    if (!token.isEmpty() && !certificate.isEmpty() && !poolReward.isEmpty()) {
+      auto numeric = [](const QVariant& value) -> std::string {
+        bool ok = false; const double n = value.toDouble(&ok);
+        return ok && std::isfinite(n) ? std::to_string(n) : std::string{"0"};
+      };
+      auto whole = [](const QVariant& value) -> std::string {
+        bool ok = false; const qulonglong n = value.toULongLong(&ok);
+        return ok ? std::to_string(n) : std::string{"0"};
+      };
+      std::unordered_map<std::string, std::string> params;
+      params["worker_id"] = workerId.toStdString();
+      params["reward_address"] = rewardAddr.toStdString();
+      params["epoch"] = std::to_string(epoch);
+      params["units"] = numeric(static_cast<double>(score));
+      params["evidence_hash_hex"] = digest.toStdString();
+      params["session_token"] = token.toStdString();
+      params["certificate_hash"] = certificate.toStdString();
+      params["pool_reward_address"] = poolReward.toStdString();
+      params["poi_rate"] = numeric(responseBody.value(QStringLiteral("poi_rate")));
+      params["share_rate"] = numeric(responseBody.value(QStringLiteral("share_rate")));
+      params["network_poi_rate"] = numeric(responseBody.value(QStringLiteral("network_poi_rate")));
+      params["network_poi_target"] = numeric(responseBody.value(QStringLiteral("network_poi_target")));
+      params["cumulative_units"] = whole(responseBody.value(QStringLiteral("cumulative_units")));
+      params["cumulative_shares"] = whole(responseBody.value(QStringLiteral("cumulative_shares")));
+      auto auth = w.call_rpc("poi_session_heartbeat", params);
+      const std::string ns = (auth.ok() && auth.value().result.count("status")) ? auth.value().result.at("status") : "";
+      authorized = ns == "authorized" || ns == "not_required";
+      if (authorized) authStatus = ns == "not_required" ? QStringLiteral("Not required") : QStringLiteral("Authorized");
+      else authErr = auth.ok() ? QStringLiteral("Node did not authorize the pool session") : errText(auth.error());
+    } else {
+      authErr = QStringLiteral("Pool session certificate missing fields");
+    }
+
+    finish([=](WalletService& s) mutable {
+      if (s.mining_generation_ != generation) return;
+      s.pool_last_seen_ms_ = stamp;
+      ++s.pool_shares_;
+      s.pool_units_ += static_cast<qulonglong>(score);
+      s.pool_evidence_hash_ = digest;
+      s.pool_reward_address_ = rewardAddr;
+      s.pool_session_epoch_ = epoch;
+      s.pool_session_token_ = token;
+      s.pool_certificate_hash_ = certificate;
+      s.pool_poi_rate_ = responseBody.value(QStringLiteral("poi_rate")).toDouble();
+      s.pool_share_rate_ = responseBody.value(QStringLiteral("share_rate")).toDouble();
+      s.pool_network_poi_rate_ = responseBody.value(QStringLiteral("network_poi_rate")).toDouble();
+      s.pool_network_poi_target_ = responseBody.value(QStringLiteral("network_poi_target")).toDouble();
+      ++s.local_cumulative_shares_;
+      s.local_cumulative_units_ += static_cast<qulonglong>(score);
+      s.pool_session_authorized_ = authorized;
+      s.pool_session_status_ = authStatus;
+      s.pool_session_error_ = authErr;
+      if (authorized) {
+        s.pool_status_ = QStringLiteral("Session authorized");
+        s.pool_last_error_.clear();
+      } else {
+        s.pool_status_ = QStringLiteral("Session unauthorized");
+        s.pool_last_error_ = authErr;
+      }
+    });
+  }).detach();
+
+  out["ok"] = true;
+  out["status"] = QStringLiteral("submitting");
   return out;
 }
 
@@ -2086,95 +2178,124 @@ QVariantMap WalletService::miningStatus() {
   out["connected_peers"] = connection_count_;
   out["backend_supported"] = false;
   out["backend_note"] = tr("Node PoI control uses RPC. Worker registration and share accounting use the MiningPool HTTP API at %1.").arg(mining_.poolApiUrl);
-  auto r = nodeCall("getpoiinfo", {});
-  if (r.ok()) {
-    out["poi_available"] = true;
-    out["backend_supported"] = true;
-    const auto& res = r.value().result;
-    // Merge Core getpoiinfo's authoritative verified fields with their original
-    // names. Stop revokes authority locally, so even a lagging node response
-    // cannot keep a verified value on screen after Stop.
-    const bool coreVerified = activeSession &&
-        coreField(res, "measurement_status") == QStringLiteral("pool_verified");
-    if (coreVerified) {
-      out["poi_power_bytes_per_sec"] = coreField(res, "poi_power_bytes_per_sec");
-      out["poi_power_display"] = coreField(res, "poi_power_display");
-      out["measured_download_bytes_per_sec"] = coreField(res, "measured_download_bytes_per_sec");
-      out["measured_download_display"] = coreField(res, "measured_download_display");
-      out["measured_upload_bytes_per_sec"] = coreField(res, "measured_upload_bytes_per_sec");
-      out["measured_upload_display"] = coreField(res, "measured_upload_display");
-      out["measurement_availability"] = coreField(res, "measurement_availability");
-      out["measurement_status"] = QStringLiteral("pool_verified");
-      out["measurement_source"] = coreField(res, "measurement_source");
-      out["measurement_age_seconds"] = coreField(res, "measurement_age_seconds");
-      out["measurement_sample_at_ms"] = coreField(res, "measurement_sample_at_ms");
-      out["measurement_sample_count"] = coreField(res, "measurement_sample_count");
-      out["measurement_reason"] = coreField(res, "measurement_reason");
-      out["declared_capacity_bytes"] = coreField(res, "declared_capacity_bytes");
-      out["declared_capacity_display"] = coreField(res, "declared_capacity_display");
-      out["poi_threshold_bytes"] = coreField(res, "poi_threshold_bytes");
-      out["poi_threshold_display"] = coreField(res, "poi_threshold_display");
-      out["cumulative_visibility"] = coreField(res, "cumulative_visibility");
+  auto mergePoiInfo = [&](const std::unordered_map<std::string, std::string>& res, bool ok) {
+    if (ok) {
+      out["poi_available"] = true;
+      out["backend_supported"] = true;
+      const bool coreVerified = activeSession &&
+          coreField(res, "measurement_status") == QStringLiteral("pool_verified");
+      if (coreVerified) {
+        out["poi_power_bytes_per_sec"] = coreField(res, "poi_power_bytes_per_sec");
+        out["poi_power_display"] = coreField(res, "poi_power_display");
+        out["measured_download_bytes_per_sec"] = coreField(res, "measured_download_bytes_per_sec");
+        out["measured_download_display"] = coreField(res, "measured_download_display");
+        out["measured_upload_bytes_per_sec"] = coreField(res, "measured_upload_bytes_per_sec");
+        out["measured_upload_display"] = coreField(res, "measured_upload_display");
+        out["measurement_availability"] = coreField(res, "measurement_availability");
+        out["measurement_status"] = QStringLiteral("pool_verified");
+        out["measurement_source"] = coreField(res, "measurement_source");
+        out["measurement_age_seconds"] = coreField(res, "measurement_age_seconds");
+        out["measurement_sample_at_ms"] = coreField(res, "measurement_sample_at_ms");
+        out["measurement_sample_count"] = coreField(res, "measurement_sample_count");
+        out["measurement_reason"] = coreField(res, "measurement_reason");
+        out["declared_capacity_bytes"] = coreField(res, "declared_capacity_bytes");
+        out["declared_capacity_display"] = coreField(res, "declared_capacity_display");
+        out["poi_threshold_bytes"] = coreField(res, "poi_threshold_bytes");
+        out["poi_threshold_display"] = coreField(res, "poi_threshold_display");
+        out["cumulative_visibility"] = coreField(res, "cumulative_visibility");
+      }
+      out["poi_status"] = QString::fromStdString(res.count("status") ? res.at("status") : "ok");
+      out["poi_score"] = QString::fromStdString(res.count("score") ? res.at("score") : "Not Available");
+      out["poi_epoch"] = QString::fromStdString(res.count("epoch") ? res.at("epoch") : "Not Available");
+      out["poi_active_miners"] = QString::fromStdString(res.count("active_miners") ? res.at("active_miners") : "Not Available");
+      out["poi_target_block_interval_ms"] = QString::fromStdString(res.count("target_block_interval_ms") ? res.at("target_block_interval_ms") : "Not Available");
+      out["poi_score_partial"] = QString::fromStdString(res.count("score_partial") ? res.at("score_partial") : "false");
+      out["poi_score_bandwidth"] = QString::fromStdString(res.count("score_bandwidth") ? res.at("score_bandwidth") : "Not Available");
+      out["poi_score_latency"] = QString::fromStdString(res.count("score_latency") ? res.at("score_latency") : "Not Available");
+      out["poi_score_uptime"] = QString::fromStdString(res.count("score_uptime") ? res.at("score_uptime") : "Not Available");
+      out["poi_score_relay"] = QString::fromStdString(res.count("score_relay") ? res.at("score_relay") : "Not Available");
+      out["poi_score_network"] = QString::fromStdString(res.count("score_network") ? res.at("score_network") : "Not Available");
+      out["poi_latency_ms"] = QString::fromStdString(res.count("latency_ms") ? res.at("latency_ms") : "Not Available");
+      out["poi_relay_ratio"] = QString::fromStdString(res.count("relay_ratio") ? res.at("relay_ratio") : "Not Available");
+      out["poi_uptime_ratio"] = QString::fromStdString(res.count("uptime_ratio") ? res.at("uptime_ratio") : "Not Available");
+      out["poi_network_bandwidth_mbps"] = QString::fromStdString(res.count("poi_network_bandwidth_mbps") ? res.at("poi_network_bandwidth_mbps") : "Not Available");
+      out["poi_network_bandwidth_display"] = QString::fromStdString(res.count("poi_network_bandwidth_display") ? res.at("poi_network_bandwidth_display") : "Not Available");
+      out["poi_bandwidth_unit"] = QString::fromStdString(res.count("poi_bandwidth_unit") ? res.at("poi_bandwidth_unit") : "Mbps");
+      out["poi_total_verified_capacity_mbps"] = QString::fromStdString(res.count("total_verified_capacity_mbps") ? res.at("total_verified_capacity_mbps") : "Not Available");
+      out["poi_difficulty"] = QString::fromStdString(res.count("difficulty") ? res.at("difficulty") : "Not Available");
+      out["poi_verifiers_total"] = QString::fromStdString(res.count("verifiers_total") ? res.at("verifiers_total") : "Not Available");
+      out["poi_verifiers_online"] = QString::fromStdString(res.count("verifiers_online") ? res.at("verifiers_online") : "Not Available");
+      out["poi_finalized_height"] = QString::fromStdString(res.count("finalized_height") ? res.at("finalized_height") : "Not Available");
+      out["poi_finalized_hash"] = QString::fromStdString(res.count("finalized_hash") ? res.at("finalized_hash") : "Not Available");
+      out["poi_finality_status"] = QString::fromStdString(res.count("finality_status") ? res.at("finality_status") : "Not Available");
+      out["poi_finality_quorum"] = QString::fromStdString(res.count("finality_quorum") ? res.at("finality_quorum") : "Not Available");
+      out["poi_aggregator_cert_hash"] = QString::fromStdString(res.count("aggregator_cert_hash") ? res.at("aggregator_cert_hash") : "Not Available");
+      out["poi_aggregator_verified"] = QString::fromStdString(res.count("aggregator_verified") ? res.at("aggregator_verified") : "false");
+      out["poi_bft_finalized"] = QString::fromStdString(res.count("bft_finalized") ? res.at("bft_finalized") : "false");
+      out["poi_bft_finalized_height"] = QString::fromStdString(res.count("bft_finalized_height") ? res.at("bft_finalized_height") : "Not Available");
+      out["poi_bft_finalized_hash"] = QString::fromStdString(res.count("bft_finalized_hash") ? res.at("bft_finalized_hash") : "Not Available");
+      out["score_formula_version"] = QString::fromStdString(res.count("score_formula_version") ? res.at("score_formula_version") : "Not Available");
+      out["score_weights"] = QString::fromStdString(res.count("score_weights") ? res.at("score_weights") : "Not Available");
+      auto nodeField = [&res](const char* key) -> QString {
+        const auto it = res.find(key);
+        return it == res.end() ? QStringLiteral("Not Available") : QString::fromStdString(it->second);
+      };
+      out["node_pool_session_required"] = nodeField("pool_session_required");
+      out["node_fail_closed"] = nodeField("fail_closed");
+      out["node_pool_session_authorized"] = nodeField("pool_session_authorized");
+      out["node_producer_mode"] = nodeField("producer_mode");
+      out["node_finality_model"] = nodeField("finality_model");
+      out["node_finality_status"] = nodeField("finality_status");
+      out["node_aggregator_finalized"] = nodeField("aggregator_finalized");
+      out["node_bft_role"] = nodeField("bft_role");
+      out["node_poi_contribution_rate"] = nodeField("poi_contribution_rate");
+      out["node_network_poi_rate"] = nodeField("network_poi_rate");
+      out["node_network_poi_target"] = nodeField("network_poi_target");
+      out["node_cumulative_units"] = nodeField("cumulative_units");
+      out["node_cumulative_shares"] = nodeField("cumulative_shares");
+      if (res.count("pool_session_authorized") != 0) {
+        pool_session_authorized_ = res.at("pool_session_authorized") == "true";
+        pool_session_status_ = pool_session_authorized_ ? QStringLiteral("Authorized")
+                                                        : QStringLiteral("Not authorized");
+      }
+    } else {
+      out["poi_available"] = false;
+      out["poi_status"] = "Not Available";
+      out["poi_score"] = "Not Available";
+      out["poi_epoch"] = "Not Available";
     }
-    out["poi_status"] = QString::fromStdString(res.count("status") ? res.at("status") : "ok");
-    out["poi_score"] = QString::fromStdString(res.count("score") ? res.at("score") : "Not Available");
-    out["poi_epoch"] = QString::fromStdString(res.count("epoch") ? res.at("epoch") : "Not Available");
-    out["poi_active_miners"] = QString::fromStdString(res.count("active_miners") ? res.at("active_miners") : "Not Available");
-    out["poi_target_block_interval_ms"] = QString::fromStdString(res.count("target_block_interval_ms") ? res.at("target_block_interval_ms") : "Not Available");
-    out["poi_score_partial"] = QString::fromStdString(res.count("score_partial") ? res.at("score_partial") : "false");
-    out["poi_score_bandwidth"] = QString::fromStdString(res.count("score_bandwidth") ? res.at("score_bandwidth") : "Not Available");
-    out["poi_score_latency"] = QString::fromStdString(res.count("score_latency") ? res.at("score_latency") : "Not Available");
-    out["poi_score_uptime"] = QString::fromStdString(res.count("score_uptime") ? res.at("score_uptime") : "Not Available");
-    out["poi_score_relay"] = QString::fromStdString(res.count("score_relay") ? res.at("score_relay") : "Not Available");
-    out["poi_score_network"] = QString::fromStdString(res.count("score_network") ? res.at("score_network") : "Not Available");
-    out["poi_latency_ms"] = QString::fromStdString(res.count("latency_ms") ? res.at("latency_ms") : "Not Available");
-    out["poi_relay_ratio"] = QString::fromStdString(res.count("relay_ratio") ? res.at("relay_ratio") : "Not Available");
-    out["poi_uptime_ratio"] = QString::fromStdString(res.count("uptime_ratio") ? res.at("uptime_ratio") : "Not Available");
-    out["poi_network_bandwidth_mbps"] = QString::fromStdString(res.count("poi_network_bandwidth_mbps") ? res.at("poi_network_bandwidth_mbps") : "Not Available");
-    out["poi_network_bandwidth_display"] = QString::fromStdString(res.count("poi_network_bandwidth_display") ? res.at("poi_network_bandwidth_display") : "Not Available");
-    out["poi_bandwidth_unit"] = QString::fromStdString(res.count("poi_bandwidth_unit") ? res.at("poi_bandwidth_unit") : "Mbps");
-    out["poi_total_verified_capacity_mbps"] = QString::fromStdString(res.count("total_verified_capacity_mbps") ? res.at("total_verified_capacity_mbps") : "Not Available");
-    out["poi_difficulty"] = QString::fromStdString(res.count("difficulty") ? res.at("difficulty") : "Not Available");
-    out["poi_verifiers_total"] = QString::fromStdString(res.count("verifiers_total") ? res.at("verifiers_total") : "Not Available");
-    out["poi_verifiers_online"] = QString::fromStdString(res.count("verifiers_online") ? res.at("verifiers_online") : "Not Available");
-    out["poi_finalized_height"] = QString::fromStdString(res.count("finalized_height") ? res.at("finalized_height") : "Not Available");
-    out["poi_finalized_hash"] = QString::fromStdString(res.count("finalized_hash") ? res.at("finalized_hash") : "Not Available");
-    out["poi_finality_status"] = QString::fromStdString(res.count("finality_status") ? res.at("finality_status") : "Not Available");
-    out["poi_finality_quorum"] = QString::fromStdString(res.count("finality_quorum") ? res.at("finality_quorum") : "Not Available");
-    out["poi_aggregator_cert_hash"] = QString::fromStdString(res.count("aggregator_cert_hash") ? res.at("aggregator_cert_hash") : "Not Available");
-    out["poi_aggregator_verified"] = QString::fromStdString(res.count("aggregator_verified") ? res.at("aggregator_verified") : "false");
-    out["poi_bft_finalized"] = QString::fromStdString(res.count("bft_finalized") ? res.at("bft_finalized") : "false");
-    out["poi_bft_finalized_height"] = QString::fromStdString(res.count("bft_finalized_height") ? res.at("bft_finalized_height") : "Not Available");
-    out["poi_bft_finalized_hash"] = QString::fromStdString(res.count("bft_finalized_hash") ? res.at("bft_finalized_hash") : "Not Available");
-    out["score_formula_version"] = QString::fromStdString(res.count("score_formula_version") ? res.at("score_formula_version") : "Not Available");
-    out["score_weights"] = QString::fromStdString(res.count("score_weights") ? res.at("score_weights") : "Not Available");
-    auto nodeField = [&res](const char* key) -> QString {
-      const auto it = res.find(key);
-      return it == res.end() ? QStringLiteral("Not Available") : QString::fromStdString(it->second);
-    };
-    out["node_pool_session_required"] = nodeField("pool_session_required");
-    out["node_fail_closed"] = nodeField("fail_closed");
-    out["node_pool_session_authorized"] = nodeField("pool_session_authorized");
-    out["node_producer_mode"] = nodeField("producer_mode");
-    out["node_finality_model"] = nodeField("finality_model");
-    out["node_finality_status"] = nodeField("finality_status");
-    out["node_aggregator_finalized"] = nodeField("aggregator_finalized");
-    out["node_bft_role"] = nodeField("bft_role");
-    out["node_poi_contribution_rate"] = nodeField("poi_contribution_rate");
-    out["node_network_poi_rate"] = nodeField("network_poi_rate");
-    out["node_network_poi_target"] = nodeField("network_poi_target");
-    out["node_cumulative_units"] = nodeField("cumulative_units");
-    out["node_cumulative_shares"] = nodeField("cumulative_shares");
-    if (res.count("pool_session_authorized") != 0) {
-      pool_session_authorized_ = res.at("pool_session_authorized") == "true";
-      pool_session_status_ = pool_session_authorized_ ? QStringLiteral("Authorized")
-                                                      : QStringLiteral("Not authorized");
-    }
-  } else {
-    out["poi_available"] = false;
-    out["poi_status"] = "Not Available";
-    out["poi_score"] = "Not Available";
-    out["poi_epoch"] = "Not Available";
+  };
+
+  // Non-blocking: merge cached POI info on GUI thread, refresh in background.
+  {
+    std::lock_guard<std::mutex> lk(poi_info_mu_);
+    if (cached_poi_info_ok_ || !cached_poi_info_.empty()) mergePoiInfo(cached_poi_info_, cached_poi_info_ok_);
+  }
+  bool expectedRefresh = false;
+  if (mining_status_refreshing_.compare_exchange_strong(expectedRefresh, true)) {
+    QPointer<WalletService> self(this);
+    auto rpc = node_rpc_;
+    auto tok = rpc_token_;
+    auto net = network_;
+    std::thread([self, rpc, tok, net]() {
+      phantomx::wallet::Wallet w({}, rpc.toStdString());
+      w.set_network(net.toStdString());
+      w.set_rpc_token(tok.toStdString());
+      auto r = w.call_rpc("getpoiinfo", {});
+      std::unordered_map<std::string, std::string> res;
+      bool ok = r.ok();
+      if (ok) res = r.value().result;
+      QMetaObject::invokeMethod(self.data(), [self, res = std::move(res), ok]() {
+        if (!self) return;
+        {
+          std::lock_guard<std::mutex> lk(self->poi_info_mu_);
+          self->cached_poi_info_ = res;
+          self->cached_poi_info_ok_ = ok;
+        }
+        self->mining_status_refreshing_.store(false);
+        self->mining_status_cache_ms_ = 0; // force rebuild on next call
+      }, Qt::QueuedConnection);
+    }).detach();
   }
   mining_status_cache_ = out;
   mining_status_cache_ms_ = QDateTime::currentMSecsSinceEpoch();

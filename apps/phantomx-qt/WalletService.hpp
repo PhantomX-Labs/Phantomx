@@ -9,6 +9,7 @@
 #include <QVariantMap>
 
 #include <atomic>
+#include <mutex>
 #include <deque>
 #include <utility>
 
@@ -131,7 +132,7 @@ class WalletService final : public QObject {
 
   [[nodiscard]] QString poolDomain() const;
   [[nodiscard]] QString poolApiUrlForDomain(const QString& poolDomain) const;
-  [[nodiscard]] QString poolIdForDomain(const QString& poolDomain) const;
+  [[nodiscard]] static QString poolIdForDomain(const QString& poolDomain);
   [[nodiscard]] QString poolWorkerId() const;
   void clearPoolSessionState();
   [[nodiscard]] QVariantMap poolRequest(const QString& method, const QString& path, const QJsonObject& body,
@@ -202,9 +203,13 @@ class WalletService final : public QObject {
   QString rpc_error_;
   std::atomic<bool> refresh_in_progress_{false};
   std::atomic<bool> pool_status_refreshing_{false};
+  std::atomic<bool> pool_share_submitting_{false};
   QVariantMap mining_status_cache_;
   qint64 mining_status_cache_ms_ = 0;
   std::atomic_bool mining_status_refreshing_{false};
+  std::mutex poi_info_mu_;
+  std::unordered_map<std::string, std::string> cached_poi_info_;
+  bool cached_poi_info_ok_ = false;
   QVariantList tx_history_cache_;
   qint64 tx_history_cache_ms_ = 0;
   bool node_online_ = false;
