@@ -132,14 +132,26 @@ PoolOnlyParams pool_only_params(Network network) {
       }
     }
   } else if (network == Network::kTestnet) {
-    p.enabled = false; // TODO(owner): set activation_height = current_testnet_height + 20000
-    p.activation_height = 0;
+    p.enabled = false; // TODO(owner): confirm and flip to true when ready (planned activation height 240000)
+    p.activation_height = 240000;
   } else {
     p.enabled = false;
-    p.activation_height = 0;
+    p.activation_height = 0; // TODO(owner): set mainnet activation height
   }
-  // Verifier pubkeys: testnet/mainnet slots intentionally unset until owner provides keys.
-  // Regtest fixtures inject deterministic keys via test override.
+  // 4 verifier pubkeys (Ed25519, 3-of-4) provided by owner. Keep disabled until activation.
+  if (network == Network::kTestnet || network == Network::kMainnet) {
+    const char* hexes[4] = {
+      "d9abc07f4010d0ca18c2cd4f3e8138e3e330d47df04db97a3512c07a99389337",
+      "fe97101c0f0128e4c9ad47d94c95d047ce008a76570c6db728c30b10332a34f8",
+      "16a4cddfc8650cad6da3b4392d4a2f3d13a9741db4a82c4d87cb715e32888ae3",
+      "1fcdc95947446182548e258597190d3f7d81223f1fd80d51e5fe4d953288ed4d",
+    };
+    for (std::size_t i = 0; i < 4; ++i) {
+      auto pk = parse_hex_fixed<32>(std::string(hexes[i]));
+      if (pk.ok()) { p.verifier_pubkeys[i] = pk.value(); p.verifier_pubkey_set[i] = true; }
+    }
+  }
+  // Regtest fixtures inject deterministic keys via test override/env.
   return p;
 }
 

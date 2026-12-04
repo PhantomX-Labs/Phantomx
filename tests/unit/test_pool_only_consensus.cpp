@@ -464,3 +464,30 @@ PHX_TEST(pool_only_apply_block_end_to_end_self_contained) {
   std::filesystem::remove(dbpath, ec);
   phantomx::consensus::clear_pool_only_params_for_test();
 }
+
+PHX_TEST(pool_only_owner_verifier_params_configured) {
+  // Owner-provided 4 pubkeys (testnet planned activation height 240000). Disabled by default => safe.
+  const auto tp = phantomx::consensus::pool_only_params(phantomx::Network::kTestnet);
+  PHX_EXPECT(!tp.enabled);
+  PHX_EXPECT(tp.activation_height == 240000);
+  std::size_t set_count = 0;
+  for (bool b : tp.verifier_pubkey_set) if (b) ++set_count;
+  PHX_EXPECT(set_count == 4);
+  const auto vp = phantomx::consensus::validate_pool_only_params(tp);
+  PHX_EXPECT(vp.ok());
+
+  // Same set present for mainnet (disabled).
+  const auto mp = phantomx::consensus::pool_only_params(phantomx::Network::kMainnet);
+  PHX_EXPECT(!mp.enabled);
+  std::size_t mset = 0;
+  for (bool b : mp.verifier_pubkey_set) if (b) ++mset;
+  PHX_EXPECT(mset == 4);
+  const auto mvp = phantomx::consensus::validate_pool_only_params(mp);
+  PHX_EXPECT(mvp.ok());
+
+  // If owner flips enabled later, params must be valid (majority, unique, complete).
+  phantomx::consensus::PoolOnlyParams enabled = tp;
+  enabled.enabled = true;
+  const auto ev = phantomx::consensus::validate_pool_only_params(enabled);
+  PHX_EXPECT(ev.ok());
+}
