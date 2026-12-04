@@ -35,6 +35,8 @@ Button {
             if (control.variant === "ghost") return control.down ? Theme.withAlpha(Theme.text, 0.10) : (control.hovered ? Theme.withAlpha(Theme.text, 0.06) : "transparent")
             return control.down ? "#30263D" : (control.hovered ? "#352B45" : Theme.surfaceRaised)
         }
+        Behavior on color { enabled: Theme.animationsEnabled; ColorAnimation { duration: Theme.animFast } }
+        Behavior on border.color { enabled: Theme.animationsEnabled; ColorAnimation { duration: Theme.animFast } }
 
         Rectangle {
             anchors.fill: parent

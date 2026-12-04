@@ -4,6 +4,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QTimer>
+#include <QtGlobal>
 
 #include "SplashScreen.hpp"
 #include "WalletBridge.hpp"
@@ -32,6 +33,9 @@ int main(int argc, char* argv[]) {
   QQmlApplicationEngine engine;
   engine.addImportPath(QStringLiteral("qrc:/"));
   engine.rootContext()->setContextProperty("walletBridge", &bridge);
+  // Visual-only: allows disabling UI animations on weak machines (no UI/feature change).
+  const bool uiAnimationsDisabled = qEnvironmentVariableIntValue("PHANTOMX_QT_NO_ANIM") == 1;
+  engine.rootContext()->setContextProperty("uiAnimationsDisabled", uiAnimationsDisabled);
   QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, []() { QCoreApplication::exit(-1); }, Qt::QueuedConnection);
   engine.loadFromModule("PhantomXWallet", "Main");
 
