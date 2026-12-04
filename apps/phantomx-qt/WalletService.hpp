@@ -204,6 +204,7 @@ class WalletService final : public QObject {
   std::atomic<bool> pool_status_refreshing_{false};
   QVariantMap mining_status_cache_;
   qint64 mining_status_cache_ms_ = 0;
+  std::atomic_bool mining_status_refreshing_{false};
   QVariantList tx_history_cache_;
   qint64 tx_history_cache_ms_ = 0;
   bool node_online_ = false;

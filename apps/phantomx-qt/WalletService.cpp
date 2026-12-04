@@ -2010,7 +2010,7 @@ QVariantMap WalletService::stopPoi() {
 
 QVariantMap WalletService::miningStatus() {
   const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
-  if (mining_status_cache_ms_ > 0 && nowMs - mining_status_cache_ms_ < 2000 && !mining_status_cache_.isEmpty()) {
+  if (mining_status_cache_ms_ > 0 && nowMs - mining_status_cache_ms_ < 8000 && !mining_status_cache_.isEmpty()) {
     return mining_status_cache_;
   }
   refreshPoolStatus();
