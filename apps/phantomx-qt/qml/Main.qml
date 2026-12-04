@@ -66,61 +66,35 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 clip: true
 
-                StackLayout {
-                    id: pageStack
+                Loader {
+                    id: pageLoader
                     anchors.fill: parent
-                    currentIndex: window.currentPage
+                    sourceComponent: window.navItems[window.currentPage].component
 
-                    Repeater {
-                        model: window.navItems
-                        delegate: Item {
-                            id: pageSlot
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            property bool loadedOnce: false
-                            // Keep active once loaded so page state is preserved.
-                            property bool shouldLoad: StackLayout.isCurrentItem || loadedOnce
-
-                            Loader {
-                                id: pageLoader
-                                anchors.fill: parent
-                                active: pageSlot.shouldLoad
-                                sourceComponent: modelData.component
-                                asynchronous: false
-                                onLoaded: pageSlot.loadedOnce = true
-
-                                opacity: pageSlot.StackLayout.isCurrentItem ? 1 : 0
-                                transform: Translate {
-                                    id: pageTranslate
-                                    y: pageSlot.StackLayout.isCurrentItem ? 0 : 8
-                                }
-
-                                // Fade/slide in when page becomes current.
-                                Behavior on opacity {
-                                    enabled: Theme.animationsEnabled
-                                    NumberAnimation { duration: Theme.animPage; easing.type: Easing.OutCubic }
-                                }
-                            }
-
-                            // Reset translate on activation for subtle slide-in.
-                            Connections {
-                                target: pageStack
-                                function onCurrentIndexChanged() {
-                                    if (pageSlot.StackLayout.isCurrentItem && pageLoader.item) {
-                                        pageLoader.opacity = 0
-                                        pageTranslate.y = 8
-                                        pageFadeIn.restart()
-                                    }
-                                }
-                            }
-
-                            ParallelAnimation {
-                                id: pageFadeIn
-                                NumberAnimation { target: pageLoader; property: "opacity"; to: 1; duration: Theme.animPage; easing.type: Easing.OutCubic }
-                                NumberAnimation { target: pageTranslate; property: "y"; to: 0; duration: Theme.animPage; easing.type: Easing.OutCubic }
-                            }
+                    // Same baseline behavior: switching sourceComponent destroys the old
+                    // page and creates a new one. Transition animates only the new item.
+                    onLoaded: {
+                        if (!item) return
+                        pageFadeIn.stop()
+                        if (!Theme.animationsEnabled) {
+                            item.opacity = 1
+                            item.transform = []
+                            return
                         }
+                        item.opacity = 0
+                        pageTranslate.y = 8
+                        item.transform = [pageTranslate]
+                        pageFadeIn.restart()
                     }
+                }
+
+                // Applied to the newly loaded item only; old page is not kept alive.
+                Translate { id: pageTranslate; y: 0 }
+
+                ParallelAnimation {
+                    id: pageFadeIn
+                    NumberAnimation { target: pageLoader.item; property: "opacity"; to: 1; duration: Theme.animPage; easing.type: Easing.OutCubic }
+                    NumberAnimation { target: pageTranslate; property: "y"; to: 0; duration: Theme.animPage; easing.type: Easing.OutCubic }
                 }
             }
         }
