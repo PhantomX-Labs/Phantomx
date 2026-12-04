@@ -6394,6 +6394,36 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         // can create a candidate block.
         if (!poolMode) continue;
 
+        // Native auto-renew: keep an already-valid pool session alive while the
+        // daemon/verifier is running, without requiring external manual heartbeat.
+        // Safety: only refresh timestamp; never mint a new cert or bypass verification.
+        if (poolMode) {
+          const auto ttl_ms = static_cast<std::uint64_t>(g_poi_master.sessionHeartbeatSeconds) * 1000ULL;
+          const auto last_ms = g_poi_session_last_ms.load();
+          const bool needs_renew = !poi_session_authorized(now_ms) ||
+                                   (last_ms != 0 && now_ms >= last_ms && (now_ms - last_ms) > ttl_ms / 2);
+          if (needs_renew && g_poi_pool_authorized.load()) {
+            std::string rw, rr, rp, re, rc;
+            std::uint64_t rEpoch = 0;
+            {
+              std::scoped_lock lk(g_poi_session_mu);
+              rw = g_poi_session_worker_id; rr = g_poi_session_reward_address; rp = g_poi_session_pool_reward_address;
+              re = g_poi_session_evidence_hash; rc = g_poi_session_certificate_hash; rEpoch = g_poi_session_epoch.load();
+            }
+            if (!rw.empty() && !rr.empty() && !rp.empty() && !re.empty() && !rc.empty() &&
+                poi_participant_running_for_reward(rr)) {
+              std::string vReason;
+              if (verify_session_certificate(rc, rEpoch, re, rp, vReason)) {
+                g_poi_session_last_ms.store(now_ms);
+                g_poi_pool_authorized.store(true);
+                std::clog << "{\"event\":\"poi_session_auto_renewed\",\"worker\":\"" << rw << "\",\"epoch\":\"" << rEpoch << "\"}" << std::endl;
+              } else {
+                std::clog << "{\"event\":\"poi_session_auto_renew_failed\",\"reason\":\"" << vReason << "\"}" << std::endl;
+              }
+            }
+          }
+        }
+
         const auto active_miners = poi_active_miners(now_sec);
         const auto epoch = poi_epoch(active_miners);
         if (poolMode) {
