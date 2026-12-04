@@ -60,6 +60,18 @@ bool set_recv_timeout(socket_t s, std::uint32_t ms) {
 #endif
 }
 
+bool set_send_timeout(socket_t s, std::uint32_t ms) {
+#ifdef _WIN32
+  DWORD t = ms;
+  return setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&t), sizeof(t)) == 0;
+#else
+  timeval tv{};
+  tv.tv_sec = static_cast<long>(ms / 1000);
+  tv.tv_usec = static_cast<decltype(tv.tv_usec)>((ms % 1000) * 1000);
+  return setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) == 0;
+#endif
+}
+
 std::uint64_t random_nonce() {
   static std::mt19937_64 rng{std::random_device{}()};
   static std::mutex m;
@@ -256,6 +268,7 @@ void P2PNode::accept_loop() {
     peer->last_msg_ns.store(peer->info.connected_at.time_since_epoch().count(), std::memory_order_relaxed);
     peer->window_start = peer->info.connected_at;
     set_recv_timeout(cfd, config_.handshake_timeout_ms);
+    set_send_timeout(cfd, std::min<std::uint32_t>(config_.handshake_timeout_ms, 5000));
     // Publish the peer and assign its worker thread under one lock. Otherwise
     // maintenance/shutdown can remove the peer between add_peer() and thread
     // assignment, leaving a joinable thread outside every tracked collection.
@@ -300,6 +313,7 @@ Result<void> P2PNode::connect(const std::string& host, std::uint16_t port) {
   }
   freeaddrinfo(res);
   set_recv_timeout(fd, config_.handshake_timeout_ms);
+  set_send_timeout(fd, std::min<std::uint32_t>(config_.handshake_timeout_ms, 5000));
 
   auto peer = std::make_shared<PeerConn>();
   peer->id = next_peer_id_.fetch_add(1);
@@ -357,7 +371,10 @@ Result<void> P2PNode::send_message(PeerPtr peer, const Message& msg) {
   auto bytes = encode_message(msg);
   std::scoped_lock lock(peer->send_mu);
   if (!peer->alive.load()) return MakeError(ErrorCode::kIoError, "peer not alive");
-  if (!send_all_bytes(peer->fd, bytes.data(), bytes.size())) return MakeError(ErrorCode::kIoError, "send failed");
+  if (!send_all_bytes(peer->fd, bytes.data(), bytes.size())) {
+    peer->alive.store(false);
+    return MakeError(ErrorCode::kIoError, "send failed");
+  }
   return Result<void>{};
 }
 
@@ -696,6 +713,7 @@ void P2PNode::handle_hello(PeerPtr peer, const HelloMessage& hello) {
   peer->info.nonce = hello.nonce;
   // Handshake timeout must not become an idle-peer timeout.
   (void)set_recv_timeout(peer->fd, 15000);
+  (void)set_send_timeout(peer->fd, 5000);
   peer->info.agent = hello.agent;
   peer->info.listen_port = hello.listen_port != 0 ? hello.listen_port : peer->info.port;
   if (is_banned(peer->info.host, peer->info.listen_port)) { remove_peer(peer->id, "banned"); return; }
