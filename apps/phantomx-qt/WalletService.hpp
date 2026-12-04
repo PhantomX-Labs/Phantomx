@@ -202,6 +202,7 @@ class WalletService final : public QObject {
   QString config_path_;
   QString rpc_error_;
   std::atomic<bool> refresh_in_progress_{false};
+  int rpc_fail_streak_ = 0;
   std::atomic<bool> pool_status_refreshing_{false};
   std::atomic<bool> pool_share_submitting_{false};
   QVariantMap mining_status_cache_;

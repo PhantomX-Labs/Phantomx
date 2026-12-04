@@ -885,12 +885,14 @@ QVariantMap WalletService::refreshNodeStatus() {
       }
       if (r.headerHeight < r.chainHeight) r.headerHeight = r.chainHeight;
 
+      bool balanceOk = accountPubkeys.empty();
       if (r.online) {
         for (const auto& pub : accountPubkeys) {
           std::unordered_map<std::string, std::string> params;
           params["public_key_hex"] = pub.toStdString();
           auto resp = w.call_rpc("getbalance", params);
           if (!resp.ok()) continue;
+          balanceOk = true;
           const auto& rr = resp.value().result;
           uint64_t spendable = 0;
           uint64_t immature = 0;
@@ -902,32 +904,49 @@ QVariantMap WalletService::refreshNodeStatus() {
         }
       }
 
-      QMetaObject::invokeMethod(self.data(), [self, r]() {
+      QMetaObject::invokeMethod(self.data(), [self, r, balanceOk]() {
         if (!self) return;
         self->rpc_error_ = r.rpcError;
         self->resync_required_ = r.resyncRequired;
         self->checkpoint_state_ = r.checkpointState;
         self->resync_reason_ = r.resyncReason;
-        self->node_online_ = r.online;
-        self->chain_height_ = r.chainHeight;
-        self->connection_count_ = r.connectionCount;
-        self->spendable_balance_atoms_ = r.spendableBalance;
-        self->immature_balance_atoms_ = r.immatureBalance;
-        self->balance_atoms_ = r.spendableBalance + r.immatureBalance;
-        self->header_height_ = r.headerHeight;
-        if (r.lastNodeBlockMs > 0) self->last_node_block_ms_ = r.lastNodeBlockMs;
-        self->using_local_data_ = false;
-        self->data_source_note_.clear();
-        self->local_tx_history_.clear();
 
-        if (!self->node_online_) {
-          self->loadLocalChainFallback();
-        } else {
+        if (r.online) {
+          self->rpc_fail_streak_ = 0;
+          self->node_online_ = true;
+          self->chain_height_ = r.chainHeight;
+          self->connection_count_ = r.connectionCount;
+          self->header_height_ = r.headerHeight;
+          if (r.lastNodeBlockMs > 0) self->last_node_block_ms_ = r.lastNodeBlockMs;
+          if (balanceOk) {
+            self->spendable_balance_atoms_ = r.spendableBalance;
+            self->immature_balance_atoms_ = r.immatureBalance;
+            self->balance_atoms_ = r.spendableBalance + r.immatureBalance;
+          }
+          self->using_local_data_ = false;
+          self->data_source_note_.clear();
+          self->local_tx_history_.clear();
           self->updateSyncEstimate();
           self->updateWalletScanEstimate();
+          self->maybeAutoSweep();
+        } else {
+          // Debounce transient RPC failures to avoid red/yellow flicker and balance reset.
+          ++self->rpc_fail_streak_;
+          if (self->rpc_fail_streak_ >= 3 || !self->node_online_) {
+            self->node_online_ = false;
+            self->chain_height_ = r.chainHeight;
+            self->connection_count_ = r.connectionCount;
+            self->header_height_ = r.headerHeight;
+            if (balanceOk) {
+              self->spendable_balance_atoms_ = r.spendableBalance;
+              self->immature_balance_atoms_ = r.immatureBalance;
+              self->balance_atoms_ = r.spendableBalance + r.immatureBalance;
+            }
+            self->loadLocalChainFallback();
+          }
+          // else keep previous online/balances/heights on transient failure
         }
 
-        if (self->node_online_) self->maybeAutoSweep();
         self->refresh_in_progress_.store(false);
         emit self->rpcStatusChanged();
         emit self->walletChanged();
@@ -2289,11 +2308,17 @@ QVariantMap WalletService::miningStatus() {
         if (!self) return;
         {
           std::lock_guard<std::mutex> lk(self->poi_info_mu_);
-          self->cached_poi_info_ = res;
-          self->cached_poi_info_ok_ = ok;
+          if (ok) {
+            self->cached_poi_info_ = res;
+            self->cached_poi_info_ok_ = true;
+          } else if (!self->cached_poi_info_ok_) {
+            self->cached_poi_info_.clear();
+            self->cached_poi_info_ok_ = false;
+          }
+          // on transient failure keep last good cache
         }
         self->mining_status_refreshing_.store(false);
-        self->mining_status_cache_ms_ = 0; // force rebuild on next call
+        if (ok) self->mining_status_cache_ms_ = 0; // rebuild with fresh data
       }, Qt::QueuedConnection);
     }).detach();
   }
