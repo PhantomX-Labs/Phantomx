@@ -22,18 +22,18 @@ Button {
         border.color: {
             if (!control.enabled) return Theme.borderSubtle
             if (control.variant === "primary") return control.down ? Theme.accentPressed : (control.hovered ? Theme.accentHover : Theme.accent)
-            if (control.variant === "danger") return "#713044"
+            if (control.variant === "danger") return Theme.withAlpha(Theme.error, 0.35)
             if (control.variant === "outline") return Theme.accent
             if (control.variant === "ghost") return "transparent"
-            return "#493A60"
+            return Theme.borderStrong
         }
         color: {
             if (!control.enabled) return Theme.surfaceRaised
             if (control.variant === "primary") return control.down ? Theme.accentPressed : (control.hovered ? Theme.accentHover : Theme.accent)
-            if (control.variant === "danger") return control.down ? "#331923" : (control.hovered ? "#44232F" : "#3A1E29")
+            if (control.variant === "danger") return control.down ? Theme.withAlpha(Theme.error, 0.20) : (control.hovered ? Theme.withAlpha(Theme.error, 0.24) : Theme.withAlpha(Theme.error, 0.14))
             if (control.variant === "outline") return control.down ? Theme.withAlpha(Theme.accent, 0.18) : (control.hovered ? Theme.withAlpha(Theme.accent, 0.12) : "transparent")
             if (control.variant === "ghost") return control.down ? Theme.withAlpha(Theme.text, 0.10) : (control.hovered ? Theme.withAlpha(Theme.text, 0.06) : "transparent")
-            return control.down ? "#30263D" : (control.hovered ? "#352B45" : Theme.surfaceRaised)
+            return control.down ? Theme.withAlpha(Theme.accent, 0.18) : (control.hovered ? Theme.withAlpha(Theme.accent, 0.12) : Theme.surfaceRaised)
         }
         Behavior on color { enabled: Theme.animationsEnabled; ColorAnimation { duration: Theme.animFast } }
         Behavior on border.color { enabled: Theme.animationsEnabled; ColorAnimation { duration: Theme.animFast } }
@@ -59,10 +59,10 @@ Button {
             text: control.text
             color: {
                 if (!control.enabled) return Theme.textDisabled
-                if (control.variant === "primary") return "#FFFFFF"
-                if (control.variant === "danger") return "#FF7189"
-                if (control.variant === "outline") return "#B98AFF"
-                return "#E9E2F5"
+                if (control.variant === "primary") return Theme.text
+                if (control.variant === "danger") return Theme.error
+                if (control.variant === "outline") return Theme.accentHover
+                return Theme.text
             }
             font.pixelSize: Theme.fontBody
             font.weight: Theme.weightDemi

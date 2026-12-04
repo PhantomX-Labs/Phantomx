@@ -113,7 +113,7 @@ Rectangle {
                         border.color: Theme.withAlpha(Theme.accent, 0.18)
 
                         property string iconName: modelData.icon || ""
-                        property string iconColor: root.currentIndex === index ? Theme.accentHover : (mouse.containsMouse ? "#C9B3FF" : Theme.textMuted)
+                        property string iconColor: root.currentIndex === index ? Theme.accentHover : (mouse.containsMouse ? Theme.text : Theme.textMuted)
                         property string labelColor: root.currentIndex === index ? Theme.text : (mouse.containsMouse ? Theme.text : Theme.textMuted)
 
                         function iconPath(name) {

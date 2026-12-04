@@ -21,7 +21,7 @@ Popup {
     width: Math.min(480, Overlay.overlay ? Overlay.overlay.width - Theme.spacing32 * 2 : 480)
 
     Overlay.modal: Rectangle {
-        color: Theme.withAlpha("#000000", Theme.opacityScrim)
+        color: Qt.rgba(0, 0, 0, Theme.opacityScrim)
     }
 
     background: Rectangle {

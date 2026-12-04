@@ -151,7 +151,7 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 5
                 radius: 3
-                color: "#373043"
+                color: Theme.border
                 Rectangle {
                     width: root.progressValid ? parent.width * Math.max(0, Math.min(1, root.progressValue)) : 0
                     height: parent.height
