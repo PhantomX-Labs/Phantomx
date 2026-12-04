@@ -1353,7 +1353,13 @@ QVariantMap WalletService::submitPoolShare() {
     };
     auto fail = [&](const QString& status, const QString& err, bool unauth = false) {
       finish([status, err, unauth](WalletService& s) {
-        s.pool_status_ = status;
+        // Keep last known good status on transient failures to avoid UI flicker/reset.
+        if (s.pool_status_ == QStringLiteral("Session authorized") ||
+            s.pool_status_ == QStringLiteral("Registered")) {
+          // keep status, only record error
+        } else {
+          s.pool_status_ = status;
+        }
         s.pool_last_error_ = err;
         if (unauth) {
           s.pool_session_authorized_ = false;
@@ -1368,7 +1374,7 @@ QVariantMap WalletService::submitPoolShare() {
     w.set_rpc_token(tok.toStdString());
 
     auto info = w.call_rpc("getpoiinfo", {});
-    if (!info.ok()) { fail(QStringLiteral("PoI RPC unavailable"), errText(info.error())); return; }
+    if (!info.ok()) { fail(QStringLiteral("PoI RPC unavailable"), errText(info.error()), false); return; }
     const auto& r = info.value().result;
     auto field = [&r](const char* key) -> QString {
       const auto it = r.find(key);
@@ -1448,7 +1454,7 @@ QVariantMap WalletService::submitPoolShare() {
       reply->deleteLater();
     }
 
-    if (!httpOk) { fail(QStringLiteral("Submit failed"), httpErr, true); return; }
+    if (!httpOk) { fail(QStringLiteral("Submit failed"), httpErr, false); return; }
 
     // Authorize session via RPC in background
     const QString token = responseBody.value(QStringLiteral("session_token")).toString().trimmed();
