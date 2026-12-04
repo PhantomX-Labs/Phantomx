@@ -7,13 +7,11 @@ import "../components"
 Item {
     id: page
 
-    Flickable {
+    SmoothFlickable {
         anchors.fill: parent
         contentWidth: width
         contentHeight: Math.max(parent.height, content.implicitHeight + Theme.pageMargin * 2)
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: StyledScrollBar { }
+        ScrollBar.vertical: StyledScrollBar { policy: ScrollBar.AsNeeded }
 
         Item {
             id: content
