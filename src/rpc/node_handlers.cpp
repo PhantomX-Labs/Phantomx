@@ -666,7 +666,12 @@ std::uint64_t poi_configured_target_block_interval_ms(double avg_score, std::uin
       1000ULL, g_poi_master.targetBlockIntervalSeconds * 1000ULL);
   std::uint64_t min_ms = std::max<std::uint64_t>(250ULL, g_poi_master.minBlockIntervalMs);
   std::uint64_t max_ms = std::max<std::uint64_t>(min_ms, g_poi_master.maxBlockIntervalMs);
-  return phantomx::poi::poi_target_block_interval_ms(base_ms, avg_score, epoch, min_ms, max_ms);
+  auto v = phantomx::poi::poi_target_block_interval_ms(base_ms, avg_score, epoch, min_ms, max_ms);
+  // Hard testnet/regtest production bounds for stable block cadence.
+  if (g_poi_master.network != Network::kMainnet) {
+    v = std::clamp<std::uint64_t>(v, 6000ULL, 15000ULL);
+  }
+  return v;
 }
 
 double poi_relay_ratio(network::P2PNode* p2p) {
