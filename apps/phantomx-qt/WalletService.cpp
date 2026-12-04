@@ -865,6 +865,26 @@ QVariantMap WalletService::refreshNodeStatus() {
       r.connectionCount = c.ok() ? c.value() : 0;
       if (!h.ok()) r.rpcError = errText(h.error());
 
+      r.headerHeight = r.chainHeight;
+      auto bc = w.call_rpc("getblockchaininfo", {});
+      if (bc.ok()) {
+        r.online = true;
+        r.rpcError.clear();
+        const auto& rr = bc.value().result;
+        try {
+          if (auto it = rr.find("headers"); it != rr.end()) r.headerHeight = static_cast<uint32_t>(std::stoul(it->second));
+          if (auto it = rr.find("blocks"); it != rr.end()) r.chainHeight = std::max(r.chainHeight, static_cast<uint32_t>(std::stoul(it->second)));
+          if (auto it = rr.find("blocktime"); it != rr.end()) {
+            const auto seconds = std::stoull(it->second);
+            if (seconds > 0) r.lastNodeBlockMs = static_cast<qint64>(seconds) * 1000;
+          }
+          if (auto it = rr.find("resync_required"); it != rr.end()) r.resyncRequired = it->second == "true";
+          if (auto it = rr.find("assumeutxo_state"); it != rr.end()) r.checkpointState = QString::fromStdString(it->second);
+          if (auto it = rr.find("assumeutxo_reason"); it != rr.end()) r.resyncReason = QString::fromStdString(it->second);
+        } catch (...) {}
+      }
+      if (r.headerHeight < r.chainHeight) r.headerHeight = r.chainHeight;
+
       if (r.online) {
         for (const auto& pub : accountPubkeys) {
           std::unordered_map<std::string, std::string> params;
@@ -881,24 +901,6 @@ QVariantMap WalletService::refreshNodeStatus() {
           r.immatureBalance += immature;
         }
       }
-
-      r.headerHeight = r.chainHeight;
-      auto bc = w.call_rpc("getblockchaininfo", {});
-      if (bc.ok()) {
-        const auto& rr = bc.value().result;
-        try {
-          if (auto it = rr.find("headers"); it != rr.end()) r.headerHeight = static_cast<uint32_t>(std::stoul(it->second));
-          if (auto it = rr.find("blocks"); it != rr.end()) r.chainHeight = std::max(r.chainHeight, static_cast<uint32_t>(std::stoul(it->second)));
-          if (auto it = rr.find("blocktime"); it != rr.end()) {
-            const auto seconds = std::stoull(it->second);
-            if (seconds > 0) r.lastNodeBlockMs = static_cast<qint64>(seconds) * 1000;
-          }
-          if (auto it = rr.find("resync_required"); it != rr.end()) r.resyncRequired = it->second == "true";
-          if (auto it = rr.find("assumeutxo_state"); it != rr.end()) r.checkpointState = QString::fromStdString(it->second);
-          if (auto it = rr.find("assumeutxo_reason"); it != rr.end()) r.resyncReason = QString::fromStdString(it->second);
-        } catch (...) {}
-      }
-      if (r.headerHeight < r.chainHeight) r.headerHeight = r.chainHeight;
 
       QMetaObject::invokeMethod(self.data(), [self, r]() {
         if (!self) return;
