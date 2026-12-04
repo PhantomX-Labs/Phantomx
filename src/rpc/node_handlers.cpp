@@ -1966,6 +1966,25 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       json_object_set_new(root, "participants", participants);
       json_object_set_new(root, "blocks", blocks);
       json_object_set_new(root, "identity_bindings", idbind);
+      // Persist pool session for auto-recovery across daemon restart (cert still verified on load).
+      json_t* sess = json_object();
+      {
+        std::scoped_lock slk(g_poi_session_mu);
+        json_object_set_new(sess, "authorized", g_poi_pool_authorized.load() ? json_true() : json_false());
+        json_object_set_new(sess, "worker_id", json_string(g_poi_session_worker_id.c_str()));
+        json_object_set_new(sess, "reward_address", json_string(g_poi_session_reward_address.c_str()));
+        json_object_set_new(sess, "pool_reward_address", json_string(g_poi_session_pool_reward_address.c_str()));
+        json_object_set_new(sess, "evidence_hash", json_string(g_poi_session_evidence_hash.c_str()));
+        json_object_set_new(sess, "certificate_hash", json_string(g_poi_session_certificate_hash.c_str()));
+        json_object_set_new(sess, "epoch", json_integer(static_cast<json_int_t>(g_poi_session_epoch.load())));
+        json_object_set_new(sess, "last_ms", json_integer(static_cast<json_int_t>(g_poi_session_last_ms.load())));
+        json_object_set_new(sess, "units_milli", json_integer(static_cast<json_int_t>(g_poi_session_units_milli.load())));
+        json_object_set_new(sess, "poi_rate", json_real(g_poi_session_poi_rate.load()));
+        json_object_set_new(sess, "share_rate", json_real(g_poi_session_share_rate.load()));
+        json_object_set_new(sess, "network_rate", json_real(g_poi_session_network_rate.load()));
+        json_object_set_new(sess, "network_target", json_real(g_poi_session_network_target.load()));
+      }
+      json_object_set_new(root, "session", sess);
     }
     char* text = json_dumps(root, JSON_COMPACT);
     json_decref(root);
@@ -2088,6 +2107,29 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
           g_poi_finalized_height.store(bfx.height);
           g_poi_finalized_hash = bfx.block_hash;
         }
+      }
+      // Restore session metadata; authorization is re-validated later when verifier is available.
+      json_t* sess = json_object_get(root, "session");
+      if (sess && json_is_object(sess)) {
+        std::scoped_lock slk(g_poi_session_mu);
+        g_poi_pool_authorized.store(false);
+        g_poi_session_last_ms.store(0);
+        const char* sw = json_string_value(json_object_get(sess, "worker_id"));
+        const char* sr = json_string_value(json_object_get(sess, "reward_address"));
+        const char* sp = json_string_value(json_object_get(sess, "pool_reward_address"));
+        const char* se = json_string_value(json_object_get(sess, "evidence_hash"));
+        const char* sc = json_string_value(json_object_get(sess, "certificate_hash"));
+        if (sw) g_poi_session_worker_id = sw;
+        if (sr) g_poi_session_reward_address = sr;
+        if (sp) g_poi_session_pool_reward_address = sp;
+        if (se) g_poi_session_evidence_hash = se;
+        if (sc) g_poi_session_certificate_hash = sc;
+        g_poi_session_epoch.store(static_cast<std::uint64_t>(json_integer_value(json_object_get(sess, "epoch"))));
+        g_poi_session_units_milli.store(static_cast<std::uint64_t>(json_integer_value(json_object_get(sess, "units_milli"))));
+        g_poi_session_poi_rate.store(json_is_number(json_object_get(sess, "poi_rate")) ? json_number_value(json_object_get(sess, "poi_rate")) : 0.0);
+        g_poi_session_share_rate.store(json_is_number(json_object_get(sess, "share_rate")) ? json_number_value(json_object_get(sess, "share_rate")) : 0.0);
+        g_poi_session_network_rate.store(json_is_number(json_object_get(sess, "network_rate")) ? json_number_value(json_object_get(sess, "network_rate")) : 0.0);
+        g_poi_session_network_target.store(json_is_number(json_object_get(sess, "network_target")) ? json_number_value(json_object_get(sess, "network_target")) : 0.0);
       }
     }
     json_decref(root);
@@ -3292,6 +3334,30 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
     return true;
   };
+
+  // Restore persisted pool session across daemon restart (native auto-recovery).
+  if (g_poi_master.requireActivePoolSession && g_poi_master.poolAuthorizedProduction) {
+    std::string sw, sr, sp, se, sc;
+    std::uint64_t sepoch = 0;
+    {
+      std::scoped_lock slk(g_poi_session_mu);
+      sw = g_poi_session_worker_id; sr = g_poi_session_reward_address; sp = g_poi_session_pool_reward_address;
+      se = g_poi_session_evidence_hash; sc = g_poi_session_certificate_hash; sepoch = g_poi_session_epoch.load();
+    }
+    if (!sw.empty() && !sr.empty() && !sp.empty() && !se.empty() && !sc.empty()) {
+      std::string vReason;
+      if (verify_session_certificate(sc, sepoch, se, sp, vReason)) {
+        std::scoped_lock slk(g_poi_session_mu);
+        g_poi_pool_authorized.store(true);
+        g_poi_session_last_ms.store(static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count()));
+        std::clog << "{\"event\":\"poi_session_restored\",\"worker\":\"" << sw << "\",\"epoch\":\"" << sepoch << "\"}" << std::endl;
+      } else {
+        std::clog << "{\"event\":\"poi_session_restore_failed\",\"reason\":\"" << vReason << "\"}" << std::endl;
+      }
+    }
+  }
 
   // I5: choose the pool/certificate for this height from canonical,
   // verifier-signed certificates only. A live session may only produce when
@@ -5048,7 +5114,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     r["score_formula"] = "100*(0.30*bw+0.20*lat+0.25*uptime+0.15*relay+0.10*network); bw=B/(B+500Mbps), lat=1/(1+L/100ms), uptime=verified_online/window, missing components reweighted and never treated as perfect";
     return ok(req.id, std::move(r));
   });
-  server.register_method("poi_session_heartbeat", [chainp, mempoolp, poolp, aggp, verify_session_certificate, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok](const RpcRequest& req) {
+  server.register_method("poi_session_heartbeat", [chainp, mempoolp, poolp, aggp, verify_session_certificate, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok, save_poi_state](const RpcRequest& req) {
     if (!g_poi_master.requireActivePoolSession) {
       return ok(req.id, {{"status", "not_required"}});
     }
@@ -5190,6 +5256,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         g_poi_running.store(true);
       }
     }
+    (void)save_poi_state();
     return ok(req.id, {{"status", "authorized"}, {"worker_id", workerId}, {"epoch", std::to_string(epoch)},
                        {"reward_address", reward}, {"pool_reward_address", poolReward},
                        {"pool_reward_source", "verifier_attested_certificate"},
@@ -6416,6 +6483,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
               if (verify_session_certificate(rc, rEpoch, re, rp, vReason)) {
                 g_poi_session_last_ms.store(now_ms);
                 g_poi_pool_authorized.store(true);
+                (void)save_poi_attestations();
                 std::clog << "{\"event\":\"poi_session_auto_renewed\",\"worker\":\"" << rw << "\",\"epoch\":\"" << rEpoch << "\"}" << std::endl;
               } else {
                 std::clog << "{\"event\":\"poi_session_auto_renew_failed\",\"reason\":\"" << vReason << "\"}" << std::endl;
