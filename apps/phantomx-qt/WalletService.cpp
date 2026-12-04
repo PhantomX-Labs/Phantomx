@@ -984,28 +984,54 @@ QVariantMap WalletService::sendToAddress(const QString& destination, quint64 amo
 QVariantList WalletService::transactionHistory() {
   if (!node_online_ && using_local_data_) return local_tx_history_;
   const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
-  if (tx_history_cache_ms_ > 0 && nowMs - tx_history_cache_ms_ < 5000) return tx_history_cache_;
-  QVariantList list;
-  auto h = wallet_.history();
-  if (!h.ok()) {
-    if (!node_online_ && !local_tx_history_.isEmpty()) return local_tx_history_;
-    return tx_history_cache_.isEmpty() ? list : tx_history_cache_;
+  const bool stale = !(tx_history_cache_ms_ > 0 && nowMs - tx_history_cache_ms_ < 5000);
+  if (stale) {
+    bool expected = false;
+    if (tx_history_refreshing_.compare_exchange_strong(expected, true)) {
+      QPointer<WalletService> self(this);
+      const QString nodeRpc = node_rpc_;
+      const QString rpcToken = rpc_token_;
+      const QString network = network_;
+      std::thread([self, nodeRpc, rpcToken, network]() {
+        QVariantList list;
+        bool ok = false;
+        try {
+          phantomx::wallet::Wallet w({}, nodeRpc.toStdString());
+          w.set_network(network.toStdString());
+          w.set_rpc_token(rpcToken.toStdString());
+          auto h = w.history();
+          ok = h.ok();
+          if (ok) {
+            for (const auto& tx : h.value()) {
+              QVariantMap m;
+              m["txid"] = toQString(tx.txid);
+              m["vout"] = tx.vout;
+              m["amount_atoms"] = static_cast<qulonglong>(tx.amount_atoms);
+              m["fee_atoms"] = static_cast<qulonglong>(tx.fee_atoms);
+              m["height"] = tx.height;
+              m["spent"] = tx.spent;
+              m["in_mempool"] = tx.in_mempool;
+              m["account"] = toQString(tx.account);
+              list.push_back(m);
+            }
+          }
+        } catch (...) {
+          ok = false;
+        }
+        QMetaObject::invokeMethod(self.data(), [self, list = std::move(list), ok]() {
+          if (!self) return;
+          self->tx_history_refreshing_.store(false);
+          if (ok) {
+            self->tx_history_cache_ = list;
+            self->tx_history_cache_ms_ = QDateTime::currentMSecsSinceEpoch();
+            emit self->walletChanged();
+          }
+          // On failure keep previous cache; a later refresh will retry.
+        }, Qt::QueuedConnection);
+      }).detach();
+    }
   }
-  for (const auto& tx : h.value()) {
-    QVariantMap m;
-    m["txid"] = toQString(tx.txid);
-    m["vout"] = tx.vout;
-    m["amount_atoms"] = static_cast<qulonglong>(tx.amount_atoms);
-    m["fee_atoms"] = static_cast<qulonglong>(tx.fee_atoms);
-    m["height"] = tx.height;
-    m["spent"] = tx.spent;
-    m["in_mempool"] = tx.in_mempool;
-    m["account"] = toQString(tx.account);
-    list.push_back(m);
-  }
-  tx_history_cache_ = list;
-  tx_history_cache_ms_ = nowMs;
-  return list;
+  return tx_history_cache_;
 }
 
 void WalletService::setMiningSettings(const MiningSettings& settings) {
@@ -2472,28 +2498,62 @@ void WalletService::maybeAutoSweep() {
 }
 
 QVariantList WalletService::getPeerInfo() {
-  QVariantList out;
-  auto r = nodeCall("getpeerinfo");
-  if (!r.ok() || !r.value().ok) return out;
-  const auto& res = r.value().result;
-  const auto it = res.find("peers_json");
-  if (it == res.end()) return out;
-  QJsonParseError pe;
-  const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(it->second), &pe);
-  if (pe.error != QJsonParseError::NoError || !doc.isArray()) return out;
-  const QJsonArray arr = doc.array();
-  for (const auto& v : arr) {
-    if (!v.isObject()) continue;
-    const QJsonObject o = v.toObject();
-    QVariantMap m;
-    m["id"] = o.value("id").toVariant();
-    m["host"] = o.value("host").toString();
-    m["port"] = o.value("port").toInt();
-    m["inbound"] = o.value("inbound").toBool();
-    m["state"] = o.value("state").toInt();
-    out.push_back(m);
+  const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+  const bool stale = !(peer_info_cache_ms_ > 0 && nowMs - peer_info_cache_ms_ < 3000);
+  if (stale) {
+    bool expected = false;
+    if (peer_info_refreshing_.compare_exchange_strong(expected, true)) {
+      QPointer<WalletService> self(this);
+      const QString nodeRpc = node_rpc_;
+      const QString rpcToken = rpc_token_;
+      const QString network = network_;
+      std::thread([self, nodeRpc, rpcToken, network]() {
+        QVariantList list;
+        bool ok = false;
+        try {
+          phantomx::wallet::Wallet w({}, nodeRpc.toStdString());
+          w.set_network(network.toStdString());
+          w.set_rpc_token(rpcToken.toStdString());
+          auto r = w.call_rpc("getpeerinfo", {});
+          ok = r.ok() && r.value().ok;
+          if (ok) {
+            const auto& res = r.value().result;
+            const auto it = res.find("peers_json");
+            if (it != res.end()) {
+              QJsonParseError pe;
+              const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(it->second), &pe);
+              if (pe.error == QJsonParseError::NoError && doc.isArray()) {
+                const QJsonArray arr = doc.array();
+                for (const auto& v : arr) {
+                  if (!v.isObject()) continue;
+                  const QJsonObject o = v.toObject();
+                  QVariantMap m;
+                  m["id"] = o.value("id").toVariant();
+                  m["host"] = o.value("host").toString();
+                  m["port"] = o.value("port").toInt();
+                  m["inbound"] = o.value("inbound").toBool();
+                  m["state"] = o.value("state").toInt();
+                  list.push_back(m);
+                }
+              }
+            }
+          }
+        } catch (...) {
+          ok = false;
+        }
+        QMetaObject::invokeMethod(self.data(), [self, list = std::move(list), ok]() {
+          if (!self) return;
+          self->peer_info_refreshing_.store(false);
+          if (ok) {
+            self->peer_info_cache_ = list;
+            self->peer_info_cache_ms_ = QDateTime::currentMSecsSinceEpoch();
+            emit self->rpcStatusChanged();
+          }
+        }, Qt::QueuedConnection);
+      }).detach();
+    }
   }
-  return out;
+  return peer_info_cache_;
 }
 
 QVariantMap WalletService::rpcCall(const QString& method, const QVariantMap& params) {
