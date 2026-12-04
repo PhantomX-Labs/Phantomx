@@ -132,11 +132,11 @@ PoolOnlyParams pool_only_params(Network network) {
       }
     }
   } else if (network == Network::kTestnet) {
-    p.enabled = false; // TODO(owner): confirm and flip to true when ready (planned activation height 24000)
+    p.enabled = true;
     p.activation_height = 24000;
   } else {
     p.enabled = false;
-    p.activation_height = 0; // TODO(owner): set mainnet activation height
+    p.activation_height = 0; // mainnet remains disabled until owner sets activation
   }
   // 4 verifier pubkeys (Ed25519, 3-of-4) provided by owner. Keep disabled until activation.
   if (network == Network::kTestnet || network == Network::kMainnet) {
