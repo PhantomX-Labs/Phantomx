@@ -466,10 +466,10 @@ PHX_TEST(pool_only_apply_block_end_to_end_self_contained) {
 }
 
 PHX_TEST(pool_only_owner_verifier_params_configured) {
-  // Owner-provided 4 pubkeys (testnet planned activation height 240000). Disabled by default => safe.
+  // Owner-provided 4 pubkeys (testnet planned activation height 24000). Disabled by default => safe.
   const auto tp = phantomx::consensus::pool_only_params(phantomx::Network::kTestnet);
   PHX_EXPECT(!tp.enabled);
-  PHX_EXPECT(tp.activation_height == 240000);
+  PHX_EXPECT(tp.activation_height == 24000);
   std::size_t set_count = 0;
   for (bool b : tp.verifier_pubkey_set) if (b) ++set_count;
   PHX_EXPECT(set_count == 4);

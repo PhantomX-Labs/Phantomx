@@ -132,8 +132,8 @@ PoolOnlyParams pool_only_params(Network network) {
       }
     }
   } else if (network == Network::kTestnet) {
-    p.enabled = false; // TODO(owner): confirm and flip to true when ready (planned activation height 240000)
-    p.activation_height = 240000;
+    p.enabled = false; // TODO(owner): confirm and flip to true when ready (planned activation height 24000)
+    p.activation_height = 24000;
   } else {
     p.enabled = false;
     p.activation_height = 0; // TODO(owner): set mainnet activation height
