@@ -3112,6 +3112,30 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
           sigs = phantomx::consensus::sign_block_attestation_with_test_signers(c, pop.bits, pop.threshold);
           phantomx::consensus::clear_pool_only_test_signers();
         }
+        // Local regtest: signer seeds from env (comma-separated 32-byte hex). Not for testnet/mainnet.
+        const char* senv = std::getenv("PHX_POOL_ONLY_REGTEST_SIGNER_SEEDS");
+        if (sigs.size() < pop.threshold && senv && *senv) {
+          std::vector<std::array<std::uint8_t,32>> seeds;
+          std::string ss(senv);
+          std::size_t start = 0;
+          while (start <= ss.size()) {
+            auto comma = ss.find(',', start);
+            std::string item = (comma == std::string::npos) ? ss.substr(start) : ss.substr(start, comma - start);
+            while (!item.empty() && (item.front()==' '||item.front()=='\n'||item.front()=='\t')) item.erase(item.begin());
+            while (!item.empty() && (item.back()==' '||item.back()=='\n'||item.back()=='\t')) item.pop_back();
+            std::vector<std::uint8_t> bytes;
+            if (!item.empty() && phantomx::from_hex(item, bytes) && bytes.size() == 32) {
+              std::array<std::uint8_t,32> a{}; std::copy(bytes.begin(), bytes.end(), a.begin()); seeds.push_back(a);
+            }
+            if (comma == std::string::npos) break;
+            start = comma + 1;
+          }
+          if (!seeds.empty()) {
+            phantomx::consensus::set_pool_only_test_signers(seeds);
+            sigs = phantomx::consensus::sign_block_attestation_with_test_signers(c, pop.bits, pop.threshold);
+            phantomx::consensus::clear_pool_only_test_signers();
+          }
+        }
       }
       if (sigs.size() < pop.threshold) {
         return MakeError(ErrorCode::kConfigError, "pool-only: insufficient verifier signatures for block commitment");

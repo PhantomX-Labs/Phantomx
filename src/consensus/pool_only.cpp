@@ -103,6 +103,34 @@ PoolOnlyParams pool_only_params(Network network) {
   if (network == Network::kRegtest) {
     p.enabled = false;
     p.activation_height = 0;
+    // Local/regtest-only activation override for end-to-end testing.
+    if (const char* env = std::getenv("PHX_POOL_ONLY_REGTEST_ACTIVATION_HEIGHT")) {
+      try {
+        const auto h = static_cast<std::uint64_t>(std::stoull(std::string(env)));
+        const char* en = std::getenv("PHX_POOL_ONLY_REGTEST_ENABLED");
+        p.enabled = (en && std::string(en) == "1");
+        p.activation_height = h;
+      } catch (...) {}
+    }
+    // Local/regtest-only verifier pubkeys (hex, comma-separated). Not for mainnet/testnet.
+    if (const char* venv = std::getenv("PHX_POOL_ONLY_REGTEST_VERIFIER_PUBKEYS")) {
+      std::string vs(venv);
+      std::size_t idx = 0;
+      std::size_t start = 0;
+      while (start <= vs.size() && idx < p.verifier_pubkeys.size()) {
+        auto comma = vs.find(',', start);
+        std::string item = (comma == std::string::npos) ? vs.substr(start) : vs.substr(start, comma - start);
+        // trim spaces
+        while (!item.empty() && (item.front()==' '||item.front()=='\n'||item.front()=='\t')) item.erase(item.begin());
+        while (!item.empty() && (item.back()==' '||item.back()=='\n'||item.back()=='\t')) item.pop_back();
+        if (!item.empty()) {
+          auto pk = parse_hex_fixed<32>(item);
+          if (pk.ok()) { p.verifier_pubkeys[idx] = pk.value(); p.verifier_pubkey_set[idx] = true; ++idx; }
+        }
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+      }
+    }
   } else if (network == Network::kTestnet) {
     p.enabled = false; // TODO(owner): set activation_height = current_testnet_height + 20000
     p.activation_height = 0;
