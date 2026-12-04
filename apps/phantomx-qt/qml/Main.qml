@@ -23,6 +23,7 @@ ApplicationWindow {
         { label: qsTr("Receive"), icon: "receive", component: receiveComp },
         { label: qsTr("Transactions"), icon: "transactions", component: transactionsComp },
         { label: qsTr("PoI"), icon: "poi", tooltip: qsTr("Proof of Internet"), component: poiComp },
+        { label: qsTr("Info"), icon: "info", component: infoComp },
         { label: qsTr("Settings"), icon: "settings", component: settingsComp }
     ]
 
@@ -64,5 +65,6 @@ ApplicationWindow {
     Component { id: receiveComp; ReceivePage {} }
     Component { id: transactionsComp; TransactionsPage {} }
     Component { id: poiComp; PoiPage {} }
+    Component { id: infoComp; InfoPage {} }
     Component { id: settingsComp; SettingsPage {} }
 }

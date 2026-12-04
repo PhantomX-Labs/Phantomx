@@ -109,6 +109,9 @@ class WalletService final : public QObject {
   QVariantMap startPoi();
   QVariantMap stopPoi();
 
+  QVariantList getPeerInfo();
+  QVariantMap rpcCall(const QString& method, const QVariantMap& params = {});
+
  signals:
   void walletChanged();
   void networkChanged();

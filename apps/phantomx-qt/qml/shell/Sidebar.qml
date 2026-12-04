@@ -51,6 +51,7 @@ Rectangle {
                     case "send": return "M12 21V9m0 0 4 4m-4-4-4 4M5 3h14";
                     case "transactions": return "M4 2h16v20l-2-1.5L16 22l-2-1.5L12 22l-2-1.5L8 22l-2-1.5L4 22zM8 7h8M8 11h8M8 15h5";
                     case "poi": return "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zm0 0c2.5 0 4.5-4 4.5-9S14.5 3 12 3m0 18c-2.5 0-4.5-4-4.5-9S9.5 3 12 3M3.6 9h16.8M3.6 15h16.8";
+                    case "info": return "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zm0-6v-4m0-4h.01";
                     case "settings": return "M4 6h16M4 12h16M4 18h16M9 4v4m6 2v4m-8 2v4";
                     default: return "";
                     }

@@ -21,6 +21,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QJsonParseError>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -2468,4 +2469,77 @@ void WalletService::maybeAutoSweep() {
       break; // one sweep per cycle
     }
   }
+}
+
+QVariantList WalletService::getPeerInfo() {
+  QVariantList out;
+  auto r = nodeCall("getpeerinfo");
+  if (!r.ok() || !r.value().ok) return out;
+  const auto& res = r.value().result;
+  const auto it = res.find("peers_json");
+  if (it == res.end()) return out;
+  QJsonParseError pe;
+  const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(it->second), &pe);
+  if (pe.error != QJsonParseError::NoError || !doc.isArray()) return out;
+  const QJsonArray arr = doc.array();
+  for (const auto& v : arr) {
+    if (!v.isObject()) continue;
+    const QJsonObject o = v.toObject();
+    QVariantMap m;
+    m["id"] = o.value("id").toVariant();
+    m["host"] = o.value("host").toString();
+    m["port"] = o.value("port").toInt();
+    m["inbound"] = o.value("inbound").toBool();
+    m["state"] = o.value("state").toInt();
+    out.push_back(m);
+  }
+  return out;
+}
+
+QVariantMap WalletService::rpcCall(const QString& method, const QVariantMap& params) {
+  QVariantMap out;
+  const std::string m = method.trimmed().toStdString();
+  if (m.empty()) {
+    out["ok"] = false;
+    out["error"] = tr("Method is empty.");
+    out["text"] = tr("error: method is empty");
+    return out;
+  }
+  std::unordered_map<std::string, std::string> p;
+  for (auto it = params.constBegin(); it != params.constEnd(); ++it) {
+    p[it.key().toStdString()] = it.value().toString().toStdString();
+  }
+  auto r = nodeCall(m, std::move(p));
+  if (!r.ok()) {
+    out["ok"] = false;
+    out["method"] = method.trimmed();
+    out["error"] = QString::fromStdString(r.error().to_string());
+    out["text"] = QStringLiteral("error: %1").arg(out["error"].toString());
+    return out;
+  }
+  const auto& resp = r.value();
+  out["ok"] = resp.ok;
+  out["method"] = method.trimmed();
+  out["id"] = QString::fromStdString(resp.id);
+  if (!resp.ok) {
+    out["error"] = QString::fromStdString(resp.error_message);
+    out["error_code"] = static_cast<int>(resp.code);
+  }
+  QVariantMap result;
+  for (const auto& kv : resp.result) {
+    result[QString::fromStdString(kv.first)] = QString::fromStdString(kv.second);
+  }
+  out["result"] = result;
+  // A compact text form for console display.
+  QStringList lines;
+  if (!resp.ok) {
+    lines << QStringLiteral("error(%1): %2").arg(static_cast<int>(resp.code)).arg(QString::fromStdString(resp.error_message));
+  } else {
+    for (const auto& kv : resp.result) {
+      lines << QStringLiteral("%1 = %2").arg(QString::fromStdString(kv.first), QString::fromStdString(kv.second));
+    }
+    if (lines.isEmpty()) lines << QStringLiteral("(empty result)");
+  }
+  out["text"] = lines.join("\n");
+  return out;
 }

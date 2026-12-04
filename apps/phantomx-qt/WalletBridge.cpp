@@ -7,6 +7,9 @@
 #include <QFileDialog>
 #include <QGuiApplication>
 #include <QTimer>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
 #include <QtGlobal>
 
 #include "WalletService.hpp"
@@ -552,4 +555,113 @@ void WalletBridge::setAutoSweep(bool enabled) {
   if (!service_) return;
   service_->setAutoSweepToTreasury(enabled);
   emit stateChanged();
+}
+
+QVariantList WalletBridge::getPeerInfo() {
+  if (!service_) return {};
+  return service_->getPeerInfo();
+}
+
+static QVariantMap parseRpcCommand(const QString& command) {
+  QVariantMap out;
+  const QString trimmed = command.trimmed();
+  if (trimmed.isEmpty()) {
+    out["error"] = QStringLiteral("Command is empty.");
+    return out;
+  }
+  // Split method from rest (first whitespace).
+  int i = 0;
+  while (i < trimmed.size() && !trimmed.at(i).isSpace()) ++i;
+  const QString method = trimmed.left(i).trimmed();
+  const QString rest = trimmed.mid(i).trimmed();
+  out["method"] = method;
+  QVariantMap params;
+  if (!rest.isEmpty()) {
+    if (rest.startsWith('{')) {
+      QJsonParseError pe;
+      const QJsonDocument doc = QJsonDocument::fromJson(rest.toUtf8(), &pe);
+      if (pe.error == QJsonParseError::NoError && doc.isObject()) {
+        const QJsonObject obj = doc.object();
+        for (auto it = obj.begin(); it != obj.end(); ++it) {
+          const QJsonValue v = it.value();
+          if (v.isString()) params[it.key()] = v.toString();
+          else if (v.isBool()) params[it.key()] = v.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+          else if (v.isDouble()) {
+            const double d = v.toDouble();
+            const qint64 n = static_cast<qint64>(d);
+            if (static_cast<double>(n) == d) params[it.key()] = QString::number(n);
+            else params[it.key()] = QString::number(d, 'f', 8);
+          } else if (v.isNull()) params[it.key()] = QString();
+          else params[it.key()] = QString::fromUtf8(QJsonDocument(QJsonObject{{it.key(), v}}).toJson(QJsonDocument::Compact));
+        }
+      } else {
+        out["error"] = QStringLiteral("Invalid JSON params: %1").arg(pe.errorString());
+        return out;
+      }
+    } else {
+      // key=value pairs (space separated). Values may be quoted.
+      int p = 0;
+      while (p < rest.size()) {
+        while (p < rest.size() && rest.at(p).isSpace()) ++p;
+        if (p >= rest.size()) break;
+        int eq = -1;
+        int q = p;
+        bool inQuote = false;
+        QChar quoteChar;
+        while (q < rest.size()) {
+          const QChar c = rest.at(q);
+          if (inQuote) {
+            if (c == quoteChar) inQuote = false;
+            ++q;
+            continue;
+          }
+          if (c == '"' || c == '\'') { inQuote = true; quoteChar = c; ++q; continue; }
+          if (c == '=' && eq < 0) { eq = q; ++q; continue; }
+          if (c.isSpace()) break;
+          ++q;
+        }
+        const QString token = rest.mid(p, q - p);
+        if (eq > p) {
+          QString key = rest.mid(p, eq - p).trimmed();
+          QString val = rest.mid(eq + 1, q - (eq + 1)).trimmed();
+          if (val.size() >= 2 && ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith('\'') && val.endsWith('\''))))
+            val = val.mid(1, val.size() - 2);
+          if (!key.isEmpty()) params[key] = val;
+        } else if (!token.trimmed().isEmpty()) {
+          // Single positional arg: pass as common names? No - ambiguous. Return error.
+          out["error"] = QStringLiteral("Invalid parameter '%1'. Use key=value or JSON object.").arg(token.trimmed());
+          return out;
+        }
+        p = q;
+      }
+    }
+  }
+  out["params"] = params;
+  return out;
+}
+
+QVariantMap WalletBridge::executeRpcCommand(const QString& command) {
+  QVariantMap out;
+  if (!service_) {
+    out["ok"] = false;
+    out["error"] = QStringLiteral("Wallet service unavailable.");
+    out["text"] = QStringLiteral("error: wallet service unavailable");
+    return out;
+  }
+  const QVariantMap parsed = parseRpcCommand(command);
+  if (parsed.contains("error")) {
+    out["ok"] = false;
+    out["error"] = parsed.value("error").toString();
+    out["text"] = QStringLiteral("error: %1").arg(out["error"].toString());
+    out["method"] = parsed.value("method").toString();
+    return out;
+  }
+  const QString method = parsed.value("method").toString();
+  const QVariantMap params = parsed.value("params").toMap();
+  QVariantMap res = service_->rpcCall(method, params);
+  // Ensure display text includes method context.
+  const QString text = res.value("text").toString();
+  res["command"] = command.trimmed();
+  if (!text.isEmpty()) res["text"] = text;
+  return res;
 }
