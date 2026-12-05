@@ -1,280 +1,197 @@
-# Decentralized Pools and Verifiers (Design)
+# Decentralized Pools and Verifiers (Design, v7)
 
-Status: design proposal (regtest-first). This document supersedes earlier pool-only notes that assumed fixed verifier pubkeys in chainparams or pool allowlists in config.
+Status: design proposal (regtest-first). Supersedes v6 draft and all earlier fixed-verifier / config-allowlist decisions.
 
 ## 1. Principle
 
-PhantomX is a public chain with no permanent privileged consensus role for any party (including the owner). Anyone may operate a **pool** or a **verifier** by posting a PHX bond. The bond makes open participation safe (anti-sybil and slashable misbehavior).
+PhantomX is a public chain with no permanent privileged consensus role for any party (including the owner). Anyone may operate a **pool** or a **verifier**. The on-chain state is the only source of truth. No admin key, kill switch, or RPC/config may change consensus rules.
 
-The on-chain state is the only source of truth for:
-- active pool registry
-- active verifier registry
-- verifier committee selection
-- block attestation validity
-- pool/worker reward authorization
+## 2. Chainparams (per network; regtest may use small values)
 
-No config file, local allowlist, admin key, kill switch, or RPC may change consensus rules.
+| Param | Testnet/mainnet | Regtest (example) | Notes |
+|---|---:|---:|---|
+| `BOOTSTRAP_END_HEIGHT` | 8000 | 80 | Public verifier registration opens here |
+| `MIN_PUBLIC_VERIFIERS` | 7 | 3 | Target for full public committee |
+| `VERIFIER_BOND` | 12,500 PHX (exact) | 1 PHX | Exact amount, no top-up/partial withdraw |
+| `POOL_BOND` | 0 before 8000, 500 PHX from 8000 | 0 / 1 PHX | Pool bootstrap-friendly |
+| `POOL_BOND_TOPUP_GRACE` | 1000 blocks after 8000 | 20 | Pool registered without bond must top up |
+| `UNBONDING_PERIOD` | 7 days by block time (mainnet 10080, testnet 60480) | 200 | Bond locked during unbonding |
+| `COMMITTEE_SIZE` | 7 seats | 4 | Always fixed seats |
+| `COMMITTEE_QUORUM` | 5-of-7 | 3-of-4 | >2/3 |
+| `SLASH_DOUBLE_SIGN_PCT` | 100% | 100% | Reporter gets 10% |
+| `SLOT_CAP_POOL_PPM` | 700000 (70%) | 700000 | Max pool slot share |
+| `INCENTIVE_RELEASE_RATE` | 0.001% per block (proposed final; owner approval) | 0.1% | From verifier incentive pool balance |
 
-## 2. Terms
+All values are chainparams, not hardcoded.
 
-- **Bootstrap verifier**: genesis verifier identity compiled in chainparams/genesis. Valid only during bootstrap/transition as defined below. No bond.
-- **Public verifier**: verifier registered on-chain with a bond.
-- **Committee**: deterministic verifier subset selected for an epoch.
-- **Pool**: registered block producer/aggregator that collects PoI worker contributions and requests block attestation.
-- **Worker**: PoI device identified by an Ed25519 key (and anti-sybil signals).
+## 3. Phase A: Bootstrap (height 1 .. BOOTSTRAP_END_HEIGHT-1)
 
-## 3. Chainparams (consensus)
+- Blocks are attested by bootstrap verifier identity(s) from genesis/chainparams. **No bond**.
+- Public verifier registration is rejected before `BOOTSTRAP_END_HEIGHT`.
+- Verifier reward (10% subsidy) is paid to bootstrap payout address.
+- Pools may register without bond so the chain can start.
+- Bootstrap double-sign evidence => bootstrap identity is disabled/removed (no bond to slash).
 
-All values are in chainparams (not local config):
+## 4. Public Verifiers (height >= BOOTSTRAP_END_HEIGHT)
 
-| Param | Meaning | Testnet/mainnet | Regtest (fast test) |
-|---|---|---:|---:|
-| `BOOTSTRAP_END_HEIGHT` | first height where public verifier registration opens | 8000 | 80 (configurable) |
-| `MIN_PUBLIC_VERIFIERS` | public verifiers required before bootstrap can retire | owner decision (recommend 7) | 3 |
-| `BOOTSTRAP_HARD_CUTOFF_HEIGHT` | bootstrap verifiers permanently disabled at/after this height | owner decision (recommend 12000) | 120 |
-| `VERIFIER_MIN_BOND_ATOMS` | minimum verifier bond | TBD (recommend >= 10000 PHX) | small |
-| `POOL_MIN_BOND_ATOMS` | minimum pool bond | TBD | small |
-| `VERIFIER_UNBONDING_BLOCKS` | unbonding delay | TBD | small |
-| `POOL_UNBONDING_BLOCKS` | unbonding delay | TBD | small |
-| `VERIFIER_COMMITTEE_SIZE` | committee size | 7 (example) | 4-7 |
-| `VERIFIER_MAX_BOND_WEIGHT_CAP` | cap per verifier for committee weighting | TBD | TBD |
-| `POOL_MAX_SLOT_SHARE_PPM` | max slot share per pool | 700000 (70%) | 700000 |
-| `EPOCH_LENGTH_BLOCKS` | epoch length | TBD | small |
+### 4.1 Registration
 
-Notes:
-- `MIN_PUBLIC_VERIFIERS` and `BOOTSTRAP_HARD_CUTOFF_HEIGHT` must be finalized before testnet activation.
-- Regtest uses small values so phase transitions are testable quickly.
+`VerifierRegister { verifier_pubkey_ed25519, bond_address, payout_address }` + bond exactly `VERIFIER_BOND`.
+- Bond must be exact (not less, not more as a partial registration rule; tx carries exact amount).
+- No top-up, no partial withdraw.
+- `VerifierExit` => bond returned after `UNBONDING_PERIOD`.
+- No maximum verifier count (must support 1000+ efficiently with indexed state).
+- All verifiers have equal weight.
+- Same IP may run many verifiers on different ports; each requires its own 12,500 PHX bond.
 
-## 4. Phase A: Bootstrap (height 1 .. BOOTSTRAP_END_HEIGHT-1)
+Verifier config (operator): `bond_address + payout_address + port`. Ed25519 key generated locally by setup script (chmod 600). Wallet private key is never stored in verifier config.
 
-Purpose: allow the chain to start safely before there is a public verifier set.
+### 4.2 Committee (7 seats, replacement seats)
 
-Rules:
-- Block attestation is produced by the bootstrap verifier identity/identities present in genesis/chainparams.
-- **No verifier bond** is required for bootstrap verifiers.
-- `VerifierRegister` is **rejected** before `BOOTSTRAP_END_HEIGHT`.
-- Pools are permissionless from activation (see Pool section): a pool can register during bootstrap if pool registration is active, but block attestation is still performed by bootstrap verifier(s).
-- Bootstrap verifier reward (10% subsidy share) is paid to the bootstrap reward address declared in chainparams/genesis. This amount is visible in chain accounting for transparency.
+The committee always has 7 seats (chainparam). From `BOOTSTRAP_END_HEIGHT` onward:
+- fill seats with active public verifiers first;
+- fill remaining empty seats with bootstrap verifier seats.
 
-Misbehavior:
-- Bootstrap verifier has no bond to slash.
-- If a bootstrap verifier double-signs (same height, different block binding), evidence can be submitted; the bootstrap verifier identity is permanently disabled on-chain and recorded.
+Examples:
+- 0 public => 7 bootstrap
+- 3 public => 3 public + 4 bootstrap
+- 7+ public => 7 public + 0 bootstrap (bootstrap retires automatically)
 
-Why no bond in bootstrap:
-- bootstrap is a temporary liveness bridge, not an earned privileged role.
-- the chain must still be able to produce blocks before public verifier market exists.
+If public verifiers drop below 7 (exit/slash), empty seats are filled by bootstrap again so the chain does not stall. This is deterministic from chain state per epoch/height and must be recorded as an explorer-visible event.
 
-## 5. Phase B: Public verifier registration (height >= BOOTSTRAP_END_HEIGHT)
+No hard cutoff. (Replaces v6 hard cutoff.)
 
-### 5.1 Registration
+### 4.3 Deterministic "shuffle without repetition" (committee)
 
-New transaction types (consensus/state):
-- `VerifierRegister`: `{verifier_pubkey_ed25519, reward_address, bond_amount, nonce/owner_auth}`
-- `VerifierExit`: `{verifier_pubkey_ed25519, nonce/owner_auth}`
-- (optional) `VerifierIncreaseBond`
+Per cycle, all active public verifiers are deterministically shuffled using seed derived from block hash(es). Each verifier sits in committee exactly once per cycle. New verifiers join next cycle.
 
-Validation:
-- `height >= BOOTSTRAP_END_HEIGHT`
-- valid Ed25519 pubkey
-- bond >= `VERIFIER_MIN_BOND_ATOMS`
-- bond output locked by consensus rules
-- no duplicate active verifier pubkey
+Cycle length (public side) = number of active public verifiers. Selection index is derived from cycle position and height/epoch; result is computable from chain state only.
 
-Effects:
-- verifier becomes `pending`/`active` according to activation delay (deterministic, e.g. next epoch)
-- bond is locked while active and during unbonding
+Bootstrap seats are used only for remaining seats not filled by public verifiers.
 
-### 5.2 Committee selection (deterministic)
+### 4.4 Liveness / view change
 
-For each epoch `e`:
-- source set: active public verifiers with valid bond at epoch snapshot.
-- seed: `H(epoch_seed_domain | epoch | prev_block_hash_at_epoch_start)`.
-- selection: deterministic weighted sampling by effective bond weight.
-- effective weight: `min(bond, VERIFIER_MAX_BOND_WEIGHT_CAP)`.
-- committee size: `VERIFIER_COMMITTEE_SIZE` (or available active count, but below minimum means bootstrap/transition rules apply).
-
-Properties:
-- same chain state => same committee on every node.
-- no local file/config can alter committee.
-- weight cap prevents a single large verifier from dominating every committee.
-
-### 5.3 Threshold
-
-- required signatures: `> 2/3` of committee members (`floor(2*committee_size/3)+1`).
-- signatures are Ed25519 over the PHXATT1 signing message.
-- PHXATT1 must bind: network, height, prev_hash, merkle_noncoinbase_root, pool_id, pool_reward_address, slot/epoch, attested_weight, worker_contribution_root, certificate/evidence refs, bits.
-
-## 6. Transition: bootstrap -> public
-
-This is the critical liveness/safety handoff.
-
-### 6.1 Normal transition
-
-- At `BOOTSTRAP_END_HEIGHT`, public registration opens.
-- Bootstrap verifier remains accepted until **both** are true:
-  - `public_active_verifiers >= MIN_PUBLIC_VERIFIERS`, and
-  - transition grace condition is satisfied (e.g. first epoch after minimum reached).
-- Then bootstrap verifier is automatically retired (no signature accepted as bootstrap authority).
-
-### 6.2 Hard cutoff (safety against permanent bootstrap dependency)
-
-- At `BOOTSTRAP_HARD_CUTOFF_HEIGHT`, bootstrap verifier authority ends permanently, even if public verifier count is below minimum.
-- After hard cutoff, only public verifier committee signatures are valid.
-
-Risk (must be documented):
-- if public verifier participation is insufficient at hard cutoff, block production may stall until enough public verifiers register and form a committee.
-
-Mitigations:
-- set hard cutoff far enough after bootstrap end (owner decision).
-- publish runbook and one-command VPS setup (`docs/RUN_YOUR_OWN_VERIFIER.md`, script).
-- expose `listverifiers`/health metrics so operators can see readiness before cutoff.
-- regtest/testnet rehearsals before mainnet.
-
-### 6.3 Post-retirement
-
-- retired bootstrap identity has no special consensus rights.
-- it may register as a normal public verifier only by posting bond like anyone else.
-
-## 7. Liveness / view change
-
-If selected committee cannot reach quorum for a slot:
-- timeout triggers deterministic fallback selection for the same height.
-- fallback candidate set is derived from the same epoch state (next committee slice / standby set), deterministic on all nodes.
-- only one valid block per height may be committed.
-- anti double-sign state is keyed by height across all pools and all verifier roles.
-
-This prevents a dead committee from freezing the chain while preserving one-block-per-height safety.
-
-## 8. Slashing / evidence
-
-### 8.1 Public verifier double-sign
-
-Evidence tx can be submitted by anyone:
-- contains two conflicting signatures by same verifier pubkey for same height (different block binding) and required context.
-- node validates signatures and conflict.
-
-On valid evidence:
-- conflicting block/signature set is rejected for canonical selection.
-- verifier bond is slashed by chainparams amount/rate.
-- verifier is removed/jailed.
-- reporter receives a reward share from slashed bond (deterministic).
-
-### 8.2 Bootstrap verifier double-sign
-
-- no bond slash.
-- verifier is disabled permanently by on-chain state and recorded as evidence.
-
-## 9. Pool permissionless registration
-
-### 9.1 Transactions
-
-- `PoolRegister`: `{pool_pubkey_ed25519, pool_reward_address, endpoint_optional, name_optional, bond}`
-- `PoolUpdate`: mutable metadata fields signed by pool key
-- `PoolExit`: signed by pool key
-
-Rules:
-- bond >= `POOL_MIN_BOND_ATOMS`
-- pool reward address must be valid
-- unique active pool_pubkey
-- unbond after exit + waiting period
-
-Registry is derived from chain state (`listpools` RPC/CLI).
-
-### 9.2 Pool request authentication (bypass prevention)
-
-Verifiers/signers only accept block-sign requests when:
-- request is signed by an active registered `pool_pubkey`;
-- `pool_id` resolves to an active on-chain pool;
-- `pool_reward_address` matches registered pool reward address (or an allowed registered update);
-- request binds `height`, `prev_hash`, `worker_contribution_root`, `attested_weight`, `snapshot leaves`, `nonce`, `expiry`;
-- nonce is unused and not expired (anti-replay).
-
-Node-direct requests (`mine_one`/`generatetoaddress`) without a valid pool signature are rejected.
-After activation, `generatetoaddress`/`generateblock` is disabled except regtest with `PHX_POOL_ONLY_TEST_HOOKS=1`.
-
-### 9.3 PHXATT1 binding
-
-PHXATT1 (and therefore consensus validity) must bind:
-- `pool_id`
-- `pool_reward_address`
-- `worker_contribution_root`
-- `attested_weight`
-- existing block binding fields
-
-Consensus enforces:
-- pool is active on-chain
-- coinbase pays pool reward address
-- signatures are from valid committee/bootstrap authority for the phase
-- slot owner/fallback rules (Section 10)
-
-## 10. Slot allocation across pools
-
-- epoch snapshot computes each pool's eligible `total_P_live` from valid worker snapshots.
-- slot ownership is deterministic and proportional to total P_live.
-- floor: every eligible active pool gets minimum scheduling chance (configurable chainparam).
-- cap: max 70% (`POOL_MAX_SLOT_SHARE_PPM`) per pool.
-- fallback: if slot owner does not produce a valid signed block within timeout window, next deterministic candidate may produce the block.
+If committee does not reach quorum within timeout window:
+- view change to deterministic backup committee for same height.
+- backup selection is deterministic from same chain state.
 - only one block per height is accepted.
 
-This keeps multiple pools active while preventing one pool from capturing all heights.
+### 4.5 Slashing
 
-## 11. Worker evidence and anti-fraud
+Anyone may submit double-sign evidence tx:
+- evidence proves same verifier pubkey signed two different block bindings for same height.
+- on valid evidence: 100% bond slashed, verifier exited/jailed, reporter receives 10% of slashed bond.
+- slashed verifier must register again with a new bond.
 
-- worker heartbeat is signed by worker Ed25519 key and includes `pool_id`, timestamp, nonce/challenge response.
-- snapshot leaf includes worker id/pubkey hash, reward address, P_live_milli, and heartbeat evidence reference/signature hash.
-- one worker pubkey counted in only one pool per epoch.
-- subnet cap (/24 IPv4, /64 IPv6) applies globally across pools.
-- verifier checks:
-  - merkle root and total from leaves
-  - worker signatures/evidence references (or sampled full verification)
-  - bounds (`P_live <= P_display`, `P_live <= max_reasonable`, freshness window)
-  - no duplicate worker across pool snapshots for same epoch
+Bootstrap double-sign: no bond; bootstrap identity is disabled/removed and event recorded.
 
-Residual risk:
-- independent committee spot-checks can only sample reachable workers in real time; therefore evidence must be signed and auditable so fraud can be proven/slashed later.
+## 5. Verifier reward (one verifier per block)
 
-## 12. No central point
+- Each block pays the full verifier subsidy (10% block subsidy) to **exactly 1 verifier**.
+- Recipient is selected by deterministic "shuffle without repetition" over active public verifiers; each verifier receives exactly once per cycle.
+- Recipient must participate in block signature/quorum for that block. If not, reward moves to the next eligible signer in deterministic order.
+- Reward is paid to `payout_address`; bond balance remains exactly 12,500.
+- If the selected seat/turn belongs to bootstrap (height >= 8000 case where bootstrap fills seat/turn) the reward goes to **VERIFIER INCENTIVE POOL**.
 
-- `listpools` / `listverifiers` / committee info comes from chain/RPC derived from chain state.
-- no central pool list in config.
-- no admin key / kill switch / consensus-changing RPC.
-- pool local website admin controls only local operator actions.
+Accounting must be deterministic and supply-consistent.
+
+## 6. Verifier Incentive Pool
+
+- Consensus-locked balance, deterministically computed from chain state.
+- No private key, no RPC/config withdrawal path.
+- Each block releases `INCENTIVE_RELEASE_RATE` of current pool balance and adds it to the public verifier reward recipient for that block.
+- Explorer shows balance and release history.
+- Total supply accounting remains consistent.
+
+Anti-gaming option (implement only if easy; otherwise document as option): verifier exiting before UNBONDING completes forfeits unreleased bonus.
+
+## 7. Pool permissionless
+
+### 7.1 Registration
+
+`PoolRegister { pool_pubkey_ed25519, pool_reward_address, endpoint_optional, name_optional }`, `PoolUpdate`, `PoolExit`.
+- `POOL_BOND` = 0 during bootstrap (<8000).
+- from 8000, bond required is 500 PHX.
+- pools registered without bond must top up within `POOL_BOND_TOPUP_GRACE` after 8000; otherwise no slot eligibility.
+- exit returns bond after UNBONDING.
+
+Registry is deterministic from chain state. `listpools`/`registerpool`/`updatepool`/`exitpool` CLI+RPC. Explorer shows pools.
+
+### 7.2 Pool auth / bypass prevention
+
+Verifier/signer signs only requests signed by an active registered `pool_pubkey` containing:
+`pool_id, pool_reward_address, height, prev_hash, worker_contribution_root, attested_weight, leaves_hash, nonce, expiry`.
+
+Rules:
+- pool must be active and bond-eligible.
+- nonce+expiry prevent replay.
+- node-direct request without pool signature is rejected.
+- after activation, `generatetoaddress`/`generateblock` disabled except regtest + `PHX_POOL_ONLY_TEST_HOOKS=1`.
+- bootstrap config allowlist is temporary migration only; remove after on-chain registry is active.
+
+### 7.3 PHXATT1
+
+PHXATT1 binds: `pool_id`, `pool_reward_address`, `worker_contribution_root`, `attested_weight`, height/prev/merkle/epoch/slot/cert/evidence/bits.
+Coinbase must pay the bound pool reward address.
+
+## 8. Worker anti-fraud
+
+- worker heartbeat signed by worker Ed25519 key and includes `pool_id`.
+- snapshot leaf includes worker signature/evidence reference.
+- 1 worker pubkey counted in only 1 pool per epoch.
+- subnet cap /24 IPv4 and /64 IPv6 applies globally across pools.
+- verifier checks root/total from leaves + worker signature + reasonable bounds (`P_live <= ~115`).
+- independent committee spot-checks sample reachable workers; residual risk recorded.
+- proven pool fraud => report tx => pool suspended + bond slashed.
+
+PoI power v3 remains: P_display/P_peak/P_current/P_live, CPU boost max 15%.
+
+## 9. Pool slot allocation
+
+- canonical deterministic allocation proportional to pool total P_live (previous epoch), floor + 70% cap.
+- deterministic fallback if slot owner does not produce block in time.
+- only one block per height across all pools.
+
+## 10. No central point
+
+- clients use `listpools`/`listverifiers` from chain.
+- no hardcoded pool/verifier lists.
 - stratum disabled by default.
-- no paid services required; each role can run on 1 VPS.
+- web admin is local operator-only.
+- no paid services; 1 VPS per role.
 
-## 13. Regtest acceptance tests (minimum)
+## 11. Risks (must be recorded)
 
-Bootstrap/transition:
-- before bootstrap end: bootstrap-signed block valid; `VerifierRegister` rejected.
-- at/after bootstrap end: `VerifierRegister` with bond accepted; without bond rejected.
-- public verifiers >= `MIN_PUBLIC_VERIFIERS`: bootstrap retires automatically; bootstrap-only signature insufficient.
-- hard cutoff reached: bootstrap retires even if public verifiers insufficient (behavior recorded).
+- One operator can run many verifiers on one VPS => centralization risk; only bond cost limits it.
+- 7 * 12,500 = 87,500 PHX (~44% of supply around block 8000 on mainnet schedule) may slow transition to full public committee; replacement seats prevent chain halt.
+- Bootstrap may fill seats again if public verifiers exit/slash.
 
-Pools:
-- pool registers while chain runs -> receives slot in next epoch without restart.
-- pool without bond / invalid pool signature / wrong pool identity / replay -> rejected.
+## 12. Migration conflicts (current code vs v7)
 
-Workers/fraud:
-- worker in 2 pools -> counted once / rejected.
-- leaf without worker signature or fake weight -> rejected.
+- Fixed 3-of-4 verifier pubkeys in chainparams (`src/consensus/pool_only.cpp`) conflicts with dynamic committee/registry.
+- No on-chain verifier/pool register/exit/bond/slash txs or state.
+- PHXATT1 missing `pool_id`.
+- Signer has bootstrap allowlist pool-auth (step 1 done) but not on-chain pool registry verification.
+- No verifier incentive pool accounting.
+- No 1-verifier-per-block reward rotation / signer-must-sign-recipient rule.
+- No global cross-pool worker uniqueness enforcement.
+- No on-chain slot allocation enforcement across multiple pools.
+- generatetoaddress/generateblock now gated (step 1 done) but pool path still not full on-chain-registered.
 
-Height ownership:
-- two pools same height -> only one signed/accepted.
-- block outside assigned/fallback slot -> rejected.
+## 13. Required regtest tests (v7)
 
-Slashing/liveness:
-- public verifier double-sign evidence tx -> bond slashed + verifier removed.
-- bootstrap double-sign evidence -> verifier disabled.
-- 1/3 committee down -> chain continues; >1/3 down -> view change then continue.
-
-## 14. Migration notes (current code)
-
-Current implementation conflicts (must be migrated in phases):
-- fixed 3-of-4 verifier pubkeys in chainparams (`src/consensus/pool_only.cpp`) -> replace with chain-state verifier registry + committee selection.
-- no on-chain pool registry / no `pool_id` in PHXATT1 -> add pool tx types and bind pool identity in attestation.
-- signer accepts node-driven requests without pool auth -> require pool-signed requests.
-- `generatetoaddress` can drive signing path -> disable after activation except regtest test-hook mode.
-- no verifier/pool bond txs, no slashing tx/evidence path, no view-change committee fallback.
-- anti-sybil caps currently local to pool DB -> add global cross-pool worker uniqueness checks.
-
-Migration is regtest-gated first; testnet/mainnet remain disabled until all required E2E/regtest criteria pass.
+- Before BOOTSTRAP_END: bootstrap block valid; VerifierRegister rejected.
+- At/after BOOTSTRAP_END: VerifierRegister bond != 12,500 rejected; exact 12,500 accepted.
+- 0 public verifiers => 7 bootstrap seats; bootstrap-seat reward goes to incentive pool.
+- 3 public => 3 public + 4 bootstrap. 7 public => 0 bootstrap; bootstrap signature rejected.
+- 1 public exit/slash => seat returns to bootstrap; chain continues.
+- 1000 verifiers: each sits in committee exactly once per cycle and receives reward exactly once per cycle; selection time and state size recorded.
+- Reward recipient fails to sign => reward moves per rule.
+- Reward to payout_address; bond remains 12,500.
+- 3 verifiers on one IP different ports => all valid.
+- Incentive pool: releases only to public recipient; no RPC/config withdrawal; supply consistent.
+- Pool: no bond after grace => no slot; top-up => eligible. Missing/invalid signature, wrong pool identity, replay => rejected. New pool gets next epoch slot without restart.
+- Worker in 2 pools => counted once. Leaf without signature / fake weight => rejected.
+- 2 pools same height => only one signed. Out-of-slot block => rejected.
+- Public double-sign => bond slashed + exit. Bootstrap double-sign => disabled.
+- >1/3 committee down => view change then continue.
