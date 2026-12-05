@@ -957,6 +957,47 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
   auto u1 = st_undo.value().bind_text(1, hex_hash(hash)); if (!u1.ok()) return u1;
   auto u2 = st_undo.value().bind_blob(2, undo_blob); if (!u2.ok()) return u2;
   auto ue = st_undo.value().execute(); if (!ue.ok()) return ue;
+  // Incremental pool registry apply + undo snapshot (v7.2).
+  {
+    auto cur = get_metadata("pool_registry_v1");
+    std::string prev = (cur.ok() && cur.value().has_value()) ? *cur.value() : std::string("{\"source_height\":0,\"source_hash\":\"\",\"registry\":{\"pools\":[]}}");
+    // save undo
+    (void)set_metadata(std::string("pool_registry_undo_") + hex_hash(hash), prev);
+    // apply txs in this block
+    consensus::PoolRegistryState st;
+    // parse prev
+    {
+      auto pos = prev.find("\"registry\":");
+      if (pos != std::string::npos) {
+        auto sub = prev.substr(pos + 11);
+        if (!sub.empty() && sub.back()=='}') sub.pop_back();
+        auto parsed = consensus::pool_registry_from_json(sub);
+        if (parsed.ok()) st = parsed.value();
+      } else {
+        auto parsed = consensus::pool_registry_from_json(prev);
+        if (parsed.ok()) st = parsed.value();
+      }
+    }
+    bool changed = false;
+    for (const auto& tx : block.transactions) {
+      for (const auto& out : tx.outputs) {
+        auto payload = extract_pool_payload_from_script(out.script_pubkey);
+        if (!payload.has_value()) continue;
+        auto dec = consensus::decode_pool_tx_payload(*payload);
+        if (!dec.ok()) continue;
+        std::string err;
+        const std::uint64_t bootstrap_end = 80;
+        const std::uint64_t pool_bond = 100000000ull;
+        const std::uint64_t grace = 1000;
+        if (consensus::apply_pool_tx_payload(st, dec.value(), block.header.height, bootstrap_end, pool_bond, grace, &err)) changed = true;
+      }
+    }
+    // always update source height/hash
+    std::string src_hash = to_hex(std::span<const std::uint8_t>(hash.data(), 32));
+    const auto reg = consensus::pool_registry_to_json(st);
+    std::string out = std::string("{\"source_height\":") + std::to_string(block.header.height) + ",\"source_hash\":\"" + src_hash + "\",\"registry\":" + reg + "}";
+    (void)set_metadata("pool_registry_v1", out);
+  }
   auto sm1 = set_metadata("tip_hash", hex_hash(hash)); if (!sm1.ok()) return sm1;
   auto sm2 = set_metadata("tip_height", std::to_string(block.header.height)); if (!sm2.ok()) return sm2;
   return Result<void>{};
@@ -977,15 +1018,24 @@ Result<void> ChainDatabase::apply_block_internal(const Block& block) {
 }
 
 Result<void> ChainDatabase::disconnect_block(const Hash256Bytes& hash, bool allow_finalized) {
-  std::scoped_lock lk(*mu_);
-  if (resync_required_unlocked()) {
-    return MakeError(ErrorCode::kForbidden, "resync_required: checkpoint mismatch; full resync from genesis pending");
+  {
+    std::scoped_lock lk(*mu_);
+    if (resync_required_unlocked()) {
+      return MakeError(ErrorCode::kForbidden, "resync_required: checkpoint mismatch; full resync from genesis pending");
+    }
+    db::TransactionGuard tx(db_);
+    auto begin = tx.begin(); if (!begin.ok()) return begin;
+    auto d = disconnect_tip_in_tx(hash, allow_finalized);
+    if (!d.ok()) { tx.rollback(); return d; }
+    // Restore pool registry undo snapshot if present.
+    auto undo = get_metadata(std::string("pool_registry_undo_") + hex_hash(hash));
+    if (undo.ok() && undo.value().has_value()) {
+      (void)set_metadata("pool_registry_v1", *undo.value());
+    }
+    auto c = tx.commit(); if (!c.ok()) return c;
   }
-  db::TransactionGuard tx(db_);
-  auto begin = tx.begin(); if (!begin.ok()) return begin;
-  auto d = disconnect_tip_in_tx(hash, allow_finalized);
-  if (!d.ok()) { tx.rollback(); return d; }
-  auto c = tx.commit(); if (!c.ok()) return c;
+  // Fallback: rebuild from chain for correctness.
+  (void)rebuild_pool_registry_cache();
   return Result<void>{};
 }
 
