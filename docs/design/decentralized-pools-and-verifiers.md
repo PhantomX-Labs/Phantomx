@@ -219,3 +219,13 @@ Status: balance accounting + release formula implemented/tested; coinbase releas
 - Operator fee: configured by operator (default 0%), declared in PoolRegister/PoolUpdate, shown in listpools + website. Worker payout = (90% - fee) * P_live share.
 - Payout only for canonical + mature + finalized blocks; orphan blocks not paid (existing guard).
 - Website: show per-block maturity (x/100), distributable amount, worker shares; after payment show payout txid.
+
+## v7.4 verifier (owner decision 2026-12-06, replaces verifier bond-lock)
+- Verifier bond is NOT locked. Bond = 12,500 PHX balance at verifier-owned address.
+- Active while verifier address has never sent PHX out since registration. Any outgoing tx => verifier becomes NON-ACTIVE in that block (consensus, deterministic, reorg-safe). Incoming PHX does not change status.
+- Stop verifying by sending PHX out from verifier address. No Exit/Withdraw tx, no unbonding.
+- Payout address is independent.
+- Re-register: new VerifierRegister tx with exact 12,500 PHX balance at verifier address.
+- Slashing: double-sign proof tx. If bond still present => slash 100% (10% reporter, 90% incentive pool). If bond moved => pubkey permanently BLACKLISTED (cannot re-register), recorded in explorer.
+- Committee/reward turn selects only ACTIVE verifiers at epoch start; inactive mid-epoch removed and replaced.
+- Pool keeps bond-lock model.
