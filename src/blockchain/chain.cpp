@@ -832,8 +832,33 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
     }
     if (tx.kind == phantomx::kTxKindVerifierSlash || tx.kind == phantomx::kTxKindPoolSlash) {
       bool has_payload=false;
-      for (const auto& out : tx.outputs) { auto p = extract_pool_payload_from_script(out.script_pubkey); if (p.has_value()) { has_payload=true; break; } }
+      std::string payload;
+      for (const auto& out : tx.outputs) { auto p = extract_pool_payload_from_script(out.script_pubkey); if (p.has_value()) { has_payload=true; payload=*p; break; } }
       if (!has_payload) return MakeError(ErrorCode::kInvalidArgument, "slash tx missing evidence payload");
+      auto ev = phantomx::consensus::decode_slash_evidence(payload);
+      if (!ev.ok()) return MakeError(ErrorCode::kInvalidArgument, "slash tx invalid evidence payload");
+      std::string verr;
+      if (!phantomx::consensus::verify_double_sign_evidence(ev.value(), &verr)) return MakeError(ErrorCode::kInvalidArgument, std::string("slash evidence invalid: ")+verr);
+      // must spend a bond UTXO
+      std::uint64_t bond_in = 0;
+      bool spends_bond=false;
+      for (const auto& in : tx.inputs) {
+        auto u = utxos.get(in.prevout);
+        if (u.has_value() && u->script_pubkey.size()==66 && u->script_pubkey[0]==0x02 && (u->script_pubkey[1]==1 || u->script_pubkey[1]==2)) {
+          std::string eid_hex = to_hex(std::span<const std::uint8_t>(u->script_pubkey.data()+2, 32));
+          if (eid_hex == ev.value().entity_id_hex) { spends_bond=true; bond_in += u->amount_atoms; }
+        }
+      }
+      if (!spends_bond || bond_in == 0) return MakeError(ErrorCode::kInvalidArgument, "slash: no matching bond UTXO spent");
+      // split 10% reporter, 90% incentive pool (locked sink). Remainder stays in pool.
+      const std::uint64_t reporter_amt = bond_in / 10;
+      const std::uint64_t pool_amt = bond_in - reporter_amt;
+      (void)pool_amt; // pool portion may be burned/locked via sink output; full sink enforcement TODO
+      bool paid_reporter=false;
+      for (const auto& out : tx.outputs) {
+        if (out.amount_atoms == reporter_amt && out.amount_atoms > 0) { paid_reporter=true; break; }
+      }
+      if (!paid_reporter) return MakeError(ErrorCode::kInvalidArgument, "slash: reporter payout missing (10%)");
     }
   }
   return Result<void>{};
@@ -1034,8 +1059,33 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
     }
     if (tx.kind == phantomx::kTxKindVerifierSlash || tx.kind == phantomx::kTxKindPoolSlash) {
       bool has_payload=false;
-      for (const auto& out : tx.outputs) { auto p = extract_pool_payload_from_script(out.script_pubkey); if (p.has_value()) { has_payload=true; break; } }
+      std::string payload;
+      for (const auto& out : tx.outputs) { auto p = extract_pool_payload_from_script(out.script_pubkey); if (p.has_value()) { has_payload=true; payload=*p; break; } }
       if (!has_payload) return MakeError(ErrorCode::kInvalidArgument, "slash tx missing evidence payload");
+      auto ev = phantomx::consensus::decode_slash_evidence(payload);
+      if (!ev.ok()) return MakeError(ErrorCode::kInvalidArgument, "slash tx invalid evidence payload");
+      std::string verr;
+      if (!phantomx::consensus::verify_double_sign_evidence(ev.value(), &verr)) return MakeError(ErrorCode::kInvalidArgument, std::string("slash evidence invalid: ")+verr);
+      // must spend a bond UTXO
+      std::uint64_t bond_in = 0;
+      bool spends_bond=false;
+      for (const auto& in : tx.inputs) {
+        auto u = utxos.get(in.prevout);
+        if (u.has_value() && u->script_pubkey.size()==66 && u->script_pubkey[0]==0x02 && (u->script_pubkey[1]==1 || u->script_pubkey[1]==2)) {
+          std::string eid_hex = to_hex(std::span<const std::uint8_t>(u->script_pubkey.data()+2, 32));
+          if (eid_hex == ev.value().entity_id_hex) { spends_bond=true; bond_in += u->amount_atoms; }
+        }
+      }
+      if (!spends_bond || bond_in == 0) return MakeError(ErrorCode::kInvalidArgument, "slash: no matching bond UTXO spent");
+      // split 10% reporter, 90% incentive pool (locked sink). Remainder stays in pool.
+      const std::uint64_t reporter_amt = bond_in / 10;
+      const std::uint64_t pool_amt = bond_in - reporter_amt;
+      (void)pool_amt; // pool portion may be burned/locked via sink output; full sink enforcement TODO
+      bool paid_reporter=false;
+      for (const auto& out : tx.outputs) {
+        if (out.amount_atoms == reporter_amt && out.amount_atoms > 0) { paid_reporter=true; break; }
+      }
+      if (!paid_reporter) return MakeError(ErrorCode::kInvalidArgument, "slash: reporter payout missing (10%)");
     }
   }
 

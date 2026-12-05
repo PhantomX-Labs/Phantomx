@@ -727,3 +727,24 @@ PHX_TEST(slash_double_sign_evidence_rejects_same_message) {
   std::string err;
   PHX_EXPECT(!phantomx::consensus::verify_double_sign_evidence(e, &err));
 }
+
+PHX_TEST(slash_evidence_roundtrip_encode_decode) {
+  phantomx::consensus::SlashEvidence e;
+  e.role = "verifier";
+  e.entity_id_hex = std::string(64,'a');
+  e.height = 42;
+  e.reporter_address = "rphx1reporter";
+  e.msg_a = {1,2,3,4};
+  e.msg_b = {5,6,7,8};
+  e.sig_a.fill(0x11);
+  e.sig_b.fill(0x22);
+  auto enc = phantomx::consensus::encode_slash_evidence(e);
+  auto dec = phantomx::consensus::decode_slash_evidence(enc);
+  PHX_EXPECT(dec.ok());
+  if (!dec.ok()) return;
+  PHX_EXPECT(dec.value().role == e.role);
+  PHX_EXPECT(dec.value().entity_id_hex == e.entity_id_hex);
+  PHX_EXPECT(dec.value().height == 42);
+  PHX_EXPECT(dec.value().msg_a == e.msg_a);
+  PHX_EXPECT(dec.value().sig_b[0] == 0x22);
+}
