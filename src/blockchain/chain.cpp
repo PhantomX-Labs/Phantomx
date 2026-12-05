@@ -795,23 +795,16 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
   for (std::size_t i = 1; i < block.transactions.size(); ++i) {
     const auto& tx = block.transactions[i];
     auto is_bond = [](const std::vector<std::uint8_t>& s)->bool { return s.size()==66 && s[0]==0x02 && (s[1]==1 || s[1]==2); };
-    if (tx.kind == phantomx::kTxKindPoolRegister || tx.kind == phantomx::kTxKindVerifierRegister) {
+    if (tx.kind == phantomx::kTxKindPoolRegister) {
       if (tx.outputs.empty()) return MakeError(ErrorCode::kInvalidArgument, "register tx missing bond output");
       const auto& o0 = tx.outputs[0];
       if (!is_bond(o0.script_pubkey)) return MakeError(ErrorCode::kInvalidArgument, "register tx output[0] must be bond output");
       const std::uint8_t role = o0.script_pubkey[1];
-      const bool is_verifier = (tx.kind == phantomx::kTxKindVerifierRegister);
-      if (is_verifier && role != 2) return MakeError(ErrorCode::kInvalidArgument, "verifier register bond role mismatch");
-      if (!is_verifier && role != 1) return MakeError(ErrorCode::kInvalidArgument, "pool register bond role mismatch");
+      if (role != 1) return MakeError(ErrorCode::kInvalidArgument, "pool register bond role mismatch");
       const std::uint64_t bootstrap_end = 80; // regtest; TODO chainparams
-      if (is_verifier && block.header.height < bootstrap_end) return MakeError(ErrorCode::kInvalidArgument, "verifier registration not open before bootstrap end");
-      const std::uint64_t required_verifier = 1250000000000ull; // 12,500 PHX
       const std::uint64_t required_pool = (block.header.height >= bootstrap_end) ? 50000000000ull : 0ull;
-      const std::uint64_t required = is_verifier ? required_verifier : required_pool;
-      if (required == 0) {
-        // bootstrap pool: no bond output required
-      } else {
-        if (o0.amount_atoms != required) return MakeError(ErrorCode::kInvalidArgument, "register bond amount mismatch");
+      if (required_pool != 0) {
+        if (o0.amount_atoms != required_pool) return MakeError(ErrorCode::kInvalidArgument, "register bond amount mismatch");
       }
       // payload must exist and match bond output identity
       bool has_payload=false;
@@ -821,16 +814,13 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
         auto dec = consensus::decode_pool_tx_payload(*p);
         if (!dec.ok()) continue;
         has_payload=true;
-        // bind owner hash (if provided)
         if (!dec.value().owner_pubkey_hash_hex.empty()) {
           std::vector<std::uint8_t> oh;
           if (!from_hex(dec.value().owner_pubkey_hash_hex, oh) || oh.size()!=32) return MakeError(ErrorCode::kInvalidArgument, "register payload owner_pubkey_hash invalid");
           if (!std::equal(oh.begin(), oh.end(), o0.script_pubkey.begin()+34)) return MakeError(ErrorCode::kInvalidArgument, "register bond owner hash does not match payload");
         }
-        // bind entity id to pool_id hash
         const auto eid = sha256(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(dec.value().pool_id.data()), dec.value().pool_id.size()));
         if (!std::equal(eid.begin(), eid.end(), o0.script_pubkey.begin()+2)) {
-          // also allow direct 32-byte hex pool_id
           std::vector<std::uint8_t> pid;
           bool direct=false;
           if (from_hex(dec.value().pool_id, pid) && pid.size()==32 && std::equal(pid.begin(), pid.end(), o0.script_pubkey.begin()+2)) direct=true;
@@ -839,6 +829,32 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
         break;
       }
       if (!has_payload) return MakeError(ErrorCode::kInvalidArgument, "register tx missing PHXPOOL1 payload");
+    }
+    if (tx.kind == phantomx::kTxKindVerifierRegister) {
+      // v7.4: verifier bond is NOT locked. Registration requires exact 12,500 PHX output to verifier address (P2PK hash).
+      const std::uint64_t bootstrap_end = 80; // regtest; TODO chainparams
+      if (block.header.height < bootstrap_end) return MakeError(ErrorCode::kInvalidArgument, "verifier registration not open before bootstrap end");
+      const std::uint64_t required_verifier = 1250000000000ull; // 12,500 PHX
+      bool has_payload=false;
+      for (const auto& out : tx.outputs) {
+        auto p = extract_pool_payload_from_script(out.script_pubkey);
+        if (!p.has_value()) continue;
+        auto dec = consensus::decode_pool_tx_payload(*p);
+        if (!dec.ok()) continue;
+        has_payload=true;
+        if (dec.value().owner_pubkey_hash_hex.empty()) return MakeError(ErrorCode::kInvalidArgument, "verifier register requires owner_pubkey_hash_hex (verifier address)");
+        std::vector<std::uint8_t> oh;
+        if (!from_hex(dec.value().owner_pubkey_hash_hex, oh) || oh.size()!=32) return MakeError(ErrorCode::kInvalidArgument, "verifier register owner_pubkey_hash invalid");
+        // must pay exact 12,500 PHX to verifier address (P2PK script: 0x01 0x20 <hash32>)
+        bool paid=false;
+        for (const auto& o2 : tx.outputs) {
+          if (o2.amount_atoms == required_verifier && o2.script_pubkey.size()==34 && o2.script_pubkey[0]==0x01 && o2.script_pubkey[1]==0x20 &&
+              std::equal(oh.begin(), oh.end(), o2.script_pubkey.begin()+2)) { paid=true; break; }
+        }
+        if (!paid) return MakeError(ErrorCode::kInvalidArgument, "verifier register must pay exact 12500 PHX to verifier address");
+        break;
+      }
+      if (!has_payload) return MakeError(ErrorCode::kInvalidArgument, "verifier register tx missing PHXPOOL1 payload");
     }
     if (tx.kind == phantomx::kTxKindPoolTopUp) {
       bool has_payload=false;
@@ -1074,23 +1090,16 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
   for (std::size_t i = 1; i < block.transactions.size(); ++i) {
     const auto& tx = block.transactions[i];
     auto is_bond = [](const std::vector<std::uint8_t>& s)->bool { return s.size()==66 && s[0]==0x02 && (s[1]==1 || s[1]==2); };
-    if (tx.kind == phantomx::kTxKindPoolRegister || tx.kind == phantomx::kTxKindVerifierRegister) {
+    if (tx.kind == phantomx::kTxKindPoolRegister) {
       if (tx.outputs.empty()) return MakeError(ErrorCode::kInvalidArgument, "register tx missing bond output");
       const auto& o0 = tx.outputs[0];
       if (!is_bond(o0.script_pubkey)) return MakeError(ErrorCode::kInvalidArgument, "register tx output[0] must be bond output");
       const std::uint8_t role = o0.script_pubkey[1];
-      const bool is_verifier = (tx.kind == phantomx::kTxKindVerifierRegister);
-      if (is_verifier && role != 2) return MakeError(ErrorCode::kInvalidArgument, "verifier register bond role mismatch");
-      if (!is_verifier && role != 1) return MakeError(ErrorCode::kInvalidArgument, "pool register bond role mismatch");
+      if (role != 1) return MakeError(ErrorCode::kInvalidArgument, "pool register bond role mismatch");
       const std::uint64_t bootstrap_end = 80; // regtest; TODO chainparams
-      if (is_verifier && block.header.height < bootstrap_end) return MakeError(ErrorCode::kInvalidArgument, "verifier registration not open before bootstrap end");
-      const std::uint64_t required_verifier = 1250000000000ull; // 12,500 PHX
       const std::uint64_t required_pool = (block.header.height >= bootstrap_end) ? 50000000000ull : 0ull;
-      const std::uint64_t required = is_verifier ? required_verifier : required_pool;
-      if (required == 0) {
-        // bootstrap pool: no bond output required
-      } else {
-        if (o0.amount_atoms != required) return MakeError(ErrorCode::kInvalidArgument, "register bond amount mismatch");
+      if (required_pool != 0) {
+        if (o0.amount_atoms != required_pool) return MakeError(ErrorCode::kInvalidArgument, "register bond amount mismatch");
       }
       // payload must exist and match bond output identity
       bool has_payload=false;
@@ -1100,16 +1109,13 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
         auto dec = consensus::decode_pool_tx_payload(*p);
         if (!dec.ok()) continue;
         has_payload=true;
-        // bind owner hash (if provided)
         if (!dec.value().owner_pubkey_hash_hex.empty()) {
           std::vector<std::uint8_t> oh;
           if (!from_hex(dec.value().owner_pubkey_hash_hex, oh) || oh.size()!=32) return MakeError(ErrorCode::kInvalidArgument, "register payload owner_pubkey_hash invalid");
           if (!std::equal(oh.begin(), oh.end(), o0.script_pubkey.begin()+34)) return MakeError(ErrorCode::kInvalidArgument, "register bond owner hash does not match payload");
         }
-        // bind entity id to pool_id hash
         const auto eid = sha256(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(dec.value().pool_id.data()), dec.value().pool_id.size()));
         if (!std::equal(eid.begin(), eid.end(), o0.script_pubkey.begin()+2)) {
-          // also allow direct 32-byte hex pool_id
           std::vector<std::uint8_t> pid;
           bool direct=false;
           if (from_hex(dec.value().pool_id, pid) && pid.size()==32 && std::equal(pid.begin(), pid.end(), o0.script_pubkey.begin()+2)) direct=true;
@@ -1118,6 +1124,32 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
         break;
       }
       if (!has_payload) return MakeError(ErrorCode::kInvalidArgument, "register tx missing PHXPOOL1 payload");
+    }
+    if (tx.kind == phantomx::kTxKindVerifierRegister) {
+      // v7.4: verifier bond is NOT locked. Registration requires exact 12,500 PHX output to verifier address (P2PK hash).
+      const std::uint64_t bootstrap_end = 80; // regtest; TODO chainparams
+      if (block.header.height < bootstrap_end) return MakeError(ErrorCode::kInvalidArgument, "verifier registration not open before bootstrap end");
+      const std::uint64_t required_verifier = 1250000000000ull; // 12,500 PHX
+      bool has_payload=false;
+      for (const auto& out : tx.outputs) {
+        auto p = extract_pool_payload_from_script(out.script_pubkey);
+        if (!p.has_value()) continue;
+        auto dec = consensus::decode_pool_tx_payload(*p);
+        if (!dec.ok()) continue;
+        has_payload=true;
+        if (dec.value().owner_pubkey_hash_hex.empty()) return MakeError(ErrorCode::kInvalidArgument, "verifier register requires owner_pubkey_hash_hex (verifier address)");
+        std::vector<std::uint8_t> oh;
+        if (!from_hex(dec.value().owner_pubkey_hash_hex, oh) || oh.size()!=32) return MakeError(ErrorCode::kInvalidArgument, "verifier register owner_pubkey_hash invalid");
+        // must pay exact 12,500 PHX to verifier address (P2PK script: 0x01 0x20 <hash32>)
+        bool paid=false;
+        for (const auto& o2 : tx.outputs) {
+          if (o2.amount_atoms == required_verifier && o2.script_pubkey.size()==34 && o2.script_pubkey[0]==0x01 && o2.script_pubkey[1]==0x20 &&
+              std::equal(oh.begin(), oh.end(), o2.script_pubkey.begin()+2)) { paid=true; break; }
+        }
+        if (!paid) return MakeError(ErrorCode::kInvalidArgument, "verifier register must pay exact 12500 PHX to verifier address");
+        break;
+      }
+      if (!has_payload) return MakeError(ErrorCode::kInvalidArgument, "verifier register tx missing PHXPOOL1 payload");
     }
     if (tx.kind == phantomx::kTxKindPoolTopUp) {
       bool has_payload=false;
@@ -1335,6 +1367,24 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
         const std::uint64_t pool_bond = 100000000ull;
         const std::uint64_t grace = 1000;
         if (consensus::apply_pool_tx_payload(st, dec.value(), block.header.height, bootstrap_end, pool_bond, grace, &err)) changed = true;
+      }
+    }
+    // v7.4: mark verifier inactive if any tx spends from its verifier address (outgoing tx).
+    for (const auto& tx : block.transactions) {
+      if (tx.kind == phantomx::kTxKindCoinbase) continue;
+      for (const auto& in : tx.inputs) {
+        auto u = utxos.get(in.prevout);
+        if (!u.has_value()) continue;
+        // P2PK script: 0x01 0x20 <hash32>
+        if (u->script_pubkey.size() == 34 && u->script_pubkey[0] == 0x01 && u->script_pubkey[1] == 0x20) {
+          std::string addr_hash_hex = to_hex(std::span<const std::uint8_t>(u->script_pubkey.data()+2, 32));
+          for (auto& ent : st.pools) {
+            if (ent.role == "verifier" && ent.status == "active" && ent.owner_pubkey_hash_hex == addr_hash_hex) {
+              ent.status = "inactive";
+              ent.updated_height = block.header.height;
+            }
+          }
+        }
       }
     }
     // v7.2 incentive pool release (deterministic accounting). Actual coinbase-output enforcement is

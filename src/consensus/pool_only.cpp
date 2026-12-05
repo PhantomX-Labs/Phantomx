@@ -443,7 +443,16 @@ bool apply_pool_tx_payload(PoolRegistryState& st, const PoolTxPayload& p, std::u
   const std::string role = (p.role == "verifier") ? "verifier" : "pool";
   if (p.op == "register") {
     if (p.reward_address.empty()) return seterr("reward_address required");
-    if (pool_registry_find(st, p.pool_id).has_value()) return seterr("entity already registered");
+    auto existing = pool_registry_find(st, p.pool_id);
+    if (existing.has_value()) {
+      if (existing->status == "blacklisted") return seterr("entity blacklisted");
+      // v7.4: allow verifier re-register only when inactive (bond moved) and not blacklisted
+      if (role == "verifier" && existing->status == "inactive") {
+        // will be handled as re-activation below by replacing entry
+      } else {
+        return seterr("entity already registered");
+      }
+    }
     if (role == "verifier") {
       if (height < bootstrap_end_height) return seterr("verifier registration not open before bootstrap end");
       const std::uint64_t required_verifier = 1250000000000ull; // 12,500 PHX

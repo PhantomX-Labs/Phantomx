@@ -163,7 +163,8 @@ TxValidationResult validate_transaction(const Transaction& tx, const UtxoSet& ut
     if (!add_u64_checked(total_in, utxo->amount_atoms, total_in)) {
       return {false, MakeError(ErrorCode::kInvalidArgument, "input amount overflow"), 0};
     }
-    if (verify_signatures && !is_bond_script(utxo->script_pubkey)) {
+    const bool is_slash = (tx.kind == kTxKindVerifierSlash || tx.kind == kTxKindPoolSlash);
+    if (verify_signatures && !is_bond_script(utxo->script_pubkey) && !is_slash) {
       if (!verify_p2pk_ed25519_input(tx, i, utxo->script_pubkey)) {
         return {false, MakeError(ErrorCode::kInvalidArgument, "signature verification failed"), 0};
       }
@@ -187,7 +188,7 @@ TxValidationResult validate_transaction(const Transaction& tx, const UtxoSet& ut
         return {false, MakeError(ErrorCode::kInvalidArgument, "withdraw owner signature invalid"), 0};
       }
     }
-    // Slash spends are validated by consensus-layer evidence rules.
+    // Slash spends are validated by consensus-layer evidence rules (no owner signature).
   }
 
   std::uint64_t total_out = 0;
