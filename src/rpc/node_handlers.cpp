@@ -1656,7 +1656,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         std::vector<std::uint8_t> ohb; if (phantomx::from_hex(owner_hash, ohb) && ohb.size()==32) std::copy(ohb.begin(), ohb.end(), bout.script_pubkey.begin()+34);
         tx.outputs.push_back(std::move(bout));
       }
-      phantomx::TxOut pout; pout.amount_atoms=0; pout.script_pubkey.push_back(0x6a); pout.script_pubkey.insert(pout.script_pubkey.end(), payload.begin(), payload.end()); tx.outputs.push_back(std::move(pout));
+      phantomx::TxOut pout; pout.amount_atoms=1; pout.script_pubkey.push_back(0x6a); pout.script_pubkey.insert(pout.script_pubkey.end(), payload.begin(), payload.end()); tx.outputs.push_back(std::move(pout));
       const std::uint64_t change = total_in - needed;
       if (change > 0) {
         auto self_script = phantomx::script_pubkey_for_pubkey(std::vector<std::uint8_t>(acct.keypair.pub.bytes.begin(), acct.keypair.pub.bytes.end()));
@@ -1700,7 +1700,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       const std::uint64_t fee=2000, needed=fee; std::uint64_t total_in=0; phantomx::Transaction tx; tx.version=phantomx::kTxVersionV1; tx.kind=phantomx::kTxKindPoolUpdate; tx.locktime=0; std::vector<std::vector<std::uint8_t>> prev_scripts;
       for(const auto& u:utxos){ if(total_in>=needed) break; phantomx::TxIn in; in.prevout.txid=u.txid; in.prevout.vout=u.vout; in.sequence=0xffffffff; tx.inputs.push_back(in); prev_scripts.push_back(u.script); total_in+=u.amount; }
       if(total_in<needed) return err(req.id, RpcErrorCode::kInternalError, "insufficient funds for fee");
-      phantomx::TxOut pout; pout.amount_atoms=0; pout.script_pubkey.push_back(0x6a); pout.script_pubkey.insert(pout.script_pubkey.end(), payload.begin(), payload.end()); tx.outputs.push_back(std::move(pout));
+      phantomx::TxOut pout; pout.amount_atoms=1; pout.script_pubkey.push_back(0x6a); pout.script_pubkey.insert(pout.script_pubkey.end(), payload.begin(), payload.end()); tx.outputs.push_back(std::move(pout));
       const std::uint64_t change=total_in-needed; if(change>0){ auto self_script=phantomx::script_pubkey_for_pubkey(std::vector<std::uint8_t>(acct.keypair.pub.bytes.begin(), acct.keypair.pub.bytes.end())); phantomx::TxOut cout; cout.amount_atoms=change; cout.script_pubkey=std::vector<std::uint8_t>(self_script.begin(), self_script.end()); tx.outputs.push_back(std::move(cout)); }
       for(size_t i=0;i<tx.inputs.size();++i){ const auto sighash=phantomx::tx_sighash_v1(tx,i,prev_scripts[i]); auto sig=phantomx::crypto::sign(std::span<const std::uint8_t>(sighash.data(),sighash.size()), acct.keypair.sec); if(!sig.ok()) return err(req.id,RpcErrorCode::kInternalError,"signing failed"); tx.inputs[i].script_sig.assign(sig.value().bytes.begin(),sig.value().bytes.end()); tx.inputs[i].script_sig.insert(tx.inputs[i].script_sig.end(), acct.keypair.pub.bytes.begin(), acct.keypair.pub.bytes.end()); }
       const auto raw=phantomx::serialize_transaction(tx); phantomx::rpc::RpcRequest sr; sr.method="sendrawtransaction"; sr.auth_token=ur.auth_token; sr.params["hex"]=phantomx::to_hex(std::span<const std::uint8_t>(raw.data(),raw.size()));
@@ -1727,14 +1727,14 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       struct U { phantomx::Hash256Bytes txid{}; std::uint32_t vout=0; std::uint64_t amount=0; std::vector<std::uint8_t> script; }; std::vector<U> utxos; const auto itj = ursp.value().result.find("utxos_json"); std::string uj=(itj==ursp.value().result.end())?"[]":itj->second; json_error_t je{}; json_t* arr=json_loads(uj.c_str(),0,&je);
       if(arr&&json_is_array(arr)){ size_t i; json_t* v; json_array_foreach(arr,i,v){ if(!json_is_object(v)) continue; const char* txh=json_string_value(json_object_get(v,"txid")); const char* sph=json_string_value(json_object_get(v,"script_pubkey_hex")); if(!txh||!sph) continue; std::vector<std::uint8_t> tid; if(!phantomx::from_hex(txh,tid)||tid.size()!=32) continue; std::vector<std::uint8_t> sp; if(!phantomx::from_hex(sph,sp)) continue; U u; std::copy(tid.begin(),tid.end(),u.txid.begin()); u.vout=(std::uint32_t)json_integer_value(json_object_get(v,"vout")); u.amount=(std::uint64_t)json_integer_value(json_object_get(v,"amount_atoms")); u.script=std::move(sp); utxos.push_back(std::move(u)); } json_decref(arr);} 
       std::sort(utxos.begin(), utxos.end(), [](auto& a, auto& b){ return a.amount>b.amount; });
-      const std::uint64_t fee=2000, needed=fee+amount; std::uint64_t total_in=0; phantomx::Transaction tx; tx.version=phantomx::kTxVersionV1; tx.kind=phantomx::kTxKindPoolTopUp; tx.locktime=0; std::vector<std::vector<std::uint8_t>> prev_scripts;
+      const std::uint64_t fee=2000, opret=1, needed=fee+amount+opret; std::uint64_t total_in=0; phantomx::Transaction tx; tx.version=phantomx::kTxVersionV1; tx.kind=phantomx::kTxKindPoolTopUp; tx.locktime=0; std::vector<std::vector<std::uint8_t>> prev_scripts;
       for(const auto& u:utxos){ if(total_in>=needed) break; phantomx::TxIn in; in.prevout.txid=u.txid; in.prevout.vout=u.vout; in.sequence=0xffffffff; tx.inputs.push_back(in); prev_scripts.push_back(u.script); total_in+=u.amount; }
       if(total_in<needed) return err(req.id, RpcErrorCode::kInternalError, "insufficient funds for topup+fee");
       // bond output for topup
       phantomx::TxOut bout; bout.amount_atoms=amount; bout.script_pubkey.assign(66,0); bout.script_pubkey[0]=0x02; bout.script_pubkey[1]=0x01; auto eid = phantomx::sha256(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(pool_id.data()), pool_id.size())); std::copy(eid.begin(), eid.end(), bout.script_pubkey.begin()+2);
       auto oh = phantomx::sha256(std::span<const std::uint8_t>(acct.keypair.pub.bytes.data(), acct.keypair.pub.bytes.size())); std::copy(oh.begin(), oh.end(), bout.script_pubkey.begin()+34);
       tx.outputs.push_back(std::move(bout));
-      phantomx::TxOut pout; pout.amount_atoms=0; pout.script_pubkey.push_back(0x6a); pout.script_pubkey.insert(pout.script_pubkey.end(), payload.begin(), payload.end()); tx.outputs.push_back(std::move(pout));
+      phantomx::TxOut pout; pout.amount_atoms=1; pout.script_pubkey.push_back(0x6a); pout.script_pubkey.insert(pout.script_pubkey.end(), payload.begin(), payload.end()); tx.outputs.push_back(std::move(pout));
       const std::uint64_t change=total_in-needed; if(change>0){ auto self_script=phantomx::script_pubkey_for_pubkey(std::vector<std::uint8_t>(acct.keypair.pub.bytes.begin(), acct.keypair.pub.bytes.end())); phantomx::TxOut cout; cout.amount_atoms=change; cout.script_pubkey=std::vector<std::uint8_t>(self_script.begin(), self_script.end()); tx.outputs.push_back(std::move(cout)); }
       for(size_t i=0;i<tx.inputs.size();++i){ const auto sighash=phantomx::tx_sighash_v1(tx,i,prev_scripts[i]); auto sig=phantomx::crypto::sign(std::span<const std::uint8_t>(sighash.data(),sighash.size()), acct.keypair.sec); if(!sig.ok()) return err(req.id,RpcErrorCode::kInternalError,"signing failed"); tx.inputs[i].script_sig.assign(sig.value().bytes.begin(),sig.value().bytes.end()); tx.inputs[i].script_sig.insert(tx.inputs[i].script_sig.end(), acct.keypair.pub.bytes.begin(), acct.keypair.pub.bytes.end()); }
       const auto raw=phantomx::serialize_transaction(tx); phantomx::rpc::RpcRequest sr; sr.method="sendrawtransaction"; sr.auth_token=ur.auth_token; sr.params["hex"]=phantomx::to_hex(std::span<const std::uint8_t>(raw.data(),raw.size()));
@@ -1765,11 +1765,11 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       json_error_t je{}; json_t* arr=json_loads(uj.c_str(),0,&je);
       if(arr&&json_is_array(arr)){ size_t i; json_t* v; json_array_foreach(arr,i,v){ if(!json_is_object(v)) continue; const char* txh=json_string_value(json_object_get(v,"txid")); const char* sph=json_string_value(json_object_get(v,"script_pubkey_hex")); if(!txh||!sph) continue; std::vector<std::uint8_t> tid; if(!phantomx::from_hex(txh,tid)||tid.size()!=32) continue; std::vector<std::uint8_t> sp; if(!phantomx::from_hex(sph,sp)) continue; U u; std::copy(tid.begin(),tid.end(),u.txid.begin()); u.vout=(std::uint32_t)json_integer_value(json_object_get(v,"vout")); u.amount=(std::uint64_t)json_integer_value(json_object_get(v,"amount_atoms")); u.script=std::move(sp); utxos.push_back(std::move(u)); } json_decref(arr);} 
       std::sort(utxos.begin(), utxos.end(), [](auto& a, auto& b){ return a.amount>b.amount; });
-      const std::uint64_t fee=2000, needed=fee; std::uint64_t total_in=0;
+      const std::uint64_t fee=2000, opret=1, needed=fee+opret; std::uint64_t total_in=0;
       phantomx::Transaction tx; tx.version=phantomx::kTxVersionV1; tx.kind=phantomx::kTxKindPoolExit; tx.locktime=0; std::vector<std::vector<std::uint8_t>> prev_scripts;
       for(const auto& u:utxos){ if(total_in>=needed) break; phantomx::TxIn in; in.prevout.txid=u.txid; in.prevout.vout=u.vout; in.sequence=0xffffffff; tx.inputs.push_back(in); prev_scripts.push_back(u.script); total_in+=u.amount; }
       if(total_in<needed) return err(req.id, RpcErrorCode::kInternalError, "insufficient funds for fee");
-      phantomx::TxOut pout; pout.amount_atoms=0; pout.script_pubkey.push_back(0x6a); pout.script_pubkey.insert(pout.script_pubkey.end(), payload.begin(), payload.end()); tx.outputs.push_back(std::move(pout));
+      phantomx::TxOut pout; pout.amount_atoms=1; pout.script_pubkey.push_back(0x6a); pout.script_pubkey.insert(pout.script_pubkey.end(), payload.begin(), payload.end()); tx.outputs.push_back(std::move(pout));
       const std::uint64_t change=total_in-needed; if(change>0){ auto self_script=phantomx::script_pubkey_for_pubkey(std::vector<std::uint8_t>(acct.keypair.pub.bytes.begin(), acct.keypair.pub.bytes.end())); phantomx::TxOut cout; cout.amount_atoms=change; cout.script_pubkey=std::vector<std::uint8_t>(self_script.begin(), self_script.end()); tx.outputs.push_back(std::move(cout)); }
       for(size_t i=0;i<tx.inputs.size();++i){ const auto sighash=phantomx::tx_sighash_v1(tx,i,prev_scripts[i]); auto sig=phantomx::crypto::sign(std::span<const std::uint8_t>(sighash.data(),sighash.size()), acct.keypair.sec); if(!sig.ok()) return err(req.id,RpcErrorCode::kInternalError,"signing failed"); tx.inputs[i].script_sig.assign(sig.value().bytes.begin(),sig.value().bytes.end()); tx.inputs[i].script_sig.insert(tx.inputs[i].script_sig.end(), acct.keypair.pub.bytes.begin(), acct.keypair.pub.bytes.end()); }
       const auto raw=phantomx::serialize_transaction(tx);
@@ -1778,6 +1778,43 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       const auto txit=srsp.value().result.find("txid"); const std::string txid_out=(txit==srsp.value().result.end())?std::string(""):txit->second;
       return ok(req.id, {{"ok","true"},{"txid",txid_out},{"payload",payload}});
     } catch (const std::exception& e) { return err(req.id, RpcErrorCode::kInternalError, std::string("exitpool failed: ")+e.what()); }
+  });
+
+  server.register_method("withdrawpool", [chainp, mempoolp, poolp, network](const RpcRequest& req) {
+    const std::string pool_id = req.params.count("pool_id") ? req.params.at("pool_id") : "";
+    if (pool_id.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "pool_id required");
+    try {
+      (void)poolp; (void)chainp; (void)mempoolp;
+      auto ks = phantomx::wallet::Keystore::load(wallet_keystore_path(network));
+      if (!ks.ok()) return err(req.id, RpcErrorCode::kNotFound, "wallet not found in datadir");
+      const auto& accounts = ks.value().accounts();
+      if (accounts.empty()) return err(req.id, RpcErrorCode::kNotFound, "wallet has no account");
+      const auto& acct = accounts.front();
+      phantomx::consensus::PoolTxPayload p; p.op="withdraw"; p.pool_id=pool_id; p.role="pool"; p.nonce=static_cast<std::uint64_t>(std::time(nullptr));
+      const auto payload = phantomx::consensus::encode_pool_tx_payload(p);
+      phantomx::wallet::NodeClient client(wallet_node_rpc(network)); phantomx::rpc::RpcRequest ur; ur.method="getutxos"; ur.auth_token = (std::getenv("PHANTOMX_RPC_TOKEN")?std::getenv("PHANTOMX_RPC_TOKEN"):""); ur.params["public_key_hex"]=phantomx::crypto::serialize_public_key_hex(acct.keypair.pub);
+      auto ursp = client.call(ur); if (!ursp.ok() || !ursp.value().ok) return err(req.id, RpcErrorCode::kInternalError, "failed to fetch utxos");
+      struct U { phantomx::Hash256Bytes txid{}; std::uint32_t vout=0; std::uint64_t amount=0; std::vector<std::uint8_t> script; }; std::vector<U> utxos; const auto itj = ursp.value().result.find("utxos_json"); std::string uj=(itj==ursp.value().result.end())?"[]":itj->second; json_error_t je{}; json_t* arr=json_loads(uj.c_str(),0,&je);
+      if(arr&&json_is_array(arr)){ size_t i; json_t* v; json_array_foreach(arr,i,v){ if(!json_is_object(v)) continue; const char* txh=json_string_value(json_object_get(v,"txid")); const char* sph=json_string_value(json_object_get(v,"script_pubkey_hex")); if(!txh||!sph) continue; std::vector<std::uint8_t> tid; if(!phantomx::from_hex(txh,tid)||tid.size()!=32) continue; std::vector<std::uint8_t> sp; if(!phantomx::from_hex(sph,sp)) continue; U u; std::copy(tid.begin(),tid.end(),u.txid.begin()); u.vout=(std::uint32_t)json_integer_value(json_object_get(v,"vout")); u.amount=(std::uint64_t)json_integer_value(json_object_get(v,"amount_atoms")); u.script=std::move(sp); utxos.push_back(std::move(u)); } json_decref(arr);} 
+      std::sort(utxos.begin(), utxos.end(), [](auto& a, auto& b){ return a.amount>b.amount; });
+      const std::uint64_t fee=2000, opret=1; std::uint64_t total_in=0; phantomx::Transaction tx; tx.version=phantomx::kTxVersionV1; tx.kind=phantomx::kTxKindPoolWithdraw; tx.locktime=0; std::vector<std::vector<std::uint8_t>> prev_scripts;
+      // include bond UTXO if found
+      auto eid = phantomx::sha256(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(pool_id.data()), pool_id.size()));
+      auto oh = phantomx::sha256(std::span<const std::uint8_t>(acct.keypair.pub.bytes.data(), acct.keypair.pub.bytes.size()));
+      bool bond_found=false;
+      for(const auto& u:utxos){ if(u.script.size()==66 && u.script[0]==0x02 && u.script[1]==0x01 && std::equal(eid.begin(),eid.end(),u.script.begin()+2) && std::equal(oh.begin(),oh.end(),u.script.begin()+34)) { phantomx::TxIn in; in.prevout.txid=u.txid; in.prevout.vout=u.vout; in.sequence=0xffffffff; tx.inputs.push_back(in); prev_scripts.push_back(u.script); total_in+=u.amount; bond_found=true; break; } }
+      if(!bond_found) return err(req.id, RpcErrorCode::kNotFound, "bond UTXO not found for pool");
+      // add fee input if needed
+      for(const auto& u:utxos){ if(total_in>=fee+opret) break; bool is_bond=false; if(u.script.size()==66 && u.script[0]==0x02) is_bond=true; if(is_bond) continue; phantomx::TxIn in; in.prevout.txid=u.txid; in.prevout.vout=u.vout; in.sequence=0xffffffff; tx.inputs.push_back(in); prev_scripts.push_back(u.script); total_in+=u.amount; }
+      if(total_in < fee+opret) return err(req.id, RpcErrorCode::kInternalError, "insufficient funds for fee");
+      phantomx::TxOut pout; pout.amount_atoms=opret; pout.script_pubkey.push_back(0x6a); pout.script_pubkey.insert(pout.script_pubkey.end(), payload.begin(), payload.end()); tx.outputs.push_back(std::move(pout));
+      const std::uint64_t change=total_in-fee-opret; if(change>0){ auto self_script=phantomx::script_pubkey_for_pubkey(std::vector<std::uint8_t>(acct.keypair.pub.bytes.begin(), acct.keypair.pub.bytes.end())); phantomx::TxOut cout; cout.amount_atoms=change; cout.script_pubkey=std::vector<std::uint8_t>(self_script.begin(), self_script.end()); tx.outputs.push_back(std::move(cout)); }
+      for(size_t i=0;i<tx.inputs.size();++i){ const auto sighash=phantomx::tx_sighash_v1(tx,i,prev_scripts[i]); auto sig=phantomx::crypto::sign(std::span<const std::uint8_t>(sighash.data(),sighash.size()), acct.keypair.sec); if(!sig.ok()) return err(req.id,RpcErrorCode::kInternalError,"signing failed"); tx.inputs[i].script_sig.assign(sig.value().bytes.begin(),sig.value().bytes.end()); tx.inputs[i].script_sig.insert(tx.inputs[i].script_sig.end(), acct.keypair.pub.bytes.begin(), acct.keypair.pub.bytes.end()); }
+      const auto raw=phantomx::serialize_transaction(tx); phantomx::rpc::RpcRequest sr; sr.method="sendrawtransaction"; sr.auth_token=ur.auth_token; sr.params["hex"]=phantomx::to_hex(std::span<const std::uint8_t>(raw.data(),raw.size()));
+      auto srsp=client.call(sr); if(!srsp.ok()||!srsp.value().ok) return err(req.id,RpcErrorCode::kInternalError,"sendrawtransaction failed: "+(srsp.ok()?srsp.value().error_message:srsp.error().message()));
+      const auto txit=srsp.value().result.find("txid"); const std::string txid_out=(txit==srsp.value().result.end())?std::string(""):txit->second;
+      return ok(req.id, {{"ok","true"},{"txid",txid_out},{"payload",payload}});
+    } catch (const std::exception& e) { return err(req.id, RpcErrorCode::kInternalError, std::string("withdrawpool failed: ")+e.what()); }
   });
 
   server.register_method("getpool", [load_pool_registry, pool_chain_height, chainp](const RpcRequest& req) {
@@ -6540,7 +6577,47 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
 
   // Verifier
   server.register_method("getverifierinfo", [chainp, mempoolp, poolp, aggp](const RpcRequest& req) { return ok(req.id, {{"status","foundation"}}); });
-  server.register_method("registerverifier", [chainp, mempoolp, poolp, aggp, &server](const RpcRequest& req) { return server.call(RpcRequest{req.id, "verifier_register", req.params, req.auth_token}, static_cast<std::uint64_t>(std::time(nullptr))); });
+  server.register_method("registerverifier", [chainp, mempoolp, poolp, network](const RpcRequest& req) {
+    const std::string pool_id = req.params.count("pool_id") ? req.params.at("pool_id") : (req.params.count("verifier_id")?req.params.at("verifier_id"):"");
+    const std::string reward = req.params.count("reward_address") ? req.params.at("reward_address") : "";
+    if (pool_id.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "pool_id/verifier_id required");
+    try {
+      (void)poolp; (void)chainp; (void)mempoolp;
+      auto ks = phantomx::wallet::Keystore::load(wallet_keystore_path(network));
+      if (!ks.ok()) return err(req.id, RpcErrorCode::kNotFound, "wallet not found in datadir");
+      const auto& accounts = ks.value().accounts();
+      if (accounts.empty()) return err(req.id, RpcErrorCode::kNotFound, "wallet has no account");
+      const auto& acct = accounts.front();
+      const auto self_spk = phantomx::script_pubkey_for_pubkey(std::vector<std::uint8_t>(acct.keypair.pub.bytes.begin(), acct.keypair.pub.bytes.end()));
+      std::string reward_addr = reward;
+      if (reward_addr.empty()) {
+        auto ra = phantomx::encode_phantomx_address(phantomx::address_hrp(network), 0, std::span<const std::uint8_t>(acct.keypair.pub.bytes.data(), acct.keypair.pub.bytes.size()));
+        if (!ra.ok()) return err(req.id, RpcErrorCode::kInternalError, "failed to derive reward address");
+        reward_addr = ra.value();
+      }
+      auto pk_hash = phantomx::sha256(std::span<const std::uint8_t>(acct.keypair.pub.bytes.data(), acct.keypair.pub.bytes.size()));
+      const std::string pk_hash_hex = phantomx::to_hex(std::span<const std::uint8_t>(pk_hash.data(), pk_hash.size()));
+      const std::uint64_t bond_atoms = (network == phantomx::Network::kRegtest) ? 100000000ull : 1250000000000ull;
+      phantomx::consensus::PoolTxPayload p; p.op="register"; p.pool_id=pool_id; p.reward_address=reward_addr; p.role="verifier"; p.bond_atoms=bond_atoms; p.nonce=static_cast<std::uint64_t>(std::time(nullptr)); p.owner_pubkey_hash_hex=pk_hash_hex;
+      const auto payload = phantomx::consensus::encode_pool_tx_payload(p);
+      phantomx::wallet::NodeClient client(wallet_node_rpc(network)); phantomx::rpc::RpcRequest ur; ur.method="getutxos"; ur.auth_token = (std::getenv("PHANTOMX_RPC_TOKEN")?std::getenv("PHANTOMX_RPC_TOKEN"):""); ur.params["public_key_hex"]=phantomx::crypto::serialize_public_key_hex(acct.keypair.pub);
+      auto ursp = client.call(ur); if (!ursp.ok() || !ursp.value().ok) return err(req.id, RpcErrorCode::kInternalError, "failed to fetch utxos");
+      struct U { phantomx::Hash256Bytes txid{}; std::uint32_t vout=0; std::uint64_t amount=0; std::vector<std::uint8_t> script; }; std::vector<U> utxos; const auto itj = ursp.value().result.find("utxos_json"); std::string uj=(itj==ursp.value().result.end())?"[]":itj->second; json_error_t je{}; json_t* arr=json_loads(uj.c_str(),0,&je);
+      if(arr&&json_is_array(arr)){ size_t i; json_t* v; json_array_foreach(arr,i,v){ if(!json_is_object(v)) continue; const char* txh=json_string_value(json_object_get(v,"txid")); const char* sph=json_string_value(json_object_get(v,"script_pubkey_hex")); if(!txh||!sph) continue; std::vector<std::uint8_t> tid; if(!phantomx::from_hex(txh,tid)||tid.size()!=32) continue; std::vector<std::uint8_t> sp; if(!phantomx::from_hex(sph,sp)) continue; U u; std::copy(tid.begin(),tid.end(),u.txid.begin()); u.vout=(std::uint32_t)json_integer_value(json_object_get(v,"vout")); u.amount=(std::uint64_t)json_integer_value(json_object_get(v,"amount_atoms")); u.script=std::move(sp); utxos.push_back(std::move(u)); } json_decref(arr);} 
+      std::sort(utxos.begin(), utxos.end(), [](auto& a, auto& b){ return a.amount>b.amount; });
+      const std::uint64_t fee=2000, opret=1, needed=fee+bond_atoms+opret; std::uint64_t total_in=0; phantomx::Transaction tx; tx.version=phantomx::kTxVersionV1; tx.kind=phantomx::kTxKindVerifierRegister; tx.locktime=0; std::vector<std::vector<std::uint8_t>> prev_scripts;
+      for(const auto& u:utxos){ if(total_in>=needed) break; phantomx::TxIn in; in.prevout.txid=u.txid; in.prevout.vout=u.vout; in.sequence=0xffffffff; tx.inputs.push_back(in); prev_scripts.push_back(u.script); total_in+=u.amount; }
+      if(total_in<needed) return err(req.id, RpcErrorCode::kInternalError, "insufficient funds for verifier bond+fee");
+      phantomx::TxOut bout; bout.amount_atoms=bond_atoms; bout.script_pubkey=std::vector<std::uint8_t>(self_spk.begin(), self_spk.end()); tx.outputs.push_back(std::move(bout));
+      phantomx::TxOut pout; pout.amount_atoms=opret; pout.script_pubkey.push_back(0x6a); pout.script_pubkey.insert(pout.script_pubkey.end(), payload.begin(), payload.end()); tx.outputs.push_back(std::move(pout));
+      const std::uint64_t change=total_in-needed; if(change>0){ phantomx::TxOut cout; cout.amount_atoms=change; cout.script_pubkey=std::vector<std::uint8_t>(self_spk.begin(), self_spk.end()); tx.outputs.push_back(std::move(cout)); }
+      for(size_t i=0;i<tx.inputs.size();++i){ const auto sighash=phantomx::tx_sighash_v1(tx,i,prev_scripts[i]); auto sig=phantomx::crypto::sign(std::span<const std::uint8_t>(sighash.data(),sighash.size()), acct.keypair.sec); if(!sig.ok()) return err(req.id,RpcErrorCode::kInternalError,"signing failed"); tx.inputs[i].script_sig.assign(sig.value().bytes.begin(),sig.value().bytes.end()); tx.inputs[i].script_sig.insert(tx.inputs[i].script_sig.end(), acct.keypair.pub.bytes.begin(), acct.keypair.pub.bytes.end()); }
+      const auto raw=phantomx::serialize_transaction(tx); phantomx::rpc::RpcRequest sr; sr.method="sendrawtransaction"; sr.auth_token=ur.auth_token; sr.params["hex"]=phantomx::to_hex(std::span<const std::uint8_t>(raw.data(),raw.size()));
+      auto srsp=client.call(sr); if(!srsp.ok()||!srsp.value().ok) return err(req.id,RpcErrorCode::kInternalError,"sendrawtransaction failed: "+(srsp.ok()?srsp.value().error_message:srsp.error().message()));
+      const auto txit=srsp.value().result.find("txid"); const std::string txid_out=(txit==srsp.value().result.end())?std::string(""):txit->second;
+      return ok(req.id, {{"ok","true"},{"txid",txid_out},{"payload",payload},{"verifier_address",reward_addr}});
+    } catch (const std::exception& e) { return err(req.id, RpcErrorCode::kInternalError, std::string("registerverifier failed: ")+e.what()); }
+  });
   server.register_method("getverification", [chainp, mempoolp, poolp, aggp](const RpcRequest& req) { return ok(req.id, {{"status","foundation"},{"id", req.params.count("id")?req.params.at("id"):""}}); });
   server.register_method("getverifierassignment", [chainp, mempoolp, poolp, aggp](const RpcRequest& req) { return ok(req.id, {{"status","foundation"}}); });
 
