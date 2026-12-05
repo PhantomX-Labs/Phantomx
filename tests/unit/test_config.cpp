@@ -33,3 +33,21 @@ PHX_TEST(config_rejects_invalid_line) {
   PHX_EXPECT(cfg.error().code() == phantomx::ErrorCode::kConfigError);
   std::filesystem::remove(path);
 }
+
+
+#include "phantomx/common/paths.hpp"
+#include <optional>
+#include <string_view>
+PHX_TEST(resolve_network_rejects_disabled_networks) {
+  auto r = phantomx::resolve_network(false, false, std::nullopt, std::nullopt, std::nullopt);
+  PHX_EXPECT(!r.ok());
+  auto t = phantomx::resolve_network(true, false, std::nullopt, std::nullopt, std::nullopt);
+  PHX_EXPECT(!t.ok());
+  auto m = phantomx::resolve_network(false, false, std::nullopt, std::nullopt, std::string_view("mainnet"));
+  PHX_EXPECT(!m.ok());
+  auto tn = phantomx::resolve_network(false, false, std::nullopt, std::nullopt, std::string_view("testnet"));
+  PHX_EXPECT(!tn.ok());
+  auto rr = phantomx::resolve_network(false, true, std::nullopt, std::nullopt, std::nullopt);
+  PHX_EXPECT(rr.ok());
+  if (rr.ok()) PHX_EXPECT(rr.value() == phantomx::Network::kRegtest);
+}
