@@ -119,4 +119,18 @@ struct PoolTxPayload {
 [[nodiscard]] Result<PoolTxPayload> decode_pool_tx_payload(std::string_view s);
 [[nodiscard]] bool apply_pool_tx_payload(PoolRegistryState& st, const PoolTxPayload& p, std::uint64_t height, std::uint64_t bootstrap_end_height, std::uint64_t pool_bond_atoms, std::uint64_t grace_blocks, std::string* err = nullptr);
 
+struct SlashEvidence {
+  std::string role; // verifier|pool
+  std::string entity_id_hex; // pubkey hex
+  std::uint32_t height = 0;
+  std::string reporter_address;
+  std::vector<std::uint8_t> msg_a;
+  std::array<std::uint8_t,64> sig_a{};
+  std::vector<std::uint8_t> msg_b;
+  std::array<std::uint8_t,64> sig_b{};
+};
+[[nodiscard]] std::string encode_slash_evidence(const SlashEvidence& e);
+[[nodiscard]] Result<SlashEvidence> decode_slash_evidence(std::string_view s);
+[[nodiscard]] bool verify_double_sign_evidence(const SlashEvidence& e, std::string* err = nullptr);
+
 }  // namespace phantomx::consensus

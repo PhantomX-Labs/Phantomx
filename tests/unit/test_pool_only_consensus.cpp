@@ -682,3 +682,48 @@ PHX_TEST(pool_registry_rebuild_empty_chain_is_deterministic) {
   (void)db.value().close();
   std::filesystem::remove(dbpath, ec);
 }
+
+PHX_TEST(slash_double_sign_evidence_verifies_for_two_different_messages) {
+  auto vs = make_verifiers();
+  phantomx::consensus::BlockAttestationCommitment c;
+  c.network_tag = "regtest"; c.height = 10; c.prev_hash = phantomx::Hash256Bytes{};
+  c.merkle_noncoinbase_root = phantomx::Hash256Bytes{}; c.pool_reward_address = "rphx1qpool";
+  c.certificate_hash_hex = std::string(64,'0'); c.evidence_hash_hex = std::string(64,'0'); c.snapshot_id_hex = std::string(64,'0');
+  c.worker_contribution_root = phantomx::Hash256Bytes{};
+  auto msg_a = phantomx::consensus::block_attestation_signing_message(c, 545259519);
+  auto c2 = c;
+  c2.prev_hash[0] = 0x99; // different binding
+  auto msg_b = phantomx::consensus::block_attestation_signing_message(c2, 545259519);
+  auto sa = phantomx::crypto::sign(std::span<const std::uint8_t>(msg_a.data(), msg_a.size()), vs[0].kp.sec);
+  auto sb = phantomx::crypto::sign(std::span<const std::uint8_t>(msg_b.data(), msg_b.size()), vs[0].kp.sec);
+  PHX_EXPECT(sa.ok() && sb.ok()); if(!sa.ok() || !sb.ok()) return;
+  phantomx::consensus::SlashEvidence e;
+  e.role = "verifier";
+  e.entity_id_hex = phantomx::to_hex(std::span<const std::uint8_t>(vs[0].kp.pub.bytes.data(), 32));
+  e.height = 10;
+  e.reporter_address = "rphx1reporter";
+  e.msg_a = msg_a; e.msg_b = msg_b;
+  e.sig_a = sa.value().bytes; e.sig_b = sb.value().bytes;
+  std::string err;
+  PHX_EXPECT(phantomx::consensus::verify_double_sign_evidence(e, &err));
+}
+
+PHX_TEST(slash_double_sign_evidence_rejects_same_message) {
+  auto vs = make_verifiers();
+  phantomx::consensus::BlockAttestationCommitment c;
+  c.network_tag = "regtest"; c.height = 10; c.prev_hash = phantomx::Hash256Bytes{};
+  c.merkle_noncoinbase_root = phantomx::Hash256Bytes{}; c.pool_reward_address = "rphx1qpool";
+  c.certificate_hash_hex = std::string(64,'0'); c.evidence_hash_hex = std::string(64,'0'); c.snapshot_id_hex = std::string(64,'0');
+  c.worker_contribution_root = phantomx::Hash256Bytes{};
+  auto msg = phantomx::consensus::block_attestation_signing_message(c, 545259519);
+  auto sa = phantomx::crypto::sign(std::span<const std::uint8_t>(msg.data(), msg.size()), vs[0].kp.sec);
+  PHX_EXPECT(sa.ok()); if(!sa.ok()) return;
+  phantomx::consensus::SlashEvidence e;
+  e.role = "verifier";
+  e.entity_id_hex = phantomx::to_hex(std::span<const std::uint8_t>(vs[0].kp.pub.bytes.data(), 32));
+  e.height = 10;
+  e.msg_a = msg; e.msg_b = msg;
+  e.sig_a = sa.value().bytes; e.sig_b = sa.value().bytes;
+  std::string err;
+  PHX_EXPECT(!phantomx::consensus::verify_double_sign_evidence(e, &err));
+}

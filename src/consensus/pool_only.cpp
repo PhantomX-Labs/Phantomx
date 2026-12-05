@@ -486,4 +486,50 @@ bool apply_pool_tx_payload(PoolRegistryState& st, const PoolTxPayload& p, std::u
   return seterr("unknown pool op");
 }
 
+
+std::string encode_slash_evidence(const SlashEvidence& e) {
+  std::ostringstream os;
+  os << "PHXSLASH1|" << e.role << "|" << e.entity_id_hex << "|" << e.height << "|" << e.reporter_address
+     << "|" << to_hex(std::span<const std::uint8_t>(e.msg_a.data(), e.msg_a.size()))
+     << "|" << to_hex(std::span<const std::uint8_t>(e.sig_a.data(), e.sig_a.size()))
+     << "|" << to_hex(std::span<const std::uint8_t>(e.msg_b.data(), e.msg_b.size()))
+     << "|" << to_hex(std::span<const std::uint8_t>(e.sig_b.data(), e.sig_b.size()));
+  return os.str();
+}
+
+Result<SlashEvidence> decode_slash_evidence(std::string_view s) {
+  auto parts = split_pipe(std::string(s));
+  if (parts.size() < 9 || parts[0] != "PHXSLASH1") return MakeError(ErrorCode::kInvalidArgument, "bad slash evidence");
+  SlashEvidence e;
+  e.role = parts[1]; e.entity_id_hex = parts[2];
+  try { e.height = static_cast<std::uint32_t>(std::stoul(parts[3])); } catch (...) { return MakeError(ErrorCode::kInvalidArgument, "bad slash height"); }
+  e.reporter_address = parts[4];
+  std::vector<std::uint8_t> ma, mb;
+  if (!from_hex(parts[5], ma) || !from_hex(parts[7], mb)) return MakeError(ErrorCode::kInvalidArgument, "bad slash msg hex");
+  e.msg_a = std::move(ma); e.msg_b = std::move(mb);
+  auto sa = parse_hex_fixed<64>(parts[6]); if (!sa.ok()) return sa.error();
+  auto sb = parse_hex_fixed<64>(parts[8]); if (!sb.ok()) return sb.error();
+  e.sig_a = sa.value(); e.sig_b = sb.value();
+  return e;
+}
+
+bool verify_double_sign_evidence(const SlashEvidence& e, std::string* err) {
+  auto seterr=[&](const char* m){ if(err) *err=m; return false; };
+  if (e.entity_id_hex.size() != 64) return seterr("bad entity id");
+  std::vector<std::uint8_t> pkb;
+  if (!from_hex(e.entity_id_hex, pkb) || pkb.size()!=32) return seterr("bad entity pubkey");
+  std::array<std::uint8_t,32> pk{}; std::copy(pkb.begin(), pkb.end(), pk.begin());
+  if (e.msg_a.empty() || e.msg_b.empty()) return seterr("empty msg");
+  if (e.msg_a == e.msg_b) return seterr("messages not different");
+  // Minimal check: signatures verify over different messages under same key.
+  // TODO: also enforce both signing messages decode to same height/network and different block binding.
+  phantomx::crypto::PublicKey pub; pub.bytes = pk;
+  phantomx::crypto::Signature sa; sa.bytes = e.sig_a;
+  phantomx::crypto::Signature sb; sb.bytes = e.sig_b;
+  if (!phantomx::crypto::verify(std::span<const std::uint8_t>(e.msg_a.data(), e.msg_a.size()), sa, pub)) return seterr("sig_a invalid");
+  if (!phantomx::crypto::verify(std::span<const std::uint8_t>(e.msg_b.data(), e.msg_b.size()), sb, pub)) return seterr("sig_b invalid");
+  // height binding check: caller/consensus should also verify both msgs correspond to same height.
+  return true;
+}
+
 }  // namespace phantomx::consensus
