@@ -1073,3 +1073,32 @@ PHX_TEST(verifier_v74_blacklisted_cannot_register) {
   err.clear();
   PHX_EXPECT(!phantomx::consensus::apply_pool_tx_payload(st, reg2, 100, 80, 50000000000ull, 1000, &err));
 }
+
+
+PHX_TEST(verifier_v74_inactive_can_reregister_active_cannot) {
+  phantomx::consensus::PoolRegistryState st;
+  phantomx::consensus::PoolTxPayload reg;
+  reg.op="register"; reg.pool_id="v1"; reg.reward_address="r"; reg.role="verifier"; reg.bond_atoms=1250000000000ull; reg.nonce=1; reg.owner_pubkey_hash_hex=std::string(64,'a');
+  std::string err;
+  PHX_EXPECT(phantomx::consensus::apply_pool_tx_payload(st, reg, 80, 80, 50000000000ull, 1000, &err));
+  // active cannot re-register
+  phantomx::consensus::PoolTxPayload reg2 = reg; reg2.nonce=2;
+  PHX_EXPECT(!phantomx::consensus::apply_pool_tx_payload(st, reg2, 100, 80, 50000000000ull, 1000, &err));
+  // mark inactive (simulates outgoing spend)
+  st.pools[0].status = "inactive";
+  err.clear();
+  PHX_EXPECT(phantomx::consensus::apply_pool_tx_payload(st, reg2, 100, 80, 50000000000ull, 1000, &err));
+  PHX_EXPECT(st.pools[0].status == "active");
+}
+
+PHX_TEST(verifier_v74_slash_inactive_becomes_blacklisted) {
+  phantomx::consensus::PoolRegistryState st;
+  phantomx::consensus::PoolTxPayload reg;
+  reg.op="register"; reg.pool_id="v1"; reg.reward_address="r"; reg.role="verifier"; reg.bond_atoms=1250000000000ull; reg.nonce=1; reg.owner_pubkey_hash_hex=std::string(64,'a');
+  std::string err;
+  PHX_EXPECT(phantomx::consensus::apply_pool_tx_payload(st, reg, 80, 80, 50000000000ull, 1000, &err));
+  st.pools[0].status = "inactive"; // bond moved
+  phantomx::consensus::PoolTxPayload sl; sl.op="slash"; sl.pool_id="v1"; sl.role="verifier"; sl.nonce=2;
+  PHX_EXPECT(phantomx::consensus::apply_pool_tx_payload(st, sl, 120, 80, 50000000000ull, 1000, &err));
+  PHX_EXPECT(st.pools[0].status == "blacklisted");
+}

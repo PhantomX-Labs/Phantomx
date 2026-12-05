@@ -447,11 +447,21 @@ bool apply_pool_tx_payload(PoolRegistryState& st, const PoolTxPayload& p, std::u
     if (existing.has_value()) {
       if (existing->status == "blacklisted") return seterr("entity blacklisted");
       // v7.4: allow verifier re-register only when inactive (bond moved) and not blacklisted
-      if (role == "verifier" && existing->status == "inactive") {
-        // will be handled as re-activation below by replacing entry
-      } else {
+      if (!(role == "verifier" && existing->status == "inactive")) {
         return seterr("entity already registered");
       }
+      // re-register inactive verifier: replace entry
+      if (height < bootstrap_end_height) return seterr("verifier registration not open before bootstrap end");
+      const std::uint64_t required_verifier = 1250000000000ull; // 12,500 PHX
+      if (p.bond_atoms != required_verifier) return seterr("verifier bond must be exact 12500 PHX");
+      for (auto& ent : st.pools) {
+        if (ent.pool_id == p.pool_id && ent.role == role) {
+          ent.reward_address = p.reward_address; ent.endpoint=p.endpoint; ent.name=p.name; ent.bond_atoms=p.bond_atoms;
+          ent.status="active"; ent.updated_height=height; ent.exit_height=0; ent.bond_paid_height=height; ent.owner_pubkey_hash_hex=p.owner_pubkey_hash_hex;
+          return true;
+        }
+      }
+      return seterr("entity not found for re-register");
     }
     if (role == "verifier") {
       if (height < bootstrap_end_height) return seterr("verifier registration not open before bootstrap end");
@@ -489,7 +499,11 @@ bool apply_pool_tx_payload(PoolRegistryState& st, const PoolTxPayload& p, std::u
     it->status = "exited"; it->exit_height = height; it->updated_height = height; return true;
   }
   if (p.op == "slash") {
-    if (it->status == "slashed") return seterr("pool already slashed");
+    if (it->status == "slashed" || it->status == "blacklisted") return seterr("entity already slashed/blacklisted");
+    // v7.4: if verifier bond was already moved (inactive), permanent blacklist
+    if (it->role == "verifier" && it->status == "inactive") {
+      it->status = "blacklisted"; it->exit_height = height; it->updated_height = height; it->bond_atoms = 0; return true;
+    }
     it->status = "slashed"; it->exit_height = height; it->updated_height = height; it->bond_atoms = 0; return true;
   }
   return seterr("unknown pool op");

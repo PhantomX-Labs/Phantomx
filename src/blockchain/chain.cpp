@@ -915,11 +915,11 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
       if (!ev.ok()) return MakeError(ErrorCode::kInvalidArgument, "slash tx invalid evidence payload");
       std::string verr;
       if (!phantomx::consensus::verify_double_sign_evidence(ev.value(), &verr)) return MakeError(ErrorCode::kInvalidArgument, std::string("slash evidence invalid: ")+verr);
-      // must spend a bond UTXO
       std::uint64_t bond_in = 0;
       bool spends_bond=false;
       const auto ev_id_hash = sha256(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(ev.value().entity_id_hex.data()), ev.value().entity_id_hex.size()));
       const std::string ev_id_hash_hex = to_hex(std::span<const std::uint8_t>(ev_id_hash.data(), ev_id_hash.size()));
+      // Case 1: pool/legacy bond-lock UTXO (0x02)
       for (const auto& in : tx.inputs) {
         auto u = utxos.get(in.prevout);
         if (u.has_value() && u->script_pubkey.size()==66 && u->script_pubkey[0]==0x02 && (u->script_pubkey[1]==1 || u->script_pubkey[1]==2)) {
@@ -927,23 +927,57 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
           if (eid_hex == ev.value().entity_id_hex || eid_hex == ev_id_hash_hex) { spends_bond=true; bond_in += u->amount_atoms; }
         }
       }
-      if (!spends_bond || bond_in == 0) return MakeError(ErrorCode::kInvalidArgument, "slash: no matching bond UTXO spent");
-      // split 10% reporter, 90% incentive pool accounting credit. No value-bearing 90% UTXO (prevents double count).
-      const std::uint64_t reporter_amt = bond_in / 10;
-      const std::uint64_t pool_credit = bond_in - reporter_amt;
-      bool paid_reporter=false;
-      bool has_audit_marker=false;
-      std::uint64_t total_out=0;
-      for (const auto& out : tx.outputs) {
-        total_out += out.amount_atoms;
-        if (out.amount_atoms == reporter_amt && out.amount_atoms > 0) paid_reporter = true;
-        if (out.amount_atoms == 0 && !out.script_pubkey.empty() && (out.script_pubkey[0] == 0x03 || out.script_pubkey[0] == 0x6a)) has_audit_marker = true;
+      // Case 2 (v7.4 verifier): spend normal P2PK UTXO at verifier address (bond still present)
+      if (!spends_bond) {
+        // find verifier entry to know owner address hash
+        auto cur = get_metadata("pool_registry_v1");
+        consensus::PoolRegistryState st;
+        if (cur.ok() && cur.value().has_value()) {
+          const std::string& js = *cur.value();
+          auto pos = js.find("\"registry\":");
+          if (pos != std::string::npos) { auto sub = js.substr(pos + 11); if (!sub.empty() && sub.back()=='}') sub.pop_back(); auto parsed = consensus::pool_registry_from_json(sub); if (parsed.ok()) st = parsed.value(); }
+          else { auto parsed = consensus::pool_registry_from_json(js); if (parsed.ok()) st = parsed.value(); }
+        }
+        for (const auto& ent : st.pools) {
+          if (ent.role == "verifier" && ent.pool_id == ev.value().entity_id_hex && !ent.owner_pubkey_hash_hex.empty()) {
+            std::vector<std::uint8_t> oh; from_hex(ent.owner_pubkey_hash_hex, oh);
+            if (oh.size()==32) {
+              for (const auto& in : tx.inputs) {
+                auto u = utxos.get(in.prevout);
+                if (u.has_value() && u->script_pubkey.size()==34 && u->script_pubkey[0]==0x01 && u->script_pubkey[1]==0x20 && std::equal(oh.begin(), oh.end(), u->script_pubkey.begin()+2)) {
+                  spends_bond=true; bond_in += u->amount_atoms;
+                }
+              }
+            }
+            break;
+          }
+        }
       }
-      if (!paid_reporter) return MakeError(ErrorCode::kInvalidArgument, "slash: reporter payout missing (10%)");
-      if (!has_audit_marker) return MakeError(ErrorCode::kInvalidArgument, "slash: audit marker missing");
-      // Prevent value leak: only reporter payout may carry value; remainder is accounted as incentive pool credit.
-      if (total_out != reporter_amt) return MakeError(ErrorCode::kInvalidArgument, "slash: outputs must be reporter (10%) + zero-value audit marker only");
-      (void)pool_credit;
+      // Case 3 (v7.4): bond moved, evidence valid => blacklist-only slash (no value transfer)
+      if (!spends_bond || bond_in == 0) {
+        // allow blacklist-only: no value outputs except zero-value audit marker
+        std::uint64_t total_out=0; bool has_audit_marker=false;
+        for (const auto& out : tx.outputs) { total_out += out.amount_atoms; if (out.amount_atoms==0 && !out.script_pubkey.empty() && (out.script_pubkey[0]==0x03 || out.script_pubkey[0]==0x6a)) has_audit_marker=true; }
+        if (!has_audit_marker) return MakeError(ErrorCode::kInvalidArgument, "slash: audit marker missing");
+        if (total_out != 0) return MakeError(ErrorCode::kInvalidArgument, "slash: blacklist-only slash must have no value outputs");
+        // valid evidence, bond already moved => accepted as blacklist-only
+      } else {
+        // split 10% reporter, 90% incentive pool accounting credit. No value-bearing 90% UTXO (prevents double count).
+        const std::uint64_t reporter_amt = bond_in / 10;
+        const std::uint64_t pool_credit = bond_in - reporter_amt;
+        bool paid_reporter=false;
+        bool has_audit_marker=false;
+        std::uint64_t total_out=0;
+        for (const auto& out : tx.outputs) {
+          total_out += out.amount_atoms;
+          if (out.amount_atoms == reporter_amt && out.amount_atoms > 0) paid_reporter = true;
+          if (out.amount_atoms == 0 && !out.script_pubkey.empty() && (out.script_pubkey[0] == 0x03 || out.script_pubkey[0] == 0x6a)) has_audit_marker = true;
+        }
+        if (!paid_reporter) return MakeError(ErrorCode::kInvalidArgument, "slash: reporter payout missing (10%)");
+        if (!has_audit_marker) return MakeError(ErrorCode::kInvalidArgument, "slash: audit marker missing");
+        if (total_out != reporter_amt) return MakeError(ErrorCode::kInvalidArgument, "slash: outputs must be reporter (10%) + zero-value audit marker only");
+        (void)pool_credit;
+      }
     }
   }
   return Result<void>{};
@@ -1210,11 +1244,11 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
       if (!ev.ok()) return MakeError(ErrorCode::kInvalidArgument, "slash tx invalid evidence payload");
       std::string verr;
       if (!phantomx::consensus::verify_double_sign_evidence(ev.value(), &verr)) return MakeError(ErrorCode::kInvalidArgument, std::string("slash evidence invalid: ")+verr);
-      // must spend a bond UTXO
       std::uint64_t bond_in = 0;
       bool spends_bond=false;
       const auto ev_id_hash = sha256(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(ev.value().entity_id_hex.data()), ev.value().entity_id_hex.size()));
       const std::string ev_id_hash_hex = to_hex(std::span<const std::uint8_t>(ev_id_hash.data(), ev_id_hash.size()));
+      // Case 1: pool/legacy bond-lock UTXO (0x02)
       for (const auto& in : tx.inputs) {
         auto u = utxos.get(in.prevout);
         if (u.has_value() && u->script_pubkey.size()==66 && u->script_pubkey[0]==0x02 && (u->script_pubkey[1]==1 || u->script_pubkey[1]==2)) {
@@ -1222,23 +1256,57 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
           if (eid_hex == ev.value().entity_id_hex || eid_hex == ev_id_hash_hex) { spends_bond=true; bond_in += u->amount_atoms; }
         }
       }
-      if (!spends_bond || bond_in == 0) return MakeError(ErrorCode::kInvalidArgument, "slash: no matching bond UTXO spent");
-      // split 10% reporter, 90% incentive pool accounting credit. No value-bearing 90% UTXO (prevents double count).
-      const std::uint64_t reporter_amt = bond_in / 10;
-      const std::uint64_t pool_credit = bond_in - reporter_amt;
-      bool paid_reporter=false;
-      bool has_audit_marker=false;
-      std::uint64_t total_out=0;
-      for (const auto& out : tx.outputs) {
-        total_out += out.amount_atoms;
-        if (out.amount_atoms == reporter_amt && out.amount_atoms > 0) paid_reporter = true;
-        if (out.amount_atoms == 0 && !out.script_pubkey.empty() && (out.script_pubkey[0] == 0x03 || out.script_pubkey[0] == 0x6a)) has_audit_marker = true;
+      // Case 2 (v7.4 verifier): spend normal P2PK UTXO at verifier address (bond still present)
+      if (!spends_bond) {
+        // find verifier entry to know owner address hash
+        auto cur = get_metadata("pool_registry_v1");
+        consensus::PoolRegistryState st;
+        if (cur.ok() && cur.value().has_value()) {
+          const std::string& js = *cur.value();
+          auto pos = js.find("\"registry\":");
+          if (pos != std::string::npos) { auto sub = js.substr(pos + 11); if (!sub.empty() && sub.back()=='}') sub.pop_back(); auto parsed = consensus::pool_registry_from_json(sub); if (parsed.ok()) st = parsed.value(); }
+          else { auto parsed = consensus::pool_registry_from_json(js); if (parsed.ok()) st = parsed.value(); }
+        }
+        for (const auto& ent : st.pools) {
+          if (ent.role == "verifier" && ent.pool_id == ev.value().entity_id_hex && !ent.owner_pubkey_hash_hex.empty()) {
+            std::vector<std::uint8_t> oh; from_hex(ent.owner_pubkey_hash_hex, oh);
+            if (oh.size()==32) {
+              for (const auto& in : tx.inputs) {
+                auto u = utxos.get(in.prevout);
+                if (u.has_value() && u->script_pubkey.size()==34 && u->script_pubkey[0]==0x01 && u->script_pubkey[1]==0x20 && std::equal(oh.begin(), oh.end(), u->script_pubkey.begin()+2)) {
+                  spends_bond=true; bond_in += u->amount_atoms;
+                }
+              }
+            }
+            break;
+          }
+        }
       }
-      if (!paid_reporter) return MakeError(ErrorCode::kInvalidArgument, "slash: reporter payout missing (10%)");
-      if (!has_audit_marker) return MakeError(ErrorCode::kInvalidArgument, "slash: audit marker missing");
-      // Prevent value leak: only reporter payout may carry value; remainder is accounted as incentive pool credit.
-      if (total_out != reporter_amt) return MakeError(ErrorCode::kInvalidArgument, "slash: outputs must be reporter (10%) + zero-value audit marker only");
-      (void)pool_credit;
+      // Case 3 (v7.4): bond moved, evidence valid => blacklist-only slash (no value transfer)
+      if (!spends_bond || bond_in == 0) {
+        // allow blacklist-only: no value outputs except zero-value audit marker
+        std::uint64_t total_out=0; bool has_audit_marker=false;
+        for (const auto& out : tx.outputs) { total_out += out.amount_atoms; if (out.amount_atoms==0 && !out.script_pubkey.empty() && (out.script_pubkey[0]==0x03 || out.script_pubkey[0]==0x6a)) has_audit_marker=true; }
+        if (!has_audit_marker) return MakeError(ErrorCode::kInvalidArgument, "slash: audit marker missing");
+        if (total_out != 0) return MakeError(ErrorCode::kInvalidArgument, "slash: blacklist-only slash must have no value outputs");
+        // valid evidence, bond already moved => accepted as blacklist-only
+      } else {
+        // split 10% reporter, 90% incentive pool accounting credit. No value-bearing 90% UTXO (prevents double count).
+        const std::uint64_t reporter_amt = bond_in / 10;
+        const std::uint64_t pool_credit = bond_in - reporter_amt;
+        bool paid_reporter=false;
+        bool has_audit_marker=false;
+        std::uint64_t total_out=0;
+        for (const auto& out : tx.outputs) {
+          total_out += out.amount_atoms;
+          if (out.amount_atoms == reporter_amt && out.amount_atoms > 0) paid_reporter = true;
+          if (out.amount_atoms == 0 && !out.script_pubkey.empty() && (out.script_pubkey[0] == 0x03 || out.script_pubkey[0] == 0x6a)) has_audit_marker = true;
+        }
+        if (!paid_reporter) return MakeError(ErrorCode::kInvalidArgument, "slash: reporter payout missing (10%)");
+        if (!has_audit_marker) return MakeError(ErrorCode::kInvalidArgument, "slash: audit marker missing");
+        if (total_out != reporter_amt) return MakeError(ErrorCode::kInvalidArgument, "slash: outputs must be reporter (10%) + zero-value audit marker only");
+        (void)pool_credit;
+      }
     }
   }
 
