@@ -1241,7 +1241,23 @@ PHX_TEST(verifier_v74_spend_marks_inactive_and_reorg_restores) {
     const auto vshare = phantomx::rewards::bps_share(subsidy, phantomx::rewards::kVerifierShareBps);
     const auto cshare = subsidy - vshare;
     phantomx::TxOut cout; cout.amount_atoms=cshare; auto rspk = phantomx::script_pubkey_for_address(reward, phantomx::address_hrp(phantomx::Network::kRegtest)); if(rspk.ok()) cout.script_pubkey=rspk.value(); coin.outputs.push_back(cout);
-    phantomx::TxOut vout; vout.amount_atoms=vshare; auto tpp = make_params(vs,1); const auto vaddr = phantomx::consensus::deterministic_verifier_payout_address(tpp,h,phantomx::address_hrp(phantomx::Network::kRegtest)); auto vspk = phantomx::script_pubkey_for_address(vaddr, phantomx::address_hrp(phantomx::Network::kRegtest)); if(vspk.ok()) vout.script_pubkey=vspk.value(); coin.outputs.push_back(vout);
+    phantomx::TxOut vout; vout.amount_atoms=vshare;
+    auto tpp = make_params(vs,1);
+    std::string vaddr = phantomx::consensus::deterministic_verifier_payout_address(tpp,h,phantomx::address_hrp(phantomx::Network::kRegtest));
+    const std::uint64_t bootstrap_end_v = 80ull;
+    if (h >= bootstrap_end_v) {
+      phantomx::consensus::PoolRegistryState st_now;
+      auto curm = db.value().get_metadata("pool_registry_v1");
+      if (curm.ok() && curm.value().has_value()) {
+        const std::string& js = *curm.value();
+        auto pos = js.find("\"registry\":");
+        if (pos != std::string::npos) { auto sub = js.substr(pos + 11); if (!sub.empty() && sub.back()=='}') sub.pop_back(); auto pr = phantomx::consensus::pool_registry_from_json(sub); if (pr.ok()) st_now = pr.value(); }
+        else { auto pr = phantomx::consensus::pool_registry_from_json(js); if (pr.ok()) st_now = pr.value(); }
+      }
+      const auto vt = phantomx::consensus::resolve_verifier_payout_target(st_now, tpp, h, bootstrap_end_v, phantomx::address_hrp(phantomx::Network::kRegtest));
+      if (!vt.address.empty()) vaddr = vt.address;
+    }
+    auto vspk = phantomx::script_pubkey_for_address(vaddr, phantomx::address_hrp(phantomx::Network::kRegtest)); if(vspk.ok()) vout.script_pubkey=vspk.value(); coin.outputs.push_back(vout);
     b.transactions.push_back(coin);
     for (const auto& t : extra) b.transactions.push_back(t);
     std::vector<phantomx::Hash256Bytes> ids; for (const auto& t : b.transactions) ids.push_back(phantomx::txid(t));
@@ -1273,7 +1289,27 @@ PHX_TEST(verifier_v74_spend_marks_inactive_and_reorg_restores) {
   if (m102.ok() && m102.value().has_value()) { std::cerr << "M102=" << *m102.value() << std::endl; PHX_EXPECT(m102.value()->find("\"status\":\"active\"") != std::string::npos); }
 
   // block 103: coinbase only (incoming/no spend from verifier) -> stays active
+  // At height >= bootstrap_end the coinbase verifier payout follows turn registry (vtest1).
   auto b103 = make_signed_block(prev, 103, reward, vs, {3,0,1}, phantomx::consensus::kPoolOnlyBits, 100);
+  // Patch verifier payout output to turn-registry selected address (vtest1 reward = reward).
+  {
+    auto st_now = phantomx::consensus::PoolRegistryState{};
+    auto curm = db.value().get_metadata("pool_registry_v1");
+    if (curm.ok() && curm.value().has_value()) {
+      const std::string& js = *curm.value();
+      auto pos = js.find("\"registry\":");
+      if (pos != std::string::npos) { auto sub = js.substr(pos + 11); if (!sub.empty() && sub.back()=='}') sub.pop_back(); auto pr = phantomx::consensus::pool_registry_from_json(sub); if (pr.ok()) st_now = pr.value(); }
+    }
+    auto sel = phantomx::consensus::select_verifier_turn(st_now, 103);
+    if (sel.ok && !sel.reward_address.empty()) {
+      auto vspk2 = phantomx::script_pubkey_for_address(sel.reward_address, phantomx::address_hrp(phantomx::Network::kRegtest));
+      if (vspk2.ok() && b103.transactions[0].outputs.size() >= 2) b103.transactions[0].outputs[1].script_pubkey = vspk2.value();
+      std::vector<phantomx::Hash256Bytes> ids2; for (const auto& t : b103.transactions) ids2.push_back(phantomx::txid(t));
+      b103.header.merkle_root = phantomx::merkle_root(std::move(ids2));
+      // re-sign? no: make_signed_block signed attestation over commitment; coinbase outputs changed but commitment doesn't bind outputs except via merkle? merkle includes txids so must recompute.
+      // attestation is over commitment fields, not coinbase outputs; block merkle changed => need to recompute merkle only.
+    }
+  }
   PHX_EXPECT(db.value().apply_block(b103).ok());
   prev = phantomx::block_hash(b103.header);
   auto m103 = db.value().get_metadata("pool_registry_v1");
@@ -1374,4 +1410,163 @@ PHX_TEST(verifier_turn_reward_address_fallback_when_no_active) {
   st.pools.push_back(e);
   auto addr2 = phantomx::consensus::deterministic_verifier_turn_reward_address(st, 10);
   PHX_EXPECT(addr2 == "rphx1verifier");
+}
+
+static std::string regtest_addr_from_seed(std::uint8_t n) {
+  auto seed = seed_for(n);
+  auto kp = phantomx::crypto::keypair_from_seed(phantomx::crypto::KeyRole::kWalletSigning, std::span<const std::uint8_t, 32>(seed.data(), seed.size()));
+  if (!kp.ok()) return {};
+  auto addr = phantomx::encode_phantomx_address(phantomx::address_hrp(phantomx::Network::kRegtest), 0, std::span<const std::uint8_t>(kp.value().pub.bytes.data(), kp.value().pub.bytes.size()));
+  return addr.ok() ? addr.value() : std::string{};
+}
+
+PHX_TEST(coinbase_verifier_payout_uses_turn_registry_after_bootstrap_end) {
+  auto vs = make_verifiers();
+  // activation at 1 so pool-only active; bootstrap_end gate is 80 for regtest.
+  auto p = make_params(vs, 1);
+  phantomx::consensus::set_pool_only_params_for_test(p);
+
+  auto dbpath = std::filesystem::temp_directory_path() / "phantomx_a3_turn_coinbase.db";
+  std::error_code ec; std::filesystem::remove(dbpath, ec);
+  auto db = phantomx::blockchain::ChainDatabase::open(dbpath);
+  PHX_EXPECT(db.ok()); if(!db.ok()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  db.value().set_network(phantomx::Network::kRegtest);
+
+  // Build registry with one active verifier that has a known reward address (different from bootstrap seats).
+  const std::string turn_reward = regtest_addr_from_seed(77);
+  PHX_EXPECT(!turn_reward.empty());
+  phantomx::consensus::PoolRegistryState st;
+  phantomx::consensus::PoolRegistryEntry ve;
+  ve.pool_id = "verifier_turn_1";
+  ve.reward_address = turn_reward;
+  ve.role = "verifier";
+  ve.status = "active";
+  ve.owner_pubkey_hash_hex = std::string(64, 'c');
+  st.pools.push_back(ve);
+  const auto reg_json = std::string("{\"source_height\":79,\"source_hash\":\"\",\"registry\":") + phantomx::consensus::pool_registry_to_json(st) + "}";
+  PHX_EXPECT(db.value().set_metadata("pool_registry_v1", reg_json).ok());
+
+  const std::uint32_t height = 80; // == bootstrap_end
+  const auto prev = phantomx::Hash256Bytes{}; // not checked by validate_block_structure
+  const std::string pool_reward = regtest_reward_address();
+  PHX_EXPECT(!pool_reward.empty());
+
+  // helper to build a signed block paying a specific verifier address
+  auto make = [&](const std::string& verifier_addr) {
+    phantomx::Block b;
+    b.header.version = phantomx::kBlockVersionV1;
+    b.header.prev_hash = prev;
+    b.header.timestamp = 1800000000ULL + height;
+    b.header.height = height;
+    b.header.nonce = 0;
+    b.header.bits = phantomx::consensus::kPoolOnlyBits;
+    phantomx::consensus::BlockAttestationCommitment c;
+    c.network_tag = "regtest"; c.height = height; c.prev_hash = prev;
+    c.merkle_noncoinbase_root = phantomx::Hash256Bytes{};
+    c.pool_reward_address = pool_reward;
+    c.slot_id = height; c.attested_weight = 100; c.active_miners = 1; c.epoch = 0;
+    c.certificate_hash_hex = std::string(64,'0'); c.evidence_hash_hex = std::string(64,'0'); c.snapshot_id_hex = std::string(64,'0');
+    std::vector<TestVerifier> signers; for (auto i : std::vector<size_t>{0,1,2}) signers.push_back(vs[i]);
+    const std::string commitment = make_commitment_sig(c, signers, b.header.bits);
+    phantomx::Transaction tx; tx.version = phantomx::kTxVersionV1; tx.kind = phantomx::kTxKindCoinbase;
+    phantomx::TxIn in; in.prevout.txid = phantomx::Hash256Bytes{}; in.prevout.vout = 0xFFFFFFFFu;
+    in.script_sig.assign(commitment.begin(), commitment.end()); in.sequence = 0xFFFFFFFFu; tx.inputs.push_back(in);
+    const auto subsidy = phantomx::rewards::block_subsidy_atoms(height, phantomx::Network::kRegtest);
+    const auto vshare = phantomx::rewards::bps_share(subsidy, phantomx::rewards::kVerifierShareBps);
+    const auto cshare = subsidy - vshare;
+    phantomx::TxOut out; out.amount_atoms = cshare;
+    auto spk = phantomx::script_pubkey_for_address(pool_reward, phantomx::address_hrp(phantomx::Network::kRegtest));
+    if (spk.ok()) out.script_pubkey = spk.value();
+    tx.outputs.push_back(out);
+    phantomx::TxOut vout; vout.amount_atoms = vshare;
+    auto vspk = phantomx::script_pubkey_for_address(verifier_addr, phantomx::address_hrp(phantomx::Network::kRegtest));
+    if (vspk.ok()) vout.script_pubkey = vspk.value();
+    tx.outputs.push_back(vout);
+    tx.locktime = 0; b.transactions.push_back(tx);
+    std::vector<phantomx::Hash256Bytes> ids; for (const auto& t : b.transactions) ids.push_back(phantomx::txid(t));
+    b.header.merkle_root = phantomx::merkle_root(std::move(ids));
+    return b;
+  };
+
+  // Turn registry selects the active verifier at height 80.
+  auto sel = phantomx::consensus::select_verifier_turn(st, height);
+  PHX_EXPECT(sel.ok);
+  PHX_EXPECT(sel.reward_address == turn_reward);
+  auto good = make(turn_reward);
+  PHX_EXPECT(db.value().validate_block_structure(good).ok());
+
+  // Bootstrap seat address (static) must be rejected when turn registry has an active verifier.
+  const std::string bootstrap_addr = phantomx::consensus::deterministic_verifier_payout_address(p, height, phantomx::address_hrp(phantomx::Network::kRegtest));
+  PHX_EXPECT(!bootstrap_addr.empty());
+  PHX_EXPECT(bootstrap_addr != turn_reward);
+  auto bad = make(bootstrap_addr);
+  PHX_EXPECT(!db.value().validate_block_structure(bad).ok());
+
+  (void)db.value().close();
+  std::filesystem::remove(dbpath, ec);
+  phantomx::consensus::clear_pool_only_params_for_test();
+}
+
+PHX_TEST(coinbase_verifier_payout_keeps_bootstrap_rule_before_bootstrap_end) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1); // active from 1
+  phantomx::consensus::set_pool_only_params_for_test(p);
+
+  auto dbpath = std::filesystem::temp_directory_path() / "phantomx_a3_bootstrap_gate.db";
+  std::error_code ec; std::filesystem::remove(dbpath, ec);
+  auto db = phantomx::blockchain::ChainDatabase::open(dbpath);
+  PHX_EXPECT(db.ok()); if(!db.ok()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  db.value().set_network(phantomx::Network::kRegtest);
+
+  // Registry has an active verifier, but height < bootstrap_end => bootstrap rule must still apply.
+  const std::string turn_reward = regtest_addr_from_seed(78);
+  phantomx::consensus::PoolRegistryState st;
+  phantomx::consensus::PoolRegistryEntry ve; ve.pool_id="verifier_turn_2"; ve.reward_address=turn_reward; ve.role="verifier"; ve.status="active"; ve.owner_pubkey_hash_hex=std::string(64,'d');
+  st.pools.push_back(ve);
+  const auto reg_json = std::string("{\"source_height\":10,\"source_hash\":\"\",\"registry\":") + phantomx::consensus::pool_registry_to_json(st) + "}";
+  PHX_EXPECT(db.value().set_metadata("pool_registry_v1", reg_json).ok());
+
+  const std::uint32_t height = 79; // < bootstrap_end (80)
+  const auto prev = phantomx::Hash256Bytes{};
+  const std::string pool_reward = regtest_reward_address();
+  phantomx::Block b;
+  b.header.version = phantomx::kBlockVersionV1; b.header.prev_hash = prev; b.header.timestamp = 1800000000ULL + height;
+  b.header.height = height; b.header.nonce = 0; b.header.bits = phantomx::consensus::kPoolOnlyBits;
+  phantomx::consensus::BlockAttestationCommitment c;
+  c.network_tag = "regtest"; c.height = height; c.prev_hash = prev; c.merkle_noncoinbase_root = phantomx::Hash256Bytes{};
+  c.pool_reward_address = pool_reward; c.slot_id = height; c.attested_weight = 100; c.active_miners = 1; c.epoch = 0;
+  c.certificate_hash_hex = std::string(64,'0'); c.evidence_hash_hex = std::string(64,'0'); c.snapshot_id_hex = std::string(64,'0');
+  std::vector<TestVerifier> signers; for (auto i : std::vector<size_t>{0,1,2}) signers.push_back(vs[i]);
+  const std::string commitment = make_commitment_sig(c, signers, b.header.bits);
+  phantomx::Transaction tx; tx.version = phantomx::kTxVersionV1; tx.kind = phantomx::kTxKindCoinbase;
+  phantomx::TxIn in; in.prevout.txid = phantomx::Hash256Bytes{}; in.prevout.vout = 0xFFFFFFFFu;
+  in.script_sig.assign(commitment.begin(), commitment.end()); in.sequence = 0xFFFFFFFFu; tx.inputs.push_back(in);
+  const auto subsidy = phantomx::rewards::block_subsidy_atoms(height, phantomx::Network::kRegtest);
+  const auto vshare = phantomx::rewards::bps_share(subsidy, phantomx::rewards::kVerifierShareBps);
+  const auto cshare = subsidy - vshare;
+  phantomx::TxOut out; out.amount_atoms = cshare;
+  auto spk = phantomx::script_pubkey_for_address(pool_reward, phantomx::address_hrp(phantomx::Network::kRegtest)); if (spk.ok()) out.script_pubkey = spk.value();
+  tx.outputs.push_back(out);
+  // pay bootstrap seat (old rule) even though registry exists
+  const std::string bootstrap_addr = phantomx::consensus::deterministic_verifier_payout_address(p, height, phantomx::address_hrp(phantomx::Network::kRegtest));
+  phantomx::TxOut vout; vout.amount_atoms = vshare;
+  auto vspk = phantomx::script_pubkey_for_address(bootstrap_addr, phantomx::address_hrp(phantomx::Network::kRegtest)); if (vspk.ok()) vout.script_pubkey = vspk.value();
+  tx.outputs.push_back(vout);
+  tx.locktime = 0; b.transactions.push_back(tx);
+  std::vector<phantomx::Hash256Bytes> ids; for (const auto& tt : b.transactions) ids.push_back(phantomx::txid(tt)); b.header.merkle_root = phantomx::merkle_root(std::move(ids));
+
+  // Bootstrap rule should pass before bootstrap_end.
+  PHX_EXPECT(db.value().validate_block_structure(b).ok());
+
+  // Turn-registry address should be rejected before bootstrap_end (wrong for bootstrap rule).
+  if (turn_reward != bootstrap_addr) {
+    phantomx::Block b2 = b;
+    b2.transactions[0].outputs[1].script_pubkey = phantomx::script_pubkey_for_address(turn_reward, phantomx::address_hrp(phantomx::Network::kRegtest)).value();
+    std::vector<phantomx::Hash256Bytes> ids2; for (const auto& tt : b2.transactions) ids2.push_back(phantomx::txid(tt)); b2.header.merkle_root = phantomx::merkle_root(std::move(ids2));
+    PHX_EXPECT(!db.value().validate_block_structure(b2).ok());
+  }
+
+  (void)db.value().close();
+  std::filesystem::remove(dbpath, ec);
+  phantomx::consensus::clear_pool_only_params_for_test();
 }

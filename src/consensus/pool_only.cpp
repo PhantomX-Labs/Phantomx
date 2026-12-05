@@ -405,6 +405,25 @@ std::string deterministic_verifier_turn_reward_address(const PoolRegistryState& 
   return sel.reward_address;
 }
 
+VerifierPayoutTarget resolve_verifier_payout_target(const PoolRegistryState& st, const PoolOnlyParams& params, std::uint64_t height, std::uint64_t bootstrap_end_height, std::string_view hrp) {
+  VerifierPayoutTarget out;
+  // Before bootstrap_end keep bootstrap/static rule.
+  if (height < bootstrap_end_height) {
+    out.address = deterministic_verifier_payout_address(params, height, hrp);
+    // keep legacy behavior: caller enforces error when address is empty
+    return out;
+  }
+  // At/after bootstrap_end: turn registry -> bootstrap seat -> incentive pool.
+  const auto turn = select_verifier_turn(st, height);
+  if (turn.ok && !turn.reward_address.empty()) {
+    out.address = turn.reward_address;
+    return out;
+  }
+  out.address = deterministic_verifier_payout_address(params, height, hrp);
+  if (out.address.empty()) out.to_incentive_pool = true;
+  return out;
+}
+
 std::string pool_registry_to_json(const PoolRegistryState& st) {
   json_t* root = json_object();
   json_t* arr = json_array();

@@ -3412,21 +3412,40 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
 
     const bool pool_only = phantomx::consensus::pool_only_active(network, next_height);
     if (pool_only) {
-      // R1 post-activation: deterministic verifier payout from chainparams (no local state).
+      // Verifier payout: before bootstrap_end keep bootstrap/static rule.
+      // At/after bootstrap_end: verifier turn registry -> bootstrap seat -> incentive pool.
       const auto pop = phantomx::consensus::pool_only_params(network);
       auto pv = phantomx::consensus::validate_pool_only_params(pop);
       if (!pv.ok()) return pv.error();
-      const std::string vaddr = phantomx::consensus::deterministic_verifier_payout_address(pop, next_height, phantomx::address_hrp(network));
-      if (vaddr.empty()) {
+      const std::uint64_t bootstrap_end_v = (network == Network::kRegtest) ? 80ull : 8000ull;
+      phantomx::consensus::PoolRegistryState reg_st;
+      auto cur_reg = chainp->get_metadata("pool_registry_v1");
+      if (cur_reg.ok() && cur_reg.value().has_value()) {
+        const std::string& js = *cur_reg.value();
+        auto pos = js.find("\"registry\":");
+        if (pos != std::string::npos) {
+          auto sub = js.substr(pos + 11);
+          if (!sub.empty() && sub.back() == '}') sub.pop_back();
+          auto parsed = phantomx::consensus::pool_registry_from_json(sub);
+          if (parsed.ok()) reg_st = parsed.value();
+        } else {
+          auto parsed = phantomx::consensus::pool_registry_from_json(js);
+          if (parsed.ok()) reg_st = parsed.value();
+        }
+      }
+      const auto vp_target = phantomx::consensus::resolve_verifier_payout_target(reg_st, pop, next_height, bootstrap_end_v, phantomx::address_hrp(network));
+      block_txs[0].outputs[0].amount_atoms = miner_share + fees;
+      if (!vp_target.address.empty()) {
+        auto vscript = phantomx::script_pubkey_for_address(vp_target.address, phantomx::address_hrp(network));
+        if (!vscript.ok()) return vscript.error();
+        TxOut vout;
+        vout.amount_atoms = verifier_share;
+        vout.script_pubkey = vscript.value();
+        block_txs[0].outputs.push_back(vout);
+      } else if (!vp_target.to_incentive_pool) {
         return MakeError(ErrorCode::kConfigError, "pool-only: unable to derive deterministic verifier payout address");
       }
-      auto vscript = phantomx::script_pubkey_for_address(vaddr, phantomx::address_hrp(network));
-      if (!vscript.ok()) return vscript.error();
-      block_txs[0].outputs[0].amount_atoms = miner_share + fees;
-      TxOut vout;
-      vout.amount_atoms = verifier_share;
-      vout.script_pubkey = vscript.value();
-      block_txs[0].outputs.push_back(vout);
+      // else incentive-pool fallback: no verifier output; 10% credited on connect.
 
       // Build PHXATT1 commitment (self-contained). active_miners is observability only.
       std::vector<Hash256Bytes> noncoinbase;

@@ -122,6 +122,16 @@ struct VerifierTurnSelection {
 // Returns reward address for the verifier turn, or empty when no active verifier exists (bootstrap/incentive-pool fallback).
 [[nodiscard]] std::string deterministic_verifier_turn_reward_address(const PoolRegistryState& st, std::uint64_t height);
 
+struct VerifierPayoutTarget {
+  std::string address;          // non-empty => pay this script address
+  bool to_incentive_pool = false; // true when no address resolved (credit incentive pool on connect)
+};
+
+// Resolve 10% verifier payout recipient for coinbase.
+// Before bootstrap_end: bootstrap seat (static chainparams) only.
+// At/after bootstrap_end: verifier turn registry -> bootstrap seat -> incentive pool.
+[[nodiscard]] VerifierPayoutTarget resolve_verifier_payout_target(const PoolRegistryState& st, const PoolOnlyParams& params, std::uint64_t height, std::uint64_t bootstrap_end_height, std::string_view hrp);
+
 // Pool tx payload (carried in OP_RETURN data). Format: "PHXPOOL1|op|pool_id|reward_address|endpoint|name|bond_atoms|nonce"
 struct PoolTxPayload {
   std::string op; // register|update|exit|topup|slash
