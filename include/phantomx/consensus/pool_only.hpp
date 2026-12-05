@@ -157,6 +157,13 @@ struct VerifierCommitteeSelection {
 // - View change rotates leader/seat order deterministically for the same height.
 // - Backup seats are the remaining active verifiers in deterministic order.
 [[nodiscard]] VerifierCommitteeSelection select_verifier_committee(const PoolRegistryState& st, std::uint64_t height, std::uint64_t view = 0);
+// Committee-based attestation verification (post-bootstrap): signatures must be from
+// committee primary/backup seats (registry), quorum required, and rewarded verifier must sign.
+[[nodiscard]] Result<void> verify_block_attestation_committee(const BlockAttestationCommitment& c,
+                                                              const PoolRegistryState& registry,
+                                                              std::uint32_t bits,
+                                                              const std::string& rewarded_pool_id_hex = "");
+
 
 // Pool tx payload (carried in OP_RETURN data). Format: "PHXPOOL1|op|pool_id|reward_address|endpoint|name|bond_atoms|nonce"
 struct PoolTxPayload {

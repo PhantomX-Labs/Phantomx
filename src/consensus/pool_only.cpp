@@ -320,6 +320,38 @@ Result<void> verify_block_attestation(const BlockAttestationCommitment& c,
   return Result<void>{};
 }
 
+Result<void> verify_block_attestation_committee(const BlockAttestationCommitment& c,
+                                                const PoolRegistryState& registry,
+                                                std::uint32_t bits,
+                                                const std::string& rewarded_pool_id_hex) {
+  auto committee = select_verifier_committee(registry, c.height, 0);
+  if (!committee.ok) return MakeError(ErrorCode::kInvalidArgument, "no active verifier committee");
+  std::set<std::string> allowed;
+  auto add_id = [&](const std::string& id){ if (id.size() == 64) allowed.insert(id); };
+  for (const auto& id : committee.seat_pool_ids) add_id(id);
+  for (const auto& id : committee.backup_pool_ids) add_id(id);
+  if (allowed.empty()) return MakeError(ErrorCode::kInvalidArgument, "committee has no signer ids");
+  std::set<std::string> seen;
+  const auto msg = block_attestation_signing_message(c, bits);
+  std::size_t valid = 0;
+  bool rewarded_signed = rewarded_pool_id_hex.empty();
+  for (const auto& s : c.signatures) {
+    const auto pkhex = to_hex32(s.first);
+    if (!allowed.count(pkhex)) return MakeError(ErrorCode::kInvalidArgument, "attestation signer not in committee");
+    if (!seen.insert(pkhex).second) continue;
+    crypto::PublicKey pk; pk.bytes = s.first;
+    crypto::Signature sig; sig.bytes = s.second;
+    if (!crypto::verify(std::span<const std::uint8_t>(msg.data(), msg.size()), sig, pk)) {
+      return MakeError(ErrorCode::kInvalidArgument, "invalid attestation signature");
+    }
+    ++valid;
+    if (!rewarded_pool_id_hex.empty() && pkhex == rewarded_pool_id_hex) rewarded_signed = true;
+  }
+  if (valid < committee.quorum) return MakeError(ErrorCode::kInvalidArgument, "attestation quorum not met");
+  if (!rewarded_signed) return MakeError(ErrorCode::kInvalidArgument, "rewarded verifier must sign attestation");
+  return Result<void>{};
+}
+
 std::optional<std::uint64_t> attested_weight_from_coinbase_script(std::string_view script_sig_text) {
   auto parsed = parse_block_attestation_commitment(script_sig_text);
   if (!parsed.ok()) return std::nullopt;

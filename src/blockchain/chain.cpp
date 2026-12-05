@@ -799,20 +799,6 @@ Result<void> ChainDatabase::validate_block_structure(const Block& block) const {
     const auto params = consensus::pool_only_params(network_);
     auto pv = consensus::validate_pool_only_params(params);
     if (!pv.ok()) return pv; // fail closed
-    auto sv = consensus::verify_block_attestation(c, params, block.header.bits);
-    if (!sv.ok()) return sv;
-
-    // Verifier payout: before bootstrap_end keep bootstrap/static rule.
-    // At/after bootstrap_end: verifier turn registry -> bootstrap seat -> incentive pool.
-    const std::uint64_t subsidy = phantomx::rewards::block_subsidy_atoms(block.header.height, network_);
-    const std::uint64_t verifier_share = phantomx::rewards::bps_share(subsidy, phantomx::rewards::kVerifierShareBps);
-    const std::uint64_t contributor_share = subsidy - verifier_share;
-    if (block.transactions[0].outputs.empty()) {
-      return MakeError(ErrorCode::kInvalidArgument, "coinbase missing pool reward output");
-    }
-    if (block.transactions[0].outputs[0].amount_atoms < contributor_share) {
-      return MakeError(ErrorCode::kInvalidArgument, "coinbase contributor share below minimum");
-    }
     const std::uint64_t bootstrap_end_v = (network_ == Network::kRegtest) ? 80ull : 8000ull;
     consensus::PoolRegistryState reg_st;
     if (block.header.height >= bootstrap_end_v) {
@@ -830,6 +816,32 @@ Result<void> ChainDatabase::validate_block_structure(const Block& block) const {
           if (parsed.ok()) reg_st = parsed.value();
         }
       }
+    }
+    if (block.header.height >= bootstrap_end_v) {
+      auto committee = consensus::select_verifier_committee(reg_st, block.header.height, 0);
+      const bool committee_pubkeys = committee.ok && committee.leader_pool_id.size() == 64;
+      if (committee_pubkeys) {
+        auto sv = consensus::verify_block_attestation_committee(c, reg_st, block.header.bits, committee.leader_pool_id);
+        if (!sv.ok()) return sv;
+      } else {
+        auto sv = consensus::verify_block_attestation(c, params, block.header.bits);
+        if (!sv.ok()) return sv;
+      }
+    } else {
+      auto sv = consensus::verify_block_attestation(c, params, block.header.bits);
+      if (!sv.ok()) return sv;
+    }
+
+    // Verifier payout: before bootstrap_end keep bootstrap/static rule.
+    // At/after bootstrap_end: committee leader -> bootstrap seat -> incentive pool.
+    const std::uint64_t subsidy = phantomx::rewards::block_subsidy_atoms(block.header.height, network_);
+    const std::uint64_t verifier_share = phantomx::rewards::bps_share(subsidy, phantomx::rewards::kVerifierShareBps);
+    const std::uint64_t contributor_share = subsidy - verifier_share;
+    if (block.transactions[0].outputs.empty()) {
+      return MakeError(ErrorCode::kInvalidArgument, "coinbase missing pool reward output");
+    }
+    if (block.transactions[0].outputs[0].amount_atoms < contributor_share) {
+      return MakeError(ErrorCode::kInvalidArgument, "coinbase contributor share below minimum");
     }
     const auto vp_target = consensus::resolve_verifier_payout_target(reg_st, params, block.header.height, bootstrap_end_v, phantomx::address_hrp(network_));
     if (!vp_target.address.empty()) {
