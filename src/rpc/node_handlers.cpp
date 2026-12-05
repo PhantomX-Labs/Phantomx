@@ -3788,6 +3788,17 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     if (cur_h + n > max_regtest_gen_h) {
       return err(req.id, RpcErrorCode::kInvalidParams, "generatetoaddress is allowed only up to height 200000");
     }
+    // Bypass fix (v6 step 1): after activation, direct mining RPCs are disabled except regtest+PHX_POOL_ONLY_TEST_HOOKS=1.
+    {
+      const auto net = chainp->network();
+      const auto popp = phantomx::consensus::pool_only_params(net);
+      const bool pool_active = popp.enabled && (static_cast<std::uint64_t>(cur_h + 1) >= popp.activation_height);
+      const bool test_hooks = (net == phantomx::Network::kRegtest) &&
+                              (std::getenv("PHX_POOL_ONLY_TEST_HOOKS") && std::string(std::getenv("PHX_POOL_ONLY_TEST_HOOKS")) == "1");
+      if (pool_active && !test_hooks) {
+        return err(req.id, RpcErrorCode::kForbidden, "generatetoaddress disabled after pool-only activation; use registered pool production path");
+      }
+    }
     json_t* arr = json_array();
     for (std::uint32_t i = 0; i < n; ++i) {
       auto r = mine_one(ait->second);
@@ -3813,8 +3824,20 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     if (ait == req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing param address");
     auto tip = chainp->tip();
     const std::uint32_t cur_h = (tip.ok() && tip.value().has_value()) ? tip.value()->height : 0u;
-    if (cur_h >= 100u) {
-      return err(req.id, RpcErrorCode::kInvalidParams, "generatetoaddress is allowed only up to height 100");
+    const std::uint32_t max_regtest_gen_h = 200000u;
+    if (cur_h + 1 > max_regtest_gen_h) {
+      return err(req.id, RpcErrorCode::kInvalidParams, "generateblock is allowed only up to height 200000");
+    }
+    // Bypass fix (v6 step 1): after activation, direct mining RPCs are disabled except regtest+PHX_POOL_ONLY_TEST_HOOKS=1.
+    {
+      const auto net = chainp->network();
+      const auto popp = phantomx::consensus::pool_only_params(net);
+      const bool pool_active = popp.enabled && (static_cast<std::uint64_t>(cur_h + 1) >= popp.activation_height);
+      const bool test_hooks = (net == phantomx::Network::kRegtest) &&
+                              (std::getenv("PHX_POOL_ONLY_TEST_HOOKS") && std::string(std::getenv("PHX_POOL_ONLY_TEST_HOOKS")) == "1");
+      if (pool_active && !test_hooks) {
+        return err(req.id, RpcErrorCode::kForbidden, "generateblock disabled after pool-only activation; use registered pool production path");
+      }
     }
     auto r = mine_one(ait->second);
     if (!r.ok()) return err(req.id, RpcErrorCode::kInternalError, r.error().to_string());
