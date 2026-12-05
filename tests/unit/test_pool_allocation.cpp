@@ -124,3 +124,16 @@ PHX_TEST(pool_allocation_two_pools_over_100_epochs_matches_evidence) {
   PHX_EXPECT(b_total > a_total);
   PHX_EXPECT(b_total < 8000LL);  // below the exact 240/300 share ratio
 }
+
+PHX_TEST(pool_slot_order_fallback_is_deterministic) {
+  const phantomx::consensus::PoolAllocationInput pool_a{"pool-a", "phx1poola", 60, true, "cert-a"};
+  const phantomx::consensus::PoolAllocationInput pool_b{"pool-b", "phx1poolb", 240, true, "cert-b"};
+  std::vector<phantomx::consensus::PoolAllocationInput> pools{pool_a, pool_b};
+  auto order = phantomx::consensus::select_pool_slot_order(pools, 1, 100);
+  PHX_EXPECT(order.size() == 2);
+  PHX_EXPECT(order[0] != order[1]);
+  PHX_EXPECT((order[0] == "pool-a" || order[0] == "pool-b"));
+  PHX_EXPECT((order[1] == "pool-a" || order[1] == "pool-b"));
+  auto order2 = phantomx::consensus::select_pool_slot_order(pools, 1, 100);
+  PHX_EXPECT(order == order2);
+}

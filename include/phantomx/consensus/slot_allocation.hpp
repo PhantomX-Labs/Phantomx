@@ -47,4 +47,10 @@ struct PoolAllocationResult {
 [[nodiscard]] bool same_height_candidate_wins(const PoolAllocationInput& lhs,
                                               const PoolAllocationInput& rhs);
 
+// Deterministic pool order for a height: primary from allocation proposer_order,
+// then remaining eligible pools as deterministic fallback (winner-first by same_height_candidate_wins).
+[[nodiscard]] std::vector<std::string> select_pool_slot_order(const std::vector<PoolAllocationInput>& pools,
+                                                              std::uint64_t epoch,
+                                                              std::uint64_t height);
+
 }  // namespace phantomx::consensus

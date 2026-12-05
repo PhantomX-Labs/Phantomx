@@ -118,4 +118,30 @@ bool same_height_candidate_wins(const PoolAllocationInput& lhs,
   return lhs.certificate_id < rhs.certificate_id;
 }
 
+std::vector<std::string> select_pool_slot_order(const std::vector<PoolAllocationInput>& pools,
+                                                std::uint64_t epoch,
+                                                std::uint64_t height) {
+  auto res = allocate_slots(pools, epoch, height);
+  std::vector<std::string> out;
+  if (!res.proposer_order.empty()) {
+    // primary is the slot for this height (height % epoch_slots)
+    const std::size_t idx = static_cast<std::size_t>(height % static_cast<std::uint64_t>(res.proposer_order.size()));
+    out.push_back(res.proposer_order[idx]);
+  }
+  // fallback: remaining eligible pools ordered by same_height_candidate_wins
+  std::vector<PoolAllocationInput> eligible;
+  for (const auto& p : pools) if (p.attested && p.attested_shares >= kMinVerifiedShares) eligible.push_back(p);
+  std::sort(eligible.begin(), eligible.end(), [](const auto& a, const auto& b){
+    if (same_height_candidate_wins(a,b)) return true;
+    if (same_height_candidate_wins(b,a)) return false;
+    return false;
+  });
+  for (const auto& p : eligible) {
+    bool exists = false;
+    for (const auto& x : out) if (x == p.pool_id) { exists = true; break; }
+    if (!exists) out.push_back(p.pool_id);
+  }
+  return out;
+}
+
 }  // namespace phantomx::consensus
