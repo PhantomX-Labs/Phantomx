@@ -133,6 +133,7 @@ class ChainDatabase {
   // Metadata
   [[nodiscard]] Result<void> set_metadata(std::string_view key, std::string_view value);
   [[nodiscard]] Result<std::optional<std::string>> get_metadata(std::string_view key) const;
+  [[nodiscard]] Result<void> rebuild_pool_registry_cache();
 
   // Verifier registration challenges (atomic single-use).
   struct VerifierChallengeRecord {

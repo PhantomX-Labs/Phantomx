@@ -160,6 +160,69 @@ Result<void> ChainDatabase::set_metadata(std::string_view key, std::string_view 
   return st.value().execute();
 }
 
+static std::optional<std::string> extract_pool_payload_from_script(const std::vector<std::uint8_t>& script) {
+  // Accept OP_RETURN <push> PHXPOOL1|... or raw ASCII containing PHXPOOL1
+  std::string s(script.begin(), script.end());
+  auto pos = s.find("PHXPOOL1|");
+  if (pos != std::string::npos) return s.substr(pos);
+  // also handle OP_RETURN (0x6a) + pushdata
+  for (size_t i=0;i+2<script.size();++i) {
+    if (script[i]==0x6a) {
+      size_t j=i+1;
+      size_t len=0;
+      if (script[j] < 0x4c) { len = script[j]; j++; }
+      else if (script[j]==0x4c && j+1<script.size()) { len = script[j+1]; j+=2; }
+      else continue;
+      if (j+len <= script.size()) {
+        std::string p(reinterpret_cast<const char*>(&script[j]), reinterpret_cast<const char*>(&script[j+len]));
+        if (p.rfind("PHXPOOL1|",0)==0) return p;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+Result<void> ChainDatabase::rebuild_pool_registry_cache() {
+  // Scan active blocks in height order and derive pool registry (consensus-derived, rollback-safe).
+  consensus::PoolRegistryState st;
+  auto tipr = tip();
+  if (!tipr.ok()) return tipr.error();
+  if (!tipr.value().has_value()) {
+    return set_metadata("pool_registry_v1", consensus::pool_registry_to_json(st));
+  }
+  const std::uint32_t maxh = tipr.value()->height;
+  for (std::uint32_t h=0; h<=maxh; ++h) {
+    auto bhr = get_hash_by_height(h);
+    if (!bhr.ok() || !bhr.value().has_value()) continue;
+    auto br = read_block(bhr.value().value());
+    if (!br.ok()) continue;
+    const auto& blk = br.value();
+    for (const auto& tx : blk.transactions) {
+      // v7: pool registry tx kinds or OP_RETURN payload
+      for (const auto& out : tx.outputs) {
+        auto payload = extract_pool_payload_from_script(out.script_pubkey);
+        if (!payload.has_value()) continue;
+        auto dec = consensus::decode_pool_tx_payload(*payload);
+        if (!dec.ok()) continue;
+        std::string err;
+        // bootstrap_end/pool_bond/grace: use regtest defaults for now; TODO chainparams
+        const std::uint64_t bootstrap_end = 80;
+        const std::uint64_t pool_bond = 100000000ull;
+        const std::uint64_t grace = 1000;
+        (void)consensus::apply_pool_tx_payload(st, dec.value(), blk.header.height, bootstrap_end, pool_bond, grace, &err);
+      }
+    }
+  }
+  std::string src_hash;
+  {
+    auto hh = get_hash_by_height(maxh);
+    if (hh.ok() && hh.value().has_value()) src_hash = to_hex(std::span<const std::uint8_t>(hh.value()->data(), 32));
+  }
+  const auto reg = consensus::pool_registry_to_json(st); // {"pools":[...]}
+  std::string out = std::string("{\"source_height\":") + std::to_string(maxh) + ",\"source_hash\":\"" + src_hash + "\",\"registry\":" + reg + "}";
+  return set_metadata("pool_registry_v1", out);
+}
+
 Result<std::optional<std::string>> ChainDatabase::get_metadata(std::string_view key) const {
   std::scoped_lock lk(*mu_);
   auto st = const_cast<db::SqliteDb&>(db_).prepare("SELECT value FROM metadata WHERE key=?;");
@@ -900,12 +963,16 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
 }
 
 Result<void> ChainDatabase::apply_block_internal(const Block& block) {
-  std::scoped_lock lk(*mu_);
-  db::TransactionGuard tx(db_);
-  auto begin = tx.begin(); if (!begin.ok()) return begin;
-  auto c = connect_block_in_tx(block);
-  if (!c.ok()) { tx.rollback(); return c; }
-  auto cm = tx.commit(); if (!cm.ok()) return cm;
+  {
+    std::scoped_lock lk(*mu_);
+    db::TransactionGuard tx(db_);
+    auto begin = tx.begin(); if (!begin.ok()) return begin;
+    auto c = connect_block_in_tx(block);
+    if (!c.ok()) { tx.rollback(); return c; }
+    auto cm = tx.commit(); if (!cm.ok()) return cm;
+  }
+  // Rebuild pool registry cache from chain (consensus-derived). Best-effort; does its own lock.
+  (void)rebuild_pool_registry_cache();
   return Result<void>{};
 }
 

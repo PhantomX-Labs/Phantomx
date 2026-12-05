@@ -1574,17 +1574,24 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return ok(req.id, {{"peers_json", out}, {"count", std::to_string(peers.size())}});
   });
   auto load_pool_registry = [chainp]() -> phantomx::consensus::PoolRegistryState {
+    // Derive from chain state (consensus-derived). Rebuild cache for consistency.
+    (void)chainp->rebuild_pool_registry_cache();
     auto j = chainp->get_metadata("pool_registry_v1");
     if (j.ok() && j.value().has_value()) {
-      auto parsed = phantomx::consensus::pool_registry_from_json(*j.value());
+      const std::string& js = *j.value();
+      // New wrapped format: {"source_height":...,"source_hash":"...","registry":{"pools":[...]}}
+      auto pos = js.find("\"registry\":");
+      if (pos != std::string::npos) {
+        auto sub = js.substr(pos + 11);
+        // trim trailing }
+        if (!sub.empty() && sub.back()=='}') sub.pop_back();
+        auto parsed = phantomx::consensus::pool_registry_from_json(sub);
+        if (parsed.ok()) return parsed.value();
+      }
+      auto parsed = phantomx::consensus::pool_registry_from_json(js);
       if (parsed.ok()) return parsed.value();
     }
     return phantomx::consensus::PoolRegistryState{};
-  };
-  auto save_pool_registry = [chainp](const phantomx::consensus::PoolRegistryState& st) -> bool {
-    auto j = phantomx::consensus::pool_registry_to_json(st);
-    auto r = chainp->set_metadata("pool_registry_v1", j);
-    return r.ok();
   };
   auto pool_chain_height = [chainp]() -> std::uint64_t {
     auto tip = chainp->tip();
@@ -1592,70 +1599,39 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     return 0;
   };
 
-  server.register_method("registerpool", [load_pool_registry, save_pool_registry, pool_chain_height](const RpcRequest& req) {
+  // v7: pool registry mutation is on-chain only (tx in block). RPC does not mutate state directly.
+  server.register_method("registerpool", [](const RpcRequest& req) {
     const std::string pool_id = req.params.count("pool_id") ? req.params.at("pool_id") : (req.params.count("pool_pubkey") ? req.params.at("pool_pubkey") : "");
     const std::string reward = req.params.count("reward_address") ? req.params.at("reward_address") : "";
     const std::string endpoint = req.params.count("endpoint") ? req.params.at("endpoint") : "";
     const std::string name = req.params.count("name") ? req.params.at("name") : "";
     const std::uint64_t bond = req.params.count("bond_atoms") ? std::strtoull(req.params.at("bond_atoms").c_str(), nullptr, 10) : 0;
     if (pool_id.empty() || reward.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "pool_id and reward_address required");
-    auto st = load_pool_registry();
-    if (phantomx::consensus::pool_registry_find(st, pool_id).has_value()) return err(req.id, RpcErrorCode::kInvalidParams, "pool already registered");
-    const auto h = pool_chain_height();
-    phantomx::consensus::PoolRegistryEntry e;
-    e.pool_id = pool_id; e.reward_address = reward; e.endpoint = endpoint; e.name = name; e.bond_atoms = bond;
-    e.status = "active"; e.registered_height = h; e.updated_height = h; e.bond_paid_height = bond > 0 ? h : 0;
-    st.pools.push_back(e);
-    if (!save_pool_registry(st)) return err(req.id, RpcErrorCode::kInternalError, "failed to save pool registry");
-    return ok(req.id, {{"ok","true"},{"pool_id",pool_id},{"reward_address",reward},{"bond_atoms",std::to_string(bond)},{"registered_height",std::to_string(h)}});
+    phantomx::consensus::PoolTxPayload p; p.op="register"; p.pool_id=pool_id; p.reward_address=reward; p.endpoint=endpoint; p.name=name; p.bond_atoms=bond; p.nonce=static_cast<std::uint64_t>(std::time(nullptr));
+    const auto payload = phantomx::consensus::encode_pool_tx_payload(p);
+    return ok(req.id, {{"ok","false"},{"error","pool registry mutation requires on-chain pool tx; direct RPC mutation disabled"},{"tx_kind","pool_register"},{"payload",payload},{"note","submit as OP_RETURN payload in a pool-register transaction included in a block"}});
   });
 
-  server.register_method("updatepool", [load_pool_registry, save_pool_registry, pool_chain_height](const RpcRequest& req) {
+  server.register_method("updatepool", [](const RpcRequest& req) {
     const std::string pool_id = req.params.count("pool_id") ? req.params.at("pool_id") : "";
     if (pool_id.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "pool_id required");
-    auto st = load_pool_registry();
-    bool found=false;
-    for (auto& p : st.pools) {
-      if (p.pool_id != pool_id) continue;
-      found=true;
-      if (req.params.count("reward_address")) p.reward_address = req.params.at("reward_address");
-      if (req.params.count("endpoint")) p.endpoint = req.params.at("endpoint");
-      if (req.params.count("name")) p.name = req.params.at("name");
-      p.updated_height = pool_chain_height();
-      break;
-    }
-    if (!found) return err(req.id, RpcErrorCode::kInvalidParams, "pool not found");
-    if (!save_pool_registry(st)) return err(req.id, RpcErrorCode::kInternalError, "failed to save pool registry");
-    return ok(req.id, {{"ok","true"},{"pool_id",pool_id}});
+    phantomx::consensus::PoolTxPayload p; p.op="update"; p.pool_id=pool_id; p.reward_address=req.params.count("reward_address")?req.params.at("reward_address"):""; p.endpoint=req.params.count("endpoint")?req.params.at("endpoint"):""; p.name=req.params.count("name")?req.params.at("name"):""; p.nonce=static_cast<std::uint64_t>(std::time(nullptr));
+    return ok(req.id, {{"ok","false"},{"error","pool registry mutation requires on-chain pool tx; direct RPC mutation disabled"},{"tx_kind","pool_update"},{"payload",phantomx::consensus::encode_pool_tx_payload(p)}});
   });
 
-  server.register_method("topuppool", [load_pool_registry, save_pool_registry, pool_chain_height](const RpcRequest& req) {
+  server.register_method("topuppool", [](const RpcRequest& req) {
     const std::string pool_id = req.params.count("pool_id") ? req.params.at("pool_id") : "";
     const std::uint64_t amount = req.params.count("bond_atoms") ? std::strtoull(req.params.at("bond_atoms").c_str(), nullptr, 10) : 0;
     if (pool_id.empty() || amount == 0) return err(req.id, RpcErrorCode::kInvalidParams, "pool_id and bond_atoms required");
-    auto st = load_pool_registry();
-    bool found=false;
-    for (auto& p : st.pools) {
-      if (p.pool_id != pool_id) continue;
-      found=true; p.bond_atoms += amount; p.bond_paid_height = pool_chain_height(); p.updated_height = p.bond_paid_height; break;
-    }
-    if (!found) return err(req.id, RpcErrorCode::kInvalidParams, "pool not found");
-    if (!save_pool_registry(st)) return err(req.id, RpcErrorCode::kInternalError, "failed to save pool registry");
-    return ok(req.id, {{"ok","true"},{"pool_id",pool_id},{"bond_atoms_added",std::to_string(amount)}});
+    phantomx::consensus::PoolTxPayload p; p.op="topup"; p.pool_id=pool_id; p.bond_atoms=amount; p.nonce=static_cast<std::uint64_t>(std::time(nullptr));
+    return ok(req.id, {{"ok","false"},{"error","pool registry mutation requires on-chain pool tx; direct RPC mutation disabled"},{"tx_kind","pool_topup"},{"payload",phantomx::consensus::encode_pool_tx_payload(p)}});
   });
 
-  server.register_method("exitpool", [load_pool_registry, save_pool_registry, pool_chain_height](const RpcRequest& req) {
+  server.register_method("exitpool", [](const RpcRequest& req) {
     const std::string pool_id = req.params.count("pool_id") ? req.params.at("pool_id") : "";
     if (pool_id.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "pool_id required");
-    auto st = load_pool_registry();
-    bool found=false;
-    for (auto& p : st.pools) {
-      if (p.pool_id != pool_id) continue;
-      found=true; p.status = "exited"; p.exit_height = pool_chain_height(); p.updated_height = p.exit_height; break;
-    }
-    if (!found) return err(req.id, RpcErrorCode::kInvalidParams, "pool not found");
-    if (!save_pool_registry(st)) return err(req.id, RpcErrorCode::kInternalError, "failed to save pool registry");
-    return ok(req.id, {{"ok","true"},{"pool_id",pool_id},{"status","exited"}});
+    phantomx::consensus::PoolTxPayload p; p.op="exit"; p.pool_id=pool_id; p.nonce=static_cast<std::uint64_t>(std::time(nullptr));
+    return ok(req.id, {{"ok","false"},{"error","pool registry mutation requires on-chain pool tx; direct RPC mutation disabled"},{"tx_kind","pool_exit"},{"payload",phantomx::consensus::encode_pool_tx_payload(p)}});
   });
 
   server.register_method("getpool", [load_pool_registry, pool_chain_height, chainp](const RpcRequest& req) {

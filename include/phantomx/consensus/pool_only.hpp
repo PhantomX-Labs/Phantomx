@@ -98,4 +98,19 @@ struct PoolRegistryState {
 [[nodiscard]] std::uint64_t pool_required_bond_atoms(std::uint64_t height, std::uint64_t bootstrap_end_height, std::uint64_t pool_bond_atoms);
 [[nodiscard]] bool pool_is_bond_eligible(const PoolRegistryEntry& e, std::uint64_t height, std::uint64_t bootstrap_end_height, std::uint64_t pool_bond_atoms, std::uint64_t grace_blocks);
 
+// Pool tx payload (carried in OP_RETURN data). Format: "PHXPOOL1|op|pool_id|reward_address|endpoint|name|bond_atoms|nonce"
+struct PoolTxPayload {
+  std::string op; // register|update|exit|topup
+  std::string pool_id;
+  std::string reward_address;
+  std::string endpoint;
+  std::string name;
+  std::uint64_t bond_atoms = 0;
+  std::uint64_t nonce = 0;
+};
+
+[[nodiscard]] std::string encode_pool_tx_payload(const PoolTxPayload& p);
+[[nodiscard]] Result<PoolTxPayload> decode_pool_tx_payload(std::string_view s);
+[[nodiscard]] bool apply_pool_tx_payload(PoolRegistryState& st, const PoolTxPayload& p, std::uint64_t height, std::uint64_t bootstrap_end_height, std::uint64_t pool_bond_atoms, std::uint64_t grace_blocks, std::string* err = nullptr);
+
 }  // namespace phantomx::consensus

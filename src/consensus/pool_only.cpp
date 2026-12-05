@@ -414,4 +414,52 @@ bool pool_is_bond_eligible(const PoolRegistryEntry& e, std::uint64_t height, std
   return false;
 }
 
+std::string encode_pool_tx_payload(const PoolTxPayload& p) {
+  std::ostringstream os;
+  os << "PHXPOOL1|" << p.op << "|" << p.pool_id << "|" << p.reward_address << "|" << p.endpoint << "|" << p.name << "|" << p.bond_atoms << "|" << p.nonce;
+  return os.str();
+}
+
+Result<PoolTxPayload> decode_pool_tx_payload(std::string_view s) {
+  auto parts = split_pipe(std::string(s));
+  if (parts.size() < 8 || parts[0] != "PHXPOOL1") return MakeError(ErrorCode::kInvalidArgument, "bad pool tx payload");
+  PoolTxPayload p;
+  p.op = parts[1]; p.pool_id = parts[2]; p.reward_address = parts[3]; p.endpoint = parts[4]; p.name = parts[5];
+  try { p.bond_atoms = std::stoull(parts[6]); p.nonce = std::stoull(parts[7]); } catch (...) { return MakeError(ErrorCode::kInvalidArgument, "bad pool tx payload numeric"); }
+  return p;
+}
+
+bool apply_pool_tx_payload(PoolRegistryState& st, const PoolTxPayload& p, std::uint64_t height, std::uint64_t bootstrap_end_height, std::uint64_t pool_bond_atoms, std::uint64_t /*grace_blocks*/, std::string* err) {
+  auto seterr=[&](const char* m){ if(err) *err=m; return false; };
+  if (p.pool_id.empty()) return seterr("pool_id required");
+  if (p.op == "register") {
+    if (p.reward_address.empty()) return seterr("reward_address required");
+    if (pool_registry_find(st, p.pool_id).has_value()) return seterr("pool already registered");
+    PoolRegistryEntry e; e.pool_id=p.pool_id; e.reward_address=p.reward_address; e.endpoint=p.endpoint; e.name=p.name; e.bond_atoms=p.bond_atoms; e.status="active"; e.registered_height=height; e.updated_height=height; e.bond_paid_height = p.bond_atoms>0?height:0;
+    // pre-8000 bond 0 allowed; post bootstrap_end requires bond>=pool_bond_atoms (or will be ineligible until topup - but registration itself is allowed)
+    (void)bootstrap_end_height; (void)pool_bond_atoms;
+    st.pools.push_back(std::move(e));
+    return true;
+  }
+  auto it = std::find_if(st.pools.begin(), st.pools.end(), [&](const PoolRegistryEntry& e){ return e.pool_id == p.pool_id; });
+  if (it == st.pools.end()) return seterr("pool not found");
+  if (p.op == "update") {
+    if (it->status != "active") return seterr("pool not active");
+    if (!p.reward_address.empty()) it->reward_address = p.reward_address;
+    if (!p.endpoint.empty()) it->endpoint = p.endpoint;
+    if (!p.name.empty()) it->name = p.name;
+    it->updated_height = height; return true;
+  }
+  if (p.op == "topup") {
+    if (it->status != "active") return seterr("pool not active");
+    if (p.bond_atoms == 0) return seterr("bond_atoms required");
+    it->bond_atoms += p.bond_atoms; it->bond_paid_height = height; it->updated_height = height; return true;
+  }
+  if (p.op == "exit") {
+    if (it->status != "active") return seterr("pool not active");
+    it->status = "exited"; it->exit_height = height; it->updated_height = height; return true;
+  }
+  return seterr("unknown pool op");
+}
+
 }  // namespace phantomx::consensus
