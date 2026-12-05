@@ -851,3 +851,41 @@ PHX_TEST(withdraw_bond_accepts_owner_signature) {
   auto r = phantomx::validate_transaction(tx, utxos, true, 300, 100);
   PHX_EXPECT(r.ok);
 }
+
+PHX_TEST(pool_registry_disconnect_restores_undo_snapshot) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1);
+  phantomx::consensus::set_pool_only_params_for_test(p);
+
+  auto dbpath = std::filesystem::temp_directory_path() / "phantomx_poolreg_undo.db";
+  std::error_code ec; std::filesystem::remove(dbpath, ec);
+  auto db = phantomx::blockchain::ChainDatabase::open(dbpath);
+  PHX_EXPECT(db.ok()); if(!db.ok()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  db.value().set_network(phantomx::Network::kRegtest);
+  auto tip = db.value().tip();
+  PHX_EXPECT(tip.ok() && tip.value().has_value());
+  if(!tip.ok() || !tip.value().has_value()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+
+  const std::string reward = regtest_reward_address();
+  auto good = make_signed_block(tip.value()->hash, 1, reward, vs, {0,1,2}, phantomx::consensus::kPoolOnlyBits, 100);
+  auto applied = db.value().apply_block(good);
+  PHX_EXPECT(applied.ok());
+
+  // simulate registry change after connect
+  auto fake = std::string("{\"source_height\":1,\"source_hash\":\"x\",\"registry\":{\"pools\":[{\"pool_id\":\"p1\",\"reward_address\":\"r\",\"endpoint\":\"\",\"name\":\"\",\"bond_atoms\":0,\"status\":\"active\",\"registered_height\":1,\"updated_height\":1,\"exit_height\":0,\"bond_paid_height\":0,\"owner_pubkey_hash_hex\":\"\",\"bond_txid_hex\":\"\",\"bond_vout\":0,\"role\":\"pool\"}]}}");
+  PHX_EXPECT(db.value().set_metadata("pool_registry_v1", fake).ok());
+
+  // disconnect should restore undo (empty registry before block 1)
+  auto disc = db.value().disconnect_block(phantomx::block_hash(good.header), true);
+  PHX_EXPECT(disc.ok());
+  auto j = db.value().get_metadata("pool_registry_v1");
+  PHX_EXPECT(j.ok() && j.value().has_value());
+  auto parsed = phantomx::consensus::pool_registry_from_json(
+    [&](){ const std::string& js=*j.value(); auto pos=js.find("\"registry\":"); if(pos==std::string::npos) return js; auto sub=js.substr(pos+11); if(!sub.empty()&&sub.back()=='}') sub.pop_back(); return sub; }());
+  PHX_EXPECT(parsed.ok());
+  if (parsed.ok()) { PHX_EXPECT(parsed.value().pools.empty()); }
+
+  (void)db.value().close();
+  std::filesystem::remove(dbpath, ec);
+  phantomx::consensus::clear_pool_only_params_for_test();
+}
