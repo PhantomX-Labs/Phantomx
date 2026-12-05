@@ -826,18 +826,30 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
       auto ent = consensus::pool_registry_find(st, pool_id);
       if (!ent.has_value()) return MakeError(ErrorCode::kInvalidArgument, "withdraw: pool not found");
       if (ent->status != "exited") return MakeError(ErrorCode::kInvalidArgument, "withdraw: pool not exited");
-      const std::uint64_t unbonding_blocks = 200; // regtest TODO chainparams
+      // unbonding by network block-time (regtest small for test speed)
+      const std::uint64_t unbonding_blocks = (network_ == Network::kMainnet) ? 10080ull : ((network_ == Network::kTestnet) ? 60480ull : 200ull);
       if (block.header.height < ent->exit_height + unbonding_blocks) return MakeError(ErrorCode::kInvalidArgument, "withdraw: unbonding period not elapsed");
-      // ensure tx spends a bond output referencing this entity (pool or verifier)
+      // ensure tx spends a bond output referencing this entity (pool or verifier) and pays to owner hash
       bool spends_bond=false;
+      std::vector<std::uint8_t> owner_hash;
+      std::uint64_t bond_in=0;
       for (const auto& in : tx.inputs) {
         auto u = utxos.get(in.prevout);
         if (u.has_value() && u->script_pubkey.size()==66 && u->script_pubkey[0]==0x02 && (u->script_pubkey[1]==1 || u->script_pubkey[1]==2)) {
           std::string eid_hex = to_hex(std::span<const std::uint8_t>(u->script_pubkey.data()+2, 32));
-          if (eid_hex == pool_id) spends_bond=true;
+          if (eid_hex == pool_id) { spends_bond=true; owner_hash.assign(u->script_pubkey.begin()+34, u->script_pubkey.end()); bond_in += u->amount_atoms; }
         }
       }
       if (!spends_bond) return MakeError(ErrorCode::kInvalidArgument, "withdraw: no matching bond UTXO spent");
+      // output must pay to owner hash (P2PK script: 0x01 0x20 <hash32>)
+      bool paid_owner=false;
+      for (const auto& out : tx.outputs) {
+        if (out.script_pubkey.size()==34 && out.script_pubkey[0]==0x01 && out.script_pubkey[1]==0x20 && owner_hash.size()==32 &&
+            std::equal(owner_hash.begin(), owner_hash.end(), out.script_pubkey.begin()+2)) {
+          if (out.amount_atoms + 0 <= bond_in) paid_owner=true;
+        }
+      }
+      if (!paid_owner) return MakeError(ErrorCode::kInvalidArgument, "withdraw: output must pay owner_pubkey_hash");
     }
     if (tx.kind == phantomx::kTxKindVerifierSlash || tx.kind == phantomx::kTxKindPoolSlash) {
       bool has_payload=false;
@@ -1055,18 +1067,30 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
       auto ent = consensus::pool_registry_find(st, pool_id);
       if (!ent.has_value()) return MakeError(ErrorCode::kInvalidArgument, "withdraw: pool not found");
       if (ent->status != "exited") return MakeError(ErrorCode::kInvalidArgument, "withdraw: pool not exited");
-      const std::uint64_t unbonding_blocks = 200; // regtest TODO chainparams
+      // unbonding by network block-time (regtest small for test speed)
+      const std::uint64_t unbonding_blocks = (network_ == Network::kMainnet) ? 10080ull : ((network_ == Network::kTestnet) ? 60480ull : 200ull);
       if (block.header.height < ent->exit_height + unbonding_blocks) return MakeError(ErrorCode::kInvalidArgument, "withdraw: unbonding period not elapsed");
-      // ensure tx spends a bond output referencing this entity (pool or verifier)
+      // ensure tx spends a bond output referencing this entity (pool or verifier) and pays to owner hash
       bool spends_bond=false;
+      std::vector<std::uint8_t> owner_hash;
+      std::uint64_t bond_in=0;
       for (const auto& in : tx.inputs) {
         auto u = utxos.get(in.prevout);
         if (u.has_value() && u->script_pubkey.size()==66 && u->script_pubkey[0]==0x02 && (u->script_pubkey[1]==1 || u->script_pubkey[1]==2)) {
           std::string eid_hex = to_hex(std::span<const std::uint8_t>(u->script_pubkey.data()+2, 32));
-          if (eid_hex == pool_id) spends_bond=true;
+          if (eid_hex == pool_id) { spends_bond=true; owner_hash.assign(u->script_pubkey.begin()+34, u->script_pubkey.end()); bond_in += u->amount_atoms; }
         }
       }
       if (!spends_bond) return MakeError(ErrorCode::kInvalidArgument, "withdraw: no matching bond UTXO spent");
+      // output must pay to owner hash (P2PK script: 0x01 0x20 <hash32>)
+      bool paid_owner=false;
+      for (const auto& out : tx.outputs) {
+        if (out.script_pubkey.size()==34 && out.script_pubkey[0]==0x01 && out.script_pubkey[1]==0x20 && owner_hash.size()==32 &&
+            std::equal(owner_hash.begin(), owner_hash.end(), out.script_pubkey.begin()+2)) {
+          if (out.amount_atoms + 0 <= bond_in) paid_owner=true;
+        }
+      }
+      if (!paid_owner) return MakeError(ErrorCode::kInvalidArgument, "withdraw: output must pay owner_pubkey_hash");
     }
     if (tx.kind == phantomx::kTxKindVerifierSlash || tx.kind == phantomx::kTxKindPoolSlash) {
       bool has_payload=false;

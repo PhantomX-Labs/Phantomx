@@ -790,3 +790,64 @@ PHX_TEST(pool_registry_apply_slash_marks_slashed) {
   PHX_EXPECT(st.pools[0].status == "slashed");
   PHX_EXPECT(st.pools[0].bond_atoms == 0);
 }
+
+PHX_TEST(withdraw_bond_requires_owner_signature) {
+  // owner key
+  auto seed = std::array<std::uint8_t,32>{}; for(int i=0;i<32;i++) seed[i]=static_cast<std::uint8_t>(i+7);
+  auto owner = phantomx::crypto::keypair_from_seed(phantomx::crypto::KeyRole::kWalletSigning, std::span<const std::uint8_t,32>(seed.data(), seed.size()));
+  PHX_EXPECT(owner.ok()); if(!owner.ok()) return;
+  auto owner_hash = phantomx::sha256(std::span<const std::uint8_t>(owner.value().pub.bytes.data(), owner.value().pub.bytes.size()));
+
+  phantomx::UtxoSet utxos;
+  phantomx::OutPoint op; op.txid = phantomx::Hash256Bytes{}; op.txid[0]=0x77; op.vout=0;
+  phantomx::UtxoEntry e; e.amount_atoms=100000000; e.coinbase=false; e.height=1;
+  e.script_pubkey.assign(66,0); e.script_pubkey[0]=0x02; e.script_pubkey[1]=0x01;
+  for(int i=0;i<32;i++) e.script_pubkey[2+i]=static_cast<std::uint8_t>(i+1);
+  std::copy(owner_hash.begin(), owner_hash.end(), e.script_pubkey.begin()+34);
+  utxos.add(op,e);
+
+  // wrong signer
+  auto badseed = std::array<std::uint8_t,32>{}; for(int i=0;i<32;i++) badseed[i]=static_cast<std::uint8_t>(i+99);
+  auto bad = phantomx::crypto::keypair_from_seed(phantomx::crypto::KeyRole::kWalletSigning, std::span<const std::uint8_t,32>(badseed.data(), badseed.size()));
+  PHX_EXPECT(bad.ok()); if(!bad.ok()) return;
+
+  phantomx::Transaction tx; tx.version=phantomx::kTxVersionV1; tx.kind=phantomx::kTxKindPoolWithdraw;
+  phantomx::TxIn in; in.prevout=op; in.sequence=0xffffffff; tx.inputs.push_back(in);
+  phantomx::TxOut out; out.amount_atoms=99000000; out.script_pubkey={0x51}; tx.outputs.push_back(out);
+  // sign with bad key
+  const auto sighash = phantomx::tx_sighash_v1(tx, 0, e.script_pubkey);
+  auto sig = phantomx::crypto::sign(std::span<const std::uint8_t>(sighash.data(), sighash.size()), bad.value().sec);
+  PHX_EXPECT(sig.ok()); if(!sig.ok()) return;
+  tx.inputs[0].script_sig.assign(sig.value().bytes.begin(), sig.value().bytes.end());
+  tx.inputs[0].script_sig.insert(tx.inputs[0].script_sig.end(), bad.value().pub.bytes.begin(), bad.value().pub.bytes.end());
+
+  auto r = phantomx::validate_transaction(tx, utxos, true, 300, 100);
+  PHX_EXPECT(!r.ok);
+}
+
+PHX_TEST(withdraw_bond_accepts_owner_signature) {
+  auto seed = std::array<std::uint8_t,32>{}; for(int i=0;i<32;i++) seed[i]=static_cast<std::uint8_t>(i+7);
+  auto owner = phantomx::crypto::keypair_from_seed(phantomx::crypto::KeyRole::kWalletSigning, std::span<const std::uint8_t,32>(seed.data(), seed.size()));
+  PHX_EXPECT(owner.ok()); if(!owner.ok()) return;
+  auto owner_hash = phantomx::sha256(std::span<const std::uint8_t>(owner.value().pub.bytes.data(), owner.value().pub.bytes.size()));
+
+  phantomx::UtxoSet utxos;
+  phantomx::OutPoint op; op.txid = phantomx::Hash256Bytes{}; op.txid[0]=0x78; op.vout=0;
+  phantomx::UtxoEntry e; e.amount_atoms=100000000; e.coinbase=false; e.height=1;
+  e.script_pubkey.assign(66,0); e.script_pubkey[0]=0x02; e.script_pubkey[1]=0x01;
+  for(int i=0;i<32;i++) e.script_pubkey[2+i]=static_cast<std::uint8_t>(i+1);
+  std::copy(owner_hash.begin(), owner_hash.end(), e.script_pubkey.begin()+34);
+  utxos.add(op,e);
+
+  phantomx::Transaction tx; tx.version=phantomx::kTxVersionV1; tx.kind=phantomx::kTxKindPoolWithdraw;
+  phantomx::TxIn in; in.prevout=op; in.sequence=0xffffffff; tx.inputs.push_back(in);
+  phantomx::TxOut out; out.amount_atoms=99000000; out.script_pubkey={0x51}; tx.outputs.push_back(out);
+  const auto sighash = phantomx::tx_sighash_v1(tx, 0, e.script_pubkey);
+  auto sig = phantomx::crypto::sign(std::span<const std::uint8_t>(sighash.data(), sighash.size()), owner.value().sec);
+  PHX_EXPECT(sig.ok()); if(!sig.ok()) return;
+  tx.inputs[0].script_sig.assign(sig.value().bytes.begin(), sig.value().bytes.end());
+  tx.inputs[0].script_sig.insert(tx.inputs[0].script_sig.end(), owner.value().pub.bytes.begin(), owner.value().pub.bytes.end());
+
+  auto r = phantomx::validate_transaction(tx, utxos, true, 300, 100);
+  PHX_EXPECT(r.ok);
+}

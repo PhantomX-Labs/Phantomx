@@ -168,7 +168,26 @@ TxValidationResult validate_transaction(const Transaction& tx, const UtxoSet& ut
         return {false, MakeError(ErrorCode::kInvalidArgument, "signature verification failed"), 0};
       }
     }
-    // For bond spends (withdraw/slash), signature/proof is validated by consensus-layer rules.
+    // Bond withdraw: owner must sign (script_sig = 64-byte sig || 32-byte pubkey) and pubkey hash must match bond owner.
+    if (verify_signatures && is_bond_script(utxo->script_pubkey) && tx.kind == kTxKindPoolWithdraw) {
+      const auto& script_sig = tx.inputs[i].script_sig;
+      if (script_sig.size() != 96) return {false, MakeError(ErrorCode::kInvalidArgument, "withdraw bond input requires owner signature"), 0};
+      std::vector<std::uint8_t> pub(script_sig.begin() + 64, script_sig.end());
+      auto pk_hash = sha256(std::span<const std::uint8_t>(pub.data(), pub.size()));
+      // owner hash stored at bytes 34..66
+      if (!std::equal(pk_hash.begin(), pk_hash.end(), utxo->script_pubkey.begin() + 34)) {
+        return {false, MakeError(ErrorCode::kInvalidArgument, "withdraw owner pubkey hash mismatch"), 0};
+      }
+      crypto::Signature sig{};
+      std::copy(script_sig.begin(), script_sig.begin() + 64, sig.bytes.begin());
+      crypto::PublicKey pk{};
+      std::copy(pub.begin(), pub.end(), pk.bytes.begin());
+      const auto sighash = tx_sighash_v1(tx, i, utxo->script_pubkey);
+      if (!crypto::verify(std::span<const std::uint8_t>(sighash.data(), sighash.size()), sig, pk)) {
+        return {false, MakeError(ErrorCode::kInvalidArgument, "withdraw owner signature invalid"), 0};
+      }
+    }
+    // Slash spends are validated by consensus-layer evidence rules.
   }
 
   std::uint64_t total_out = 0;
