@@ -346,6 +346,59 @@ std::string deterministic_verifier_payout_address(const PoolOnlyParams& params, 
   return enc.value();
 }
 
+static std::vector<std::size_t> deterministic_permutation(std::size_t n, std::uint64_t cycle) {
+  std::vector<std::size_t> idx(n);
+  for (std::size_t i = 0; i < n; ++i) idx[i] = i;
+  if (n <= 1) return idx;
+  // seed = sha256("PHX_VERIFIER_TURN_V1" || cycle_le64)
+  std::vector<std::uint8_t> pre;
+  const std::string tag = "PHX_VERIFIER_TURN_V1";
+  pre.insert(pre.end(), tag.begin(), tag.end());
+  for (int i = 0; i < 8; ++i) pre.push_back(static_cast<std::uint8_t>((cycle >> (8*i)) & 0xff));
+  auto seed = sha256(std::span<const std::uint8_t>(pre.data(), pre.size()));
+  // Fisher-Yates with deterministic byte stream (rehash when exhausted)
+  std::vector<std::uint8_t> stream(seed.begin(), seed.end());
+  std::size_t stream_pos = 0;
+  auto next_u64 = [&]() -> std::uint64_t {
+    if (stream_pos + 8 > stream.size()) {
+      auto next = sha256(std::span<const std::uint8_t>(stream.data(), stream.size()));
+      stream.assign(next.begin(), next.end());
+      stream_pos = 0;
+    }
+    std::uint64_t v = 0;
+    for (int i = 0; i < 8; ++i) v |= (static_cast<std::uint64_t>(stream[stream_pos + i]) << (8*i));
+    stream_pos += 8;
+    return v;
+  };
+  for (std::size_t i = n - 1; i > 0; --i) {
+    const std::size_t j = static_cast<std::size_t>(next_u64() % (i + 1));
+    std::swap(idx[i], idx[j]);
+  }
+  return idx;
+}
+
+VerifierTurnSelection select_verifier_turn(const PoolRegistryState& st, std::uint64_t height) {
+  VerifierTurnSelection out;
+  std::vector<const PoolRegistryEntry*> active;
+  for (const auto& e : st.pools) {
+    if (e.role == "verifier" && e.status == "active") active.push_back(&e);
+  }
+  std::sort(active.begin(), active.end(), [](const auto* a, const auto* b){ return a->pool_id < b->pool_id; });
+  if (active.empty()) { out.reason = "no_active_verifiers"; return out; }
+  const std::size_t n = active.size();
+  out.active_count = n;
+  out.cycle = static_cast<std::uint64_t>(height / n);
+  out.position = static_cast<std::size_t>(height % n);
+  const auto perm = deterministic_permutation(n, out.cycle);
+  out.index = perm[out.position];
+  const auto* picked = active[out.index];
+  out.ok = true;
+  out.pool_id = picked->pool_id;
+  out.reward_address = picked->reward_address;
+  out.owner_pubkey_hash_hex = picked->owner_pubkey_hash_hex;
+  return out;
+}
+
 std::string pool_registry_to_json(const PoolRegistryState& st) {
   json_t* root = json_object();
   json_t* arr = json_array();

@@ -1,5 +1,6 @@
 #include <filesystem>
 #include <string>
+#include <set>
 #include <vector>
 
 #include "../test_framework.hpp"
@@ -1312,4 +1313,55 @@ PHX_TEST(verifier_v74_spend_marks_inactive_and_reorg_restores) {
 
   (void)db.value().close(); std::filesystem::remove(dbpath, ec);
   phantomx::consensus::clear_pool_only_params_for_test();
+}
+
+PHX_TEST(verifier_turn_selection_no_repetition_per_cycle) {
+  phantomx::consensus::PoolRegistryState st;
+  auto add=[&](const std::string& id, const std::string& role, const std::string& status){
+    phantomx::consensus::PoolRegistryEntry e; e.pool_id=id; e.reward_address="r_"+id; e.role=role; e.status=status; e.owner_pubkey_hash_hex=std::string(64, id.empty()?'0':id[0]); st.pools.push_back(e);
+  };
+  add("v1","verifier","active");
+  add("v2","verifier","active");
+  add("v3","verifier","active");
+  add("p1","pool","active"); // should be ignored
+  add("v4","verifier","inactive"); // ignored
+
+  std::set<std::string> seen;
+  for (std::uint64_t h=0; h<3; ++h) {
+    auto sel = phantomx::consensus::select_verifier_turn(st, h);
+    PHX_EXPECT(sel.ok);
+    PHX_EXPECT(sel.active_count == 3);
+    PHX_EXPECT(sel.cycle == 0);
+    seen.insert(sel.pool_id);
+  }
+  PHX_EXPECT(seen.size() == 3); // no repetition in cycle
+
+  // next cycle also covers all
+  std::set<std::string> seen2;
+  for (std::uint64_t h=3; h<6; ++h) {
+    auto sel = phantomx::consensus::select_verifier_turn(st, h);
+    PHX_EXPECT(sel.ok);
+    PHX_EXPECT(sel.cycle == 1);
+    seen2.insert(sel.pool_id);
+  }
+  PHX_EXPECT(seen2.size() == 3);
+
+  // deterministic
+  auto a = phantomx::consensus::select_verifier_turn(st, 7);
+  auto b = phantomx::consensus::select_verifier_turn(st, 7);
+  PHX_EXPECT(a.ok && b.ok);
+  PHX_EXPECT(a.pool_id == b.pool_id);
+  PHX_EXPECT(a.index == b.index);
+}
+
+PHX_TEST(verifier_turn_selection_empty_and_single) {
+  phantomx::consensus::PoolRegistryState st;
+  auto none = phantomx::consensus::select_verifier_turn(st, 0);
+  PHX_EXPECT(!none.ok);
+  phantomx::consensus::PoolRegistryEntry e; e.pool_id="solo"; e.reward_address="r"; e.role="verifier"; e.status="active"; e.owner_pubkey_hash_hex=std::string(64,'a');
+  st.pools.push_back(e);
+  auto one = phantomx::consensus::select_verifier_turn(st, 5);
+  PHX_EXPECT(one.ok);
+  PHX_EXPECT(one.pool_id == "solo");
+  PHX_EXPECT(one.active_count == 1);
 }

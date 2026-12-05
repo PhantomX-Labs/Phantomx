@@ -102,6 +102,23 @@ struct PoolRegistryState {
 [[nodiscard]] std::uint64_t pool_required_bond_atoms(std::uint64_t height, std::uint64_t bootstrap_end_height, std::uint64_t pool_bond_atoms);
 [[nodiscard]] bool pool_is_bond_eligible(const PoolRegistryEntry& e, std::uint64_t height, std::uint64_t bootstrap_end_height, std::uint64_t pool_bond_atoms, std::uint64_t grace_blocks);
 
+struct VerifierTurnSelection {
+  bool ok = false;
+  std::string pool_id;
+  std::string reward_address;
+  std::string owner_pubkey_hash_hex;
+  std::size_t index = 0;      // index in active-verifier list
+  std::uint64_t cycle = 0;
+  std::size_t position = 0;   // position in cycle
+  std::size_t active_count = 0;
+  std::string reason;
+};
+
+// Deterministic verifier turn selection from active verifier registry entries.
+// No repetition within a cycle: for N active verifiers, each cycle of N heights
+// is a deterministic permutation (seeded by cycle number) and each verifier appears once.
+[[nodiscard]] VerifierTurnSelection select_verifier_turn(const PoolRegistryState& st, std::uint64_t height);
+
 // Pool tx payload (carried in OP_RETURN data). Format: "PHXPOOL1|op|pool_id|reward_address|endpoint|name|bond_atoms|nonce"
 struct PoolTxPayload {
   std::string op; // register|update|exit|topup|slash
