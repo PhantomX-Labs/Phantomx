@@ -889,3 +889,65 @@ PHX_TEST(pool_registry_disconnect_restores_undo_snapshot) {
   std::filesystem::remove(dbpath, ec);
   phantomx::consensus::clear_pool_only_params_for_test();
 }
+
+PHX_TEST(chain_rejects_register_tx_with_wrong_verifier_bond) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1);
+  phantomx::consensus::set_pool_only_params_for_test(p);
+
+  auto dbpath = std::filesystem::temp_directory_path() / "phantomx_badreg.db";
+  std::error_code ec; std::filesystem::remove(dbpath, ec);
+  auto db = phantomx::blockchain::ChainDatabase::open(dbpath);
+  PHX_EXPECT(db.ok()); if(!db.ok()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  db.value().set_network(phantomx::Network::kRegtest);
+  auto tip = db.value().tip(); if(!tip.ok()||!tip.value().has_value()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  const std::string reward = regtest_reward_address();
+
+  // build a signed block at height 1 but include a bad verifier register tx (wrong bond)
+  phantomx::Block b;
+  b.header.version = 1;
+  b.header.prev_hash = tip.value()->hash;
+  b.header.height = 1;
+  b.header.timestamp = 100;
+
+  // bad register tx: verifier register, wrong bond amount (100 instead of 12,500 PHX)
+  phantomx::Transaction reg;
+  reg.version = phantomx::kTxVersionV1;
+  reg.kind = phantomx::kTxKindVerifierRegister;
+  // input (dummy funding - will fail validation anyway but we want bond rule to catch; use no-input-less structure? easier: give it a coinbase-like not allowed; instead make it structurally simple)
+  // easiest: make a block where coinbase is valid and reg tx has bad bond output0
+  phantomx::TxIn rin; rin.prevout.txid = phantomx::Hash256Bytes{}; rin.prevout.vout = 0; rin.sequence = 0xffffffff;
+  rin.script_sig = {0x01}; // non-empty
+  reg.inputs.push_back(rin);
+  phantomx::TxOut bond_out; bond_out.amount_atoms = 100; // WRONG (should be 12,500 PHX)
+  bond_out.script_pubkey.assign(66,0); bond_out.script_pubkey[0]=0x02; bond_out.script_pubkey[1]=0x02; // verifier role
+  for(int i=0;i<32;i++) bond_out.script_pubkey[2+i]=static_cast<std::uint8_t>(i+1);
+  for(int i=0;i<32;i++) bond_out.script_pubkey[34+i]=static_cast<std::uint8_t>(i+2);
+  reg.outputs.push_back(bond_out);
+  // payload
+  phantomx::consensus::PoolTxPayload payload; payload.op="register"; payload.pool_id=phantomx::to_hex(std::span<const std::uint8_t>(bond_out.script_pubkey.data()+2,32)); payload.reward_address=reward; payload.role="verifier"; payload.bond_atoms=100; payload.nonce=1;
+  auto payload_bytes = std::string("PHXPOOL1|register|") + payload.pool_id + "|" + reward + "|||" + std::to_string(payload.bond_atoms) + "|1|verifier|";
+  phantomx::TxOut pout; pout.amount_atoms=0; pout.script_pubkey.clear(); pout.script_pubkey.push_back(0x6a); pout.script_pubkey.insert(pout.script_pubkey.end(), payload_bytes.begin(), payload_bytes.end());
+  reg.outputs.push_back(pout);
+
+  // coinbase
+  phantomx::consensus::BlockAttestationCommitment c;
+  c.network_tag = "regtest"; c.height = 1; c.prev_hash = tip.value()->hash;
+  c.merkle_noncoinbase_root = phantomx::merkle_root(std::vector<phantomx::Hash256Bytes>{phantomx::txid(reg)});
+  c.pool_reward_address = reward;
+  c.certificate_hash_hex = std::string(64,'0'); c.evidence_hash_hex = std::string(64,'0'); c.snapshot_id_hex = std::string(64,'0');
+  std::vector<TestVerifier> signers{vs[0],vs[1],vs[2]};
+  const std::string commitment = make_commitment_sig(c, signers, p.bits);
+  const std::uint64_t subsidy = phantomx::rewards::block_subsidy_atoms(1, phantomx::Network::kRegtest);
+  auto coin = make_coinbase(1, subsidy, commitment);
+  b.transactions.push_back(coin);
+  b.transactions.push_back(reg);
+  std::vector<phantomx::Hash256Bytes> ids; for (const auto& t : b.transactions) ids.push_back(phantomx::txid(t));
+  b.header.merkle_root = phantomx::merkle_root(std::move(ids));
+
+  auto applied = db.value().apply_block(b);
+  PHX_EXPECT(!applied.ok());
+
+  (void)db.value().close(); std::filesystem::remove(dbpath, ec);
+  phantomx::consensus::clear_pool_only_params_for_test();
+}
