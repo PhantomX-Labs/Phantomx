@@ -962,3 +962,93 @@ PHX_TEST(incentive_pool_release_formula_integer_and_remainder) {
   // zero
   PHX_EXPECT(phantomx::consensus::incentive_pool_release(0ull, 10000ull) == 0ull);
 }
+
+PHX_TEST(chain_supply_invariant_holds_across_blocks_and_disconnect) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1);
+  phantomx::consensus::set_pool_only_params_for_test(p);
+
+  auto dbpath = std::filesystem::temp_directory_path() / "phantomx_supply_inv.db";
+  std::error_code ec; std::filesystem::remove(dbpath, ec);
+  auto db = phantomx::blockchain::ChainDatabase::open(dbpath);
+  PHX_EXPECT(db.ok()); if(!db.ok()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  db.value().set_network(phantomx::Network::kRegtest);
+  auto tip = db.value().tip();
+  PHX_EXPECT(tip.ok() && tip.value().has_value());
+  if(!tip.ok() || !tip.value().has_value()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+
+  const std::string reward = regtest_reward_address();
+  std::uint64_t cumulative_subsidy = 0;
+
+  auto check_inv = [&](std::uint32_t height) {
+    auto utxos = db.value().load_utxo_set();
+    PHX_EXPECT(utxos.ok());
+    std::uint64_t utxo_sum = 0;
+    if (utxos.ok()) {
+      for (const auto& kv : utxos.value().entries()) utxo_sum += kv.second.amount_atoms;
+    }
+    std::uint64_t inc_bal = 0;
+    auto m = db.value().get_metadata("incentive_pool_balance_atoms");
+    if (m.ok() && m.value().has_value()) { try { inc_bal = std::stoull(*m.value()); } catch (...) { inc_bal = 0; } }
+    // Invariant: spendable UTXOs + incentive pool balance == cumulative subsidy minted by coinbases.
+    (void)height;
+    PHX_EXPECT(utxo_sum + inc_bal == cumulative_subsidy);
+  };
+
+  // apply 5 blocks
+  phantomx::Hash256Bytes prev = tip.value()->hash;
+  for (std::uint32_t h=1; h<=5; ++h) {
+    auto blk = make_signed_block(prev, h, reward, vs, {0,1,2}, phantomx::consensus::kPoolOnlyBits, 100 + h);
+    auto applied = db.value().apply_block(blk);
+    PHX_EXPECT(applied.ok());
+    cumulative_subsidy += phantomx::rewards::block_subsidy_atoms(h, phantomx::Network::kRegtest);
+    check_inv(h);
+    prev = phantomx::block_hash(blk.header);
+  }
+
+  // disconnect tip (reorg/rollback) and verify invariant restored
+  auto tip2 = db.value().tip();
+  PHX_EXPECT(tip2.ok() && tip2.value().has_value());
+  if (tip2.ok() && tip2.value().has_value()) {
+    auto disc = db.value().disconnect_block(tip2.value()->hash, true);
+    PHX_EXPECT(disc.ok());
+    cumulative_subsidy -= phantomx::rewards::block_subsidy_atoms(5, phantomx::Network::kRegtest);
+    check_inv(4);
+  }
+
+  (void)db.value().close(); std::filesystem::remove(dbpath, ec);
+  phantomx::consensus::clear_pool_only_params_for_test();
+}
+
+PHX_TEST(chain_rebuild_matches_incremental_registry_and_balance) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1);
+  phantomx::consensus::set_pool_only_params_for_test(p);
+
+  auto dbpath = std::filesystem::temp_directory_path() / "phantomx_rebuild_match.db";
+  std::error_code ec; std::filesystem::remove(dbpath, ec);
+  auto db = phantomx::blockchain::ChainDatabase::open(dbpath);
+  PHX_EXPECT(db.ok()); if(!db.ok()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  db.value().set_network(phantomx::Network::kRegtest);
+  auto tip = db.value().tip();
+  if(!tip.ok() || !tip.value().has_value()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  const std::string reward = regtest_reward_address();
+  phantomx::Hash256Bytes prev = tip.value()->hash;
+  for (std::uint32_t h=1; h<=3; ++h) {
+    auto blk = make_signed_block(prev, h, reward, vs, {0,1,2}, phantomx::consensus::kPoolOnlyBits, 200 + h);
+    PHX_EXPECT(db.value().apply_block(blk).ok());
+    prev = phantomx::block_hash(blk.header);
+  }
+  auto inc_reg = db.value().get_metadata("pool_registry_v1");
+  auto inc_bal = db.value().get_metadata("incentive_pool_balance_atoms");
+  PHX_EXPECT(db.value().rebuild_pool_registry_cache().ok());
+  auto reb_reg = db.value().get_metadata("pool_registry_v1");
+  auto reb_bal = db.value().get_metadata("incentive_pool_balance_atoms");
+  PHX_EXPECT(inc_reg.ok() && reb_reg.ok());
+  PHX_EXPECT(inc_bal.ok() && reb_bal.ok());
+  if (inc_reg.ok() && reb_reg.ok()) PHX_EXPECT(inc_reg.value().value_or("") == reb_reg.value().value_or(""));
+  if (inc_bal.ok() && reb_bal.ok()) PHX_EXPECT(inc_bal.value().value_or("") == reb_bal.value().value_or(""));
+
+  (void)db.value().close(); std::filesystem::remove(dbpath, ec);
+  phantomx::consensus::clear_pool_only_params_for_test();
+}

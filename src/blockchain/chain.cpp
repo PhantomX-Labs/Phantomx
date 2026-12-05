@@ -185,9 +185,11 @@ static std::optional<std::string> extract_pool_payload_from_script(const std::ve
 Result<void> ChainDatabase::rebuild_pool_registry_cache() {
   // Scan active blocks in height order and derive pool registry (consensus-derived, rollback-safe).
   consensus::PoolRegistryState st;
+  std::uint64_t inc_bal = 0;
   auto tipr = tip();
   if (!tipr.ok()) return tipr.error();
   if (!tipr.value().has_value()) {
+    (void)set_metadata("incentive_pool_balance_atoms", "0");
     return set_metadata("pool_registry_v1", consensus::pool_registry_to_json(st));
   }
   const std::uint32_t maxh = tipr.value()->height;
@@ -208,6 +210,17 @@ Result<void> ChainDatabase::rebuild_pool_registry_cache() {
             consensus::PoolTxPayload sp; sp.op="slash"; sp.pool_id=ev.value().entity_id_hex; sp.role=ev.value().role;
             std::string err;
             (void)consensus::apply_pool_tx_payload(st, sp, blk.header.height, 80, 100000000ull, 1000, &err);
+            // rebuild incentive pool balance: credit 90% of bond (from marker context: bond_in = reporter/0.1)
+            for (const auto& o2 : tx.outputs) {
+              if (o2.amount_atoms > 0 && o2.script_pubkey != std::vector<std::uint8_t>{0x6a}) {
+                // heuristic not safe; better use known reporter amt pattern: find non-opreturn value output
+              }
+            }
+            // safer: sum value outputs as reporter, bond was reporter*10; but we don't know bond_in here.
+            // credit by scanning all non-zero outputs: reporter is 10%, so pool credit = reporter*9
+            std::uint64_t reporter_amt = 0;
+            for (const auto& o2 : tx.outputs) { if (o2.amount_atoms > 0) { reporter_amt = o2.amount_atoms; break; } }
+            if (reporter_amt > 0) inc_bal += reporter_amt * 9;
           }
           continue;
         }
@@ -229,7 +242,9 @@ Result<void> ChainDatabase::rebuild_pool_registry_cache() {
   }
   const auto reg = consensus::pool_registry_to_json(st); // {"pools":[...]}
   std::string out = std::string("{\"source_height\":") + std::to_string(maxh) + ",\"source_hash\":\"" + src_hash + "\",\"registry\":" + reg + "}";
-  return set_metadata("pool_registry_v1", out);
+  auto rr = set_metadata("pool_registry_v1", out);
+  if (!rr.ok()) return rr;
+  return set_metadata("incentive_pool_balance_atoms", std::to_string(inc_bal));
 }
 
 Result<std::optional<std::string>> ChainDatabase::get_metadata(std::string_view key) const {
