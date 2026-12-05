@@ -767,6 +767,46 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
     if (UINT64_MAX - fees < v.fee_atoms) return MakeError(ErrorCode::kInvalidArgument, "fee overflow");
     fees += v.fee_atoms;
   }
+  // v7.2 bond-lock structural enforcement (consensus).
+  for (std::size_t i = 1; i < block.transactions.size(); ++i) {
+    const auto& tx = block.transactions[i];
+    auto is_bond = [](const std::vector<std::uint8_t>& s)->bool { return s.size()==66 && s[0]==0x02 && (s[1]==1 || s[1]==2); };
+    if (tx.kind == phantomx::kTxKindPoolRegister || tx.kind == phantomx::kTxKindVerifierRegister) {
+      if (tx.outputs.empty()) return MakeError(ErrorCode::kInvalidArgument, "register tx missing bond output");
+      const auto& o0 = tx.outputs[0];
+      if (!is_bond(o0.script_pubkey)) return MakeError(ErrorCode::kInvalidArgument, "register tx output[0] must be bond output");
+      const std::uint8_t role = o0.script_pubkey[1];
+      const bool is_verifier = (tx.kind == phantomx::kTxKindVerifierRegister);
+      if (is_verifier && role != 2) return MakeError(ErrorCode::kInvalidArgument, "verifier register bond role mismatch");
+      if (!is_verifier && role != 1) return MakeError(ErrorCode::kInvalidArgument, "pool register bond role mismatch");
+      const std::uint64_t bootstrap_end = 80; // regtest; TODO chainparams
+      const std::uint64_t required_verifier = 1250000000000ull; // 12,500 PHX
+      const std::uint64_t required_pool = (block.header.height >= bootstrap_end) ? 50000000000ull : 0ull;
+      const std::uint64_t required = is_verifier ? required_verifier : required_pool;
+      if (required == 0) {
+        // bootstrap pool: no bond output required, but if present must be zero? allow no-bond registration
+      } else {
+        if (o0.amount_atoms != required) return MakeError(ErrorCode::kInvalidArgument, "register bond amount mismatch");
+      }
+      // payload must exist
+      bool has_payload=false;
+      for (const auto& out : tx.outputs) { auto p = extract_pool_payload_from_script(out.script_pubkey); if (p.has_value()) { has_payload=true; break; } }
+      if (!has_payload) return MakeError(ErrorCode::kInvalidArgument, "register tx missing PHXPOOL1 payload");
+    }
+    if (tx.kind == phantomx::kTxKindPoolTopUp) {
+      bool has_payload=false;
+      for (const auto& out : tx.outputs) { auto p = extract_pool_payload_from_script(out.script_pubkey); if (p.has_value()) { has_payload=true; break; } }
+      if (!has_payload) return MakeError(ErrorCode::kInvalidArgument, "topup tx missing payload");
+    }
+    if (tx.kind == phantomx::kTxKindPoolWithdraw) {
+      // must spend a bond UTXO (checked in validation) and be after exit+unbonding (full check TODO: needs registry state)
+    }
+    if (tx.kind == phantomx::kTxKindVerifierSlash || tx.kind == phantomx::kTxKindPoolSlash) {
+      bool has_payload=false;
+      for (const auto& out : tx.outputs) { auto p = extract_pool_payload_from_script(out.script_pubkey); if (p.has_value()) { has_payload=true; break; } }
+      if (!has_payload) return MakeError(ErrorCode::kInvalidArgument, "slash tx missing evidence payload");
+    }
+  }
   return Result<void>{};
 }
 
@@ -892,6 +932,46 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
     if (!v.ok) return v.error;
     if (UINT64_MAX - fees < v.fee_atoms) return MakeError(ErrorCode::kInvalidArgument, "fee overflow");
     fees += v.fee_atoms;
+  }
+  // v7.2 bond-lock structural enforcement (consensus).
+  for (std::size_t i = 1; i < block.transactions.size(); ++i) {
+    const auto& tx = block.transactions[i];
+    auto is_bond = [](const std::vector<std::uint8_t>& s)->bool { return s.size()==66 && s[0]==0x02 && (s[1]==1 || s[1]==2); };
+    if (tx.kind == phantomx::kTxKindPoolRegister || tx.kind == phantomx::kTxKindVerifierRegister) {
+      if (tx.outputs.empty()) return MakeError(ErrorCode::kInvalidArgument, "register tx missing bond output");
+      const auto& o0 = tx.outputs[0];
+      if (!is_bond(o0.script_pubkey)) return MakeError(ErrorCode::kInvalidArgument, "register tx output[0] must be bond output");
+      const std::uint8_t role = o0.script_pubkey[1];
+      const bool is_verifier = (tx.kind == phantomx::kTxKindVerifierRegister);
+      if (is_verifier && role != 2) return MakeError(ErrorCode::kInvalidArgument, "verifier register bond role mismatch");
+      if (!is_verifier && role != 1) return MakeError(ErrorCode::kInvalidArgument, "pool register bond role mismatch");
+      const std::uint64_t bootstrap_end = 80; // regtest; TODO chainparams
+      const std::uint64_t required_verifier = 1250000000000ull; // 12,500 PHX
+      const std::uint64_t required_pool = (block.header.height >= bootstrap_end) ? 50000000000ull : 0ull;
+      const std::uint64_t required = is_verifier ? required_verifier : required_pool;
+      if (required == 0) {
+        // bootstrap pool: no bond output required, but if present must be zero? allow no-bond registration
+      } else {
+        if (o0.amount_atoms != required) return MakeError(ErrorCode::kInvalidArgument, "register bond amount mismatch");
+      }
+      // payload must exist
+      bool has_payload=false;
+      for (const auto& out : tx.outputs) { auto p = extract_pool_payload_from_script(out.script_pubkey); if (p.has_value()) { has_payload=true; break; } }
+      if (!has_payload) return MakeError(ErrorCode::kInvalidArgument, "register tx missing PHXPOOL1 payload");
+    }
+    if (tx.kind == phantomx::kTxKindPoolTopUp) {
+      bool has_payload=false;
+      for (const auto& out : tx.outputs) { auto p = extract_pool_payload_from_script(out.script_pubkey); if (p.has_value()) { has_payload=true; break; } }
+      if (!has_payload) return MakeError(ErrorCode::kInvalidArgument, "topup tx missing payload");
+    }
+    if (tx.kind == phantomx::kTxKindPoolWithdraw) {
+      // must spend a bond UTXO (checked in validation) and be after exit+unbonding (full check TODO: needs registry state)
+    }
+    if (tx.kind == phantomx::kTxKindVerifierSlash || tx.kind == phantomx::kTxKindPoolSlash) {
+      bool has_payload=false;
+      for (const auto& out : tx.outputs) { auto p = extract_pool_payload_from_script(out.script_pubkey); if (p.has_value()) { has_payload=true; break; } }
+      if (!has_payload) return MakeError(ErrorCode::kInvalidArgument, "slash tx missing evidence payload");
+    }
   }
 
   consensus::ChainWork parent_work = consensus::ChainWork::zero();
