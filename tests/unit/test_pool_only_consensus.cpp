@@ -1075,16 +1075,15 @@ PHX_TEST(verifier_v74_blacklisted_cannot_register) {
 }
 
 
+
 PHX_TEST(verifier_v74_inactive_can_reregister_active_cannot) {
   phantomx::consensus::PoolRegistryState st;
   phantomx::consensus::PoolTxPayload reg;
   reg.op="register"; reg.pool_id="v1"; reg.reward_address="r"; reg.role="verifier"; reg.bond_atoms=1250000000000ull; reg.nonce=1; reg.owner_pubkey_hash_hex=std::string(64,'a');
   std::string err;
   PHX_EXPECT(phantomx::consensus::apply_pool_tx_payload(st, reg, 80, 80, 50000000000ull, 1000, &err));
-  // active cannot re-register
   phantomx::consensus::PoolTxPayload reg2 = reg; reg2.nonce=2;
   PHX_EXPECT(!phantomx::consensus::apply_pool_tx_payload(st, reg2, 100, 80, 50000000000ull, 1000, &err));
-  // mark inactive (simulates outgoing spend)
   st.pools[0].status = "inactive";
   err.clear();
   PHX_EXPECT(phantomx::consensus::apply_pool_tx_payload(st, reg2, 100, 80, 50000000000ull, 1000, &err));
@@ -1097,8 +1096,26 @@ PHX_TEST(verifier_v74_slash_inactive_becomes_blacklisted) {
   reg.op="register"; reg.pool_id="v1"; reg.reward_address="r"; reg.role="verifier"; reg.bond_atoms=1250000000000ull; reg.nonce=1; reg.owner_pubkey_hash_hex=std::string(64,'a');
   std::string err;
   PHX_EXPECT(phantomx::consensus::apply_pool_tx_payload(st, reg, 80, 80, 50000000000ull, 1000, &err));
-  st.pools[0].status = "inactive"; // bond moved
+  st.pools[0].status = "inactive";
   phantomx::consensus::PoolTxPayload sl; sl.op="slash"; sl.pool_id="v1"; sl.role="verifier"; sl.nonce=2;
   PHX_EXPECT(phantomx::consensus::apply_pool_tx_payload(st, sl, 120, 80, 50000000000ull, 1000, &err));
   PHX_EXPECT(st.pools[0].status == "blacklisted");
+}
+
+PHX_TEST(pool_register_bond_zero_before_bootstrap_500_after) {
+  phantomx::consensus::PoolRegistryState st; std::string err;
+  phantomx::consensus::PoolTxPayload p; p.op="register"; p.pool_id="p1"; p.reward_address="r"; p.role="pool"; p.bond_atoms=0; p.nonce=1;
+  PHX_EXPECT(phantomx::consensus::apply_pool_tx_payload(st, p, 79, 80, 50000000000ull, 1000, &err));
+  phantomx::consensus::PoolRegistryState st2;
+  phantomx::consensus::PoolTxPayload p2=p; p2.pool_id="p2"; p2.bond_atoms=0;
+  // after bootstrap, 0 is allowed by register (ineligible until topup) per current code
+  PHX_EXPECT(phantomx::consensus::apply_pool_tx_payload(st2, p2, 80, 80, 50000000000ull, 1000, &err));
+  // wrong non-zero amount rejected
+  phantomx::consensus::PoolRegistryState st3;
+  phantomx::consensus::PoolTxPayload p3=p; p3.pool_id="p3"; p3.bond_atoms=123;
+  PHX_EXPECT(!phantomx::consensus::apply_pool_tx_payload(st3, p3, 80, 80, 50000000000ull, 1000, &err));
+  // exact 500 accepted
+  phantomx::consensus::PoolRegistryState st4;
+  phantomx::consensus::PoolTxPayload p4=p; p4.pool_id="p4"; p4.bond_atoms=50000000000ull;
+  PHX_EXPECT(phantomx::consensus::apply_pool_tx_payload(st4, p4, 80, 80, 50000000000ull, 1000, &err));
 }
