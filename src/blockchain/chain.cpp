@@ -780,11 +780,12 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
       if (is_verifier && role != 2) return MakeError(ErrorCode::kInvalidArgument, "verifier register bond role mismatch");
       if (!is_verifier && role != 1) return MakeError(ErrorCode::kInvalidArgument, "pool register bond role mismatch");
       const std::uint64_t bootstrap_end = 80; // regtest; TODO chainparams
+      if (is_verifier && block.header.height < bootstrap_end) return MakeError(ErrorCode::kInvalidArgument, "verifier registration not open before bootstrap end");
       const std::uint64_t required_verifier = 1250000000000ull; // 12,500 PHX
       const std::uint64_t required_pool = (block.header.height >= bootstrap_end) ? 50000000000ull : 0ull;
       const std::uint64_t required = is_verifier ? required_verifier : required_pool;
       if (required == 0) {
-        // bootstrap pool: no bond output required, but if present must be zero? allow no-bond registration
+        // bootstrap pool: no bond output required
       } else {
         if (o0.amount_atoms != required) return MakeError(ErrorCode::kInvalidArgument, "register bond amount mismatch");
       }
@@ -981,11 +982,12 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
       if (is_verifier && role != 2) return MakeError(ErrorCode::kInvalidArgument, "verifier register bond role mismatch");
       if (!is_verifier && role != 1) return MakeError(ErrorCode::kInvalidArgument, "pool register bond role mismatch");
       const std::uint64_t bootstrap_end = 80; // regtest; TODO chainparams
+      if (is_verifier && block.header.height < bootstrap_end) return MakeError(ErrorCode::kInvalidArgument, "verifier registration not open before bootstrap end");
       const std::uint64_t required_verifier = 1250000000000ull; // 12,500 PHX
       const std::uint64_t required_pool = (block.header.height >= bootstrap_end) ? 50000000000ull : 0ull;
       const std::uint64_t required = is_verifier ? required_verifier : required_pool;
       if (required == 0) {
-        // bootstrap pool: no bond output required, but if present must be zero? allow no-bond registration
+        // bootstrap pool: no bond output required
       } else {
         if (o0.amount_atoms != required) return MakeError(ErrorCode::kInvalidArgument, "register bond amount mismatch");
       }
