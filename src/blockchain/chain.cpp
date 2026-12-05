@@ -875,17 +875,22 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
         }
       }
       if (!spends_bond || bond_in == 0) return MakeError(ErrorCode::kInvalidArgument, "slash: no matching bond UTXO spent");
-      // split 10% reporter, 90% incentive pool (locked sink). Remainder stays in pool.
+      // split 10% reporter, 90% incentive pool accounting credit. No value-bearing 90% UTXO (prevents double count).
       const std::uint64_t reporter_amt = bond_in / 10;
-      const std::uint64_t pool_amt = bond_in - reporter_amt;
+      const std::uint64_t pool_credit = bond_in - reporter_amt;
       bool paid_reporter=false;
-      bool paid_pool=false;
+      bool has_audit_marker=false;
+      std::uint64_t total_out=0;
       for (const auto& out : tx.outputs) {
+        total_out += out.amount_atoms;
         if (out.amount_atoms == reporter_amt && out.amount_atoms > 0) paid_reporter = true;
-        if (out.amount_atoms == pool_amt && !out.script_pubkey.empty() && out.script_pubkey[0] == 0x03) paid_pool = true;
+        if (out.amount_atoms == 0 && !out.script_pubkey.empty() && (out.script_pubkey[0] == 0x03 || out.script_pubkey[0] == 0x6a)) has_audit_marker = true;
       }
       if (!paid_reporter) return MakeError(ErrorCode::kInvalidArgument, "slash: reporter payout missing (10%)");
-      if (!paid_pool) return MakeError(ErrorCode::kInvalidArgument, "slash: incentive pool payout missing (90%)");
+      if (!has_audit_marker) return MakeError(ErrorCode::kInvalidArgument, "slash: audit marker missing");
+      // Prevent value leak: only reporter payout may carry value; remainder is accounted as incentive pool credit.
+      if (total_out != reporter_amt) return MakeError(ErrorCode::kInvalidArgument, "slash: outputs must be reporter (10%) + zero-value audit marker only");
+      (void)pool_credit;
     }
   }
   return Result<void>{};
@@ -1127,17 +1132,22 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
         }
       }
       if (!spends_bond || bond_in == 0) return MakeError(ErrorCode::kInvalidArgument, "slash: no matching bond UTXO spent");
-      // split 10% reporter, 90% incentive pool (locked sink). Remainder stays in pool.
+      // split 10% reporter, 90% incentive pool accounting credit. No value-bearing 90% UTXO (prevents double count).
       const std::uint64_t reporter_amt = bond_in / 10;
-      const std::uint64_t pool_amt = bond_in - reporter_amt;
+      const std::uint64_t pool_credit = bond_in - reporter_amt;
       bool paid_reporter=false;
-      bool paid_pool=false;
+      bool has_audit_marker=false;
+      std::uint64_t total_out=0;
       for (const auto& out : tx.outputs) {
+        total_out += out.amount_atoms;
         if (out.amount_atoms == reporter_amt && out.amount_atoms > 0) paid_reporter = true;
-        if (out.amount_atoms == pool_amt && !out.script_pubkey.empty() && out.script_pubkey[0] == 0x03) paid_pool = true;
+        if (out.amount_atoms == 0 && !out.script_pubkey.empty() && (out.script_pubkey[0] == 0x03 || out.script_pubkey[0] == 0x6a)) has_audit_marker = true;
       }
       if (!paid_reporter) return MakeError(ErrorCode::kInvalidArgument, "slash: reporter payout missing (10%)");
-      if (!paid_pool) return MakeError(ErrorCode::kInvalidArgument, "slash: incentive pool payout missing (90%)");
+      if (!has_audit_marker) return MakeError(ErrorCode::kInvalidArgument, "slash: audit marker missing");
+      // Prevent value leak: only reporter payout may carry value; remainder is accounted as incentive pool credit.
+      if (total_out != reporter_amt) return MakeError(ErrorCode::kInvalidArgument, "slash: outputs must be reporter (10%) + zero-value audit marker only");
+      (void)pool_credit;
     }
   }
 

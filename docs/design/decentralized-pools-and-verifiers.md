@@ -202,7 +202,7 @@ Problem: a sink output that can never be spent would burn PHX (not owner decisio
 
 Chosen design: **(a) accounting-state + coinbase release** (simplest/safe with current codebase).
 - `incentive_pool_balance_atoms` is deterministic chain state (metadata), updated on connect and restored on disconnect/reorg via per-block undo snapshot.
-- Credits: 90% of slashed bond (slash tx pays 10% reporter output + 90% to locked marker output `0x03`; the 90% is credited to balance). Bootstrap-seat verifier reward (>= BOOTSTRAP_END) will be credited when v7.2 reward-mode switch is active.
+- Credits: 90% of slashed bond is credited to balance. The slash tx pays 10% to reporter and includes a zero-value audit marker (`0x03`/OP_RETURN); the 90% is NOT output as a value-bearing UTXO (prevents double counting). Bootstrap-seat verifier reward (>= BOOTSTRAP_END) will be credited when v7.2 reward-mode switch is active.
 - Release: `release = floor(balance * RATE_PPM / 1_000_000)` per block, integer, remainder stays in pool. Release is added to coinbase payout for the public verifier recipient of that block's turn only. If recipient is a bootstrap seat: no release that block.
 - Coinbase must include exact release amount when release > 0; over/under => invalid block (to be enforced at v7.2 reward-mode switch).
 - `0x03` marker outputs are audit markers and never spendable by normal txs. Release is by consensus accounting + coinbase rule, not by spending marker UTXOs.
