@@ -1365,3 +1365,13 @@ PHX_TEST(verifier_turn_selection_empty_and_single) {
   PHX_EXPECT(one.pool_id == "solo");
   PHX_EXPECT(one.active_count == 1);
 }
+
+PHX_TEST(verifier_turn_reward_address_fallback_when_no_active) {
+  phantomx::consensus::PoolRegistryState st;
+  auto addr = phantomx::consensus::deterministic_verifier_turn_reward_address(st, 10);
+  PHX_EXPECT(addr.empty());
+  phantomx::consensus::PoolRegistryEntry e; e.pool_id="v1"; e.reward_address="rphx1verifier"; e.role="verifier"; e.status="active"; e.owner_pubkey_hash_hex=std::string(64,'b');
+  st.pools.push_back(e);
+  auto addr2 = phantomx::consensus::deterministic_verifier_turn_reward_address(st, 10);
+  PHX_EXPECT(addr2 == "rphx1verifier");
+}

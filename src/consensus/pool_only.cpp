@@ -399,6 +399,12 @@ VerifierTurnSelection select_verifier_turn(const PoolRegistryState& st, std::uin
   return out;
 }
 
+std::string deterministic_verifier_turn_reward_address(const PoolRegistryState& st, std::uint64_t height) {
+  const auto sel = select_verifier_turn(st, height);
+  if (!sel.ok) return {};
+  return sel.reward_address;
+}
+
 std::string pool_registry_to_json(const PoolRegistryState& st) {
   json_t* root = json_object();
   json_t* arr = json_array();

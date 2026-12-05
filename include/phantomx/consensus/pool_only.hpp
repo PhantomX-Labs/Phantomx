@@ -119,6 +119,9 @@ struct VerifierTurnSelection {
 // is a deterministic permutation (seeded by cycle number) and each verifier appears once.
 [[nodiscard]] VerifierTurnSelection select_verifier_turn(const PoolRegistryState& st, std::uint64_t height);
 
+// Returns reward address for the verifier turn, or empty when no active verifier exists (bootstrap/incentive-pool fallback).
+[[nodiscard]] std::string deterministic_verifier_turn_reward_address(const PoolRegistryState& st, std::uint64_t height);
+
 // Pool tx payload (carried in OP_RETURN data). Format: "PHXPOOL1|op|pool_id|reward_address|endpoint|name|bond_atoms|nonce"
 struct PoolTxPayload {
   std::string op; // register|update|exit|topup|slash
