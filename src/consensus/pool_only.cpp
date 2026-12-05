@@ -6,6 +6,8 @@
 #include <set>
 #include <sstream>
 
+#include <jansson.h>
+
 #include "phantomx/common/crypto.hpp"
 #include "phantomx/common/serialization.hpp"
 #include "phantomx/primitives/merkle.hpp"
@@ -209,6 +211,7 @@ std::vector<std::uint8_t> block_attestation_signing_message(const BlockAttestati
   append_u32_le(out, c.height);
   append_bytes(out, c.prev_hash);
   append_bytes(out, c.merkle_noncoinbase_root);
+  append_str(out, c.pool_id);
   append_str(out, c.pool_reward_address);
   append_u64_le(out, c.slot_id);
   append_u64_le(out, c.attested_weight);
@@ -229,6 +232,7 @@ std::string serialize_block_attestation_commitment(const BlockAttestationCommitm
      << "|" << c.height
      << "|" << to_hex32(c.prev_hash)
      << "|" << to_hex32(c.merkle_noncoinbase_root)
+     << "|" << c.pool_id
      << "|" << c.pool_reward_address
      << "|" << c.slot_id
      << "|" << c.attested_weight
@@ -248,16 +252,16 @@ std::string serialize_block_attestation_commitment(const BlockAttestationCommitm
 Result<BlockAttestationCommitment> parse_block_attestation_commitment(std::string_view script_sig_text) {
   const std::string s(script_sig_text);
   auto parts = split_pipe(s);
-  if (parts.size() < 14) return MakeError(ErrorCode::kInvalidArgument, "bad attestation commitment");
+  if (parts.size() < 16) return MakeError(ErrorCode::kInvalidArgument, "bad attestation commitment");
   if (parts[0] != "PHXATT1") return MakeError(ErrorCode::kInvalidArgument, "bad attestation prefix");
   BlockAttestationCommitment c;
   c.network_tag = parts[1];
   try {
     c.height = static_cast<std::uint32_t>(std::stoul(parts[2]));
-    c.slot_id = static_cast<std::uint64_t>(std::stoull(parts[6]));
-    c.attested_weight = static_cast<std::uint64_t>(std::stoull(parts[7]));
-    c.active_miners = static_cast<std::uint64_t>(std::stoull(parts[8]));
-    c.epoch = static_cast<std::uint64_t>(std::stoull(parts[9]));
+    c.slot_id = static_cast<std::uint64_t>(std::stoull(parts[7]));
+    c.attested_weight = static_cast<std::uint64_t>(std::stoull(parts[8]));
+    c.active_miners = static_cast<std::uint64_t>(std::stoull(parts[9]));
+    c.epoch = static_cast<std::uint64_t>(std::stoull(parts[10]));
   } catch (...) {
     return MakeError(ErrorCode::kInvalidArgument, "bad attestation numeric field");
   }
@@ -265,20 +269,18 @@ Result<BlockAttestationCommitment> parse_block_attestation_commitment(std::strin
   auto mer = parse_hex_fixed<32>(parts[4]); if (!mer.ok()) return mer.error();
   c.prev_hash = prev.value();
   c.merkle_noncoinbase_root = mer.value();
-  c.pool_reward_address = parts[5];
-  c.certificate_hash_hex = parts[10];
-  c.evidence_hash_hex = parts[11];
-  c.snapshot_id_hex = parts[12];
-  // New format includes worker_contribution_root at index 13, then sig_count.
-  // Backward compat for old regtest format (no wcr) is intentionally not kept.
-  if (parts.size() < 15) return MakeError(ErrorCode::kInvalidArgument, "bad attestation commitment (missing worker_contribution_root)");
-  auto wcr = parse_hex_fixed<32>(parts[13]); if (!wcr.ok()) return wcr.error();
+  c.pool_id = parts[5];
+  c.pool_reward_address = parts[6];
+  c.certificate_hash_hex = parts[11];
+  c.evidence_hash_hex = parts[12];
+  c.snapshot_id_hex = parts[13];
+  auto wcr = parse_hex_fixed<32>(parts[14]); if (!wcr.ok()) return wcr.error();
   c.worker_contribution_root = wcr.value();
   std::size_t sig_count = 0;
-  try { sig_count = static_cast<std::size_t>(std::stoull(parts[14])); } catch (...) { return MakeError(ErrorCode::kInvalidArgument, "bad sig count"); }
-  if (parts.size() != 15 + sig_count) return MakeError(ErrorCode::kInvalidArgument, "bad attestation signature count");
+  try { sig_count = static_cast<std::size_t>(std::stoull(parts[15])); } catch (...) { return MakeError(ErrorCode::kInvalidArgument, "bad sig count"); }
+  if (parts.size() != 16 + sig_count) return MakeError(ErrorCode::kInvalidArgument, "bad attestation signature count");
   for (std::size_t i = 0; i < sig_count; ++i) {
-    const auto& item = parts[15 + i];
+    const auto& item = parts[16 + i];
     auto colon = item.find(':');
     if (colon == std::string::npos) return MakeError(ErrorCode::kInvalidArgument, "bad signature encoding");
     auto pk = parse_hex_fixed<32>(item.substr(0, colon)); if (!pk.ok()) return pk.error();
@@ -342,6 +344,74 @@ std::string deterministic_verifier_payout_address(const PoolOnlyParams& params, 
   auto enc = encode_phantomx_address(std::string(hrp), 0, std::span<const std::uint8_t>(pk.data(), pk.size()));
   if (!enc.ok()) return {};
   return enc.value();
+}
+
+std::string pool_registry_to_json(const PoolRegistryState& st) {
+  json_t* root = json_object();
+  json_t* arr = json_array();
+  for (const auto& p : st.pools) {
+    json_t* o = json_object();
+    json_object_set_new(o, "pool_id", json_string(p.pool_id.c_str()));
+    json_object_set_new(o, "reward_address", json_string(p.reward_address.c_str()));
+    json_object_set_new(o, "endpoint", json_string(p.endpoint.c_str()));
+    json_object_set_new(o, "name", json_string(p.name.c_str()));
+    json_object_set_new(o, "bond_atoms", json_integer(static_cast<json_int_t>(p.bond_atoms)));
+    json_object_set_new(o, "status", json_string(p.status.c_str()));
+    json_object_set_new(o, "registered_height", json_integer(static_cast<json_int_t>(p.registered_height)));
+    json_object_set_new(o, "updated_height", json_integer(static_cast<json_int_t>(p.updated_height)));
+    json_object_set_new(o, "exit_height", json_integer(static_cast<json_int_t>(p.exit_height)));
+    json_object_set_new(o, "bond_paid_height", json_integer(static_cast<json_int_t>(p.bond_paid_height)));
+    json_array_append_new(arr, o);
+  }
+  json_object_set_new(root, "pools", arr);
+  char* dumped = json_dumps(root, JSON_COMPACT | JSON_SORT_KEYS);
+  std::string out = dumped ? dumped : "{\"pools\":[]}";
+  if (dumped) free(dumped);
+  json_decref(root);
+  return out;
+}
+
+Result<PoolRegistryState> pool_registry_from_json(std::string_view json_text) {
+  json_error_t err{};
+  json_t* root = json_loadb(json_text.data(), json_text.size(), 0, &err);
+  if (!root) return MakeError(ErrorCode::kInvalidArgument, "pool registry json parse error");
+  PoolRegistryState st;
+  json_t* arr = json_object_get(root, "pools");
+  if (json_is_array(arr)) {
+    size_t i=0; json_t* v=nullptr;
+    json_array_foreach(arr, i, v) {
+      if (!json_is_object(v)) continue;
+      PoolRegistryEntry e;
+      auto gs=[&](const char* k){ json_t* x=json_object_get(v,k); return json_is_string(x)?std::string(json_string_value(x)):std::string(); };
+      auto gi=[&](const char* k){ json_t* x=json_object_get(v,k); return json_is_integer(x)?static_cast<std::uint64_t>(json_integer_value(x)):0ull; };
+      e.pool_id = gs("pool_id"); e.reward_address = gs("reward_address"); e.endpoint = gs("endpoint"); e.name = gs("name");
+      e.bond_atoms = gi("bond_atoms"); e.status = gs("status"); e.registered_height = gi("registered_height");
+      e.updated_height = gi("updated_height"); e.exit_height = gi("exit_height"); e.bond_paid_height = gi("bond_paid_height");
+      if (!e.pool_id.empty()) st.pools.push_back(std::move(e));
+    }
+  }
+  json_decref(root);
+  return st;
+}
+
+std::optional<PoolRegistryEntry> pool_registry_find(const PoolRegistryState& st, const std::string& pool_id) {
+  for (const auto& p : st.pools) if (p.pool_id == pool_id) return p;
+  return std::nullopt;
+}
+
+std::uint64_t pool_required_bond_atoms(std::uint64_t height, std::uint64_t bootstrap_end_height, std::uint64_t pool_bond_atoms) {
+  if (height < bootstrap_end_height) return 0;
+  return pool_bond_atoms;
+}
+
+bool pool_is_bond_eligible(const PoolRegistryEntry& e, std::uint64_t height, std::uint64_t bootstrap_end_height, std::uint64_t pool_bond_atoms, std::uint64_t grace_blocks) {
+  if (e.status != "active") return false;
+  const auto required = pool_required_bond_atoms(height, bootstrap_end_height, pool_bond_atoms);
+  if (required == 0) return true;
+  if (e.bond_atoms >= required) return true;
+  // grace for pools registered before/around activation without bond
+  if (e.registered_height < bootstrap_end_height && height <= bootstrap_end_height + grace_blocks) return true;
+  return false;
 }
 
 }  // namespace phantomx::consensus

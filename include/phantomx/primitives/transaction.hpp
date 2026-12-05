@@ -13,6 +13,11 @@ namespace phantomx {
 inline constexpr std::uint32_t kTxVersionV1 = 1;
 inline constexpr std::uint8_t kTxKindStandard = 0;
 inline constexpr std::uint8_t kTxKindCoinbase = 1;
+// Pool registry tx kinds (v7). Payload carried in OP_RETURN output.
+inline constexpr std::uint8_t kTxKindPoolRegister = 2;
+inline constexpr std::uint8_t kTxKindPoolUpdate = 3;
+inline constexpr std::uint8_t kTxKindPoolExit = 4;
+inline constexpr std::uint8_t kTxKindPoolTopUp = 5;
 
 struct OutPoint {
   Hash256Bytes txid{};

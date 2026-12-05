@@ -1573,6 +1573,121 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     std::string out = text ? text : "[]"; if (text) free(text); json_decref(arr);
     return ok(req.id, {{"peers_json", out}, {"count", std::to_string(peers.size())}});
   });
+  auto load_pool_registry = [chainp]() -> phantomx::consensus::PoolRegistryState {
+    auto j = chainp->get_metadata("pool_registry_v1");
+    if (j.ok() && j.value().has_value()) {
+      auto parsed = phantomx::consensus::pool_registry_from_json(*j.value());
+      if (parsed.ok()) return parsed.value();
+    }
+    return phantomx::consensus::PoolRegistryState{};
+  };
+  auto save_pool_registry = [chainp](const phantomx::consensus::PoolRegistryState& st) -> bool {
+    auto j = phantomx::consensus::pool_registry_to_json(st);
+    auto r = chainp->set_metadata("pool_registry_v1", j);
+    return r.ok();
+  };
+  auto pool_chain_height = [chainp]() -> std::uint64_t {
+    auto tip = chainp->tip();
+    if (tip.ok() && tip.value().has_value()) return tip.value()->height;
+    return 0;
+  };
+
+  server.register_method("registerpool", [load_pool_registry, save_pool_registry, pool_chain_height](const RpcRequest& req) {
+    const std::string pool_id = req.params.count("pool_id") ? req.params.at("pool_id") : (req.params.count("pool_pubkey") ? req.params.at("pool_pubkey") : "");
+    const std::string reward = req.params.count("reward_address") ? req.params.at("reward_address") : "";
+    const std::string endpoint = req.params.count("endpoint") ? req.params.at("endpoint") : "";
+    const std::string name = req.params.count("name") ? req.params.at("name") : "";
+    const std::uint64_t bond = req.params.count("bond_atoms") ? std::strtoull(req.params.at("bond_atoms").c_str(), nullptr, 10) : 0;
+    if (pool_id.empty() || reward.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "pool_id and reward_address required");
+    auto st = load_pool_registry();
+    if (phantomx::consensus::pool_registry_find(st, pool_id).has_value()) return err(req.id, RpcErrorCode::kInvalidParams, "pool already registered");
+    const auto h = pool_chain_height();
+    phantomx::consensus::PoolRegistryEntry e;
+    e.pool_id = pool_id; e.reward_address = reward; e.endpoint = endpoint; e.name = name; e.bond_atoms = bond;
+    e.status = "active"; e.registered_height = h; e.updated_height = h; e.bond_paid_height = bond > 0 ? h : 0;
+    st.pools.push_back(e);
+    if (!save_pool_registry(st)) return err(req.id, RpcErrorCode::kInternalError, "failed to save pool registry");
+    return ok(req.id, {{"ok","true"},{"pool_id",pool_id},{"reward_address",reward},{"bond_atoms",std::to_string(bond)},{"registered_height",std::to_string(h)}});
+  });
+
+  server.register_method("updatepool", [load_pool_registry, save_pool_registry, pool_chain_height](const RpcRequest& req) {
+    const std::string pool_id = req.params.count("pool_id") ? req.params.at("pool_id") : "";
+    if (pool_id.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "pool_id required");
+    auto st = load_pool_registry();
+    bool found=false;
+    for (auto& p : st.pools) {
+      if (p.pool_id != pool_id) continue;
+      found=true;
+      if (req.params.count("reward_address")) p.reward_address = req.params.at("reward_address");
+      if (req.params.count("endpoint")) p.endpoint = req.params.at("endpoint");
+      if (req.params.count("name")) p.name = req.params.at("name");
+      p.updated_height = pool_chain_height();
+      break;
+    }
+    if (!found) return err(req.id, RpcErrorCode::kInvalidParams, "pool not found");
+    if (!save_pool_registry(st)) return err(req.id, RpcErrorCode::kInternalError, "failed to save pool registry");
+    return ok(req.id, {{"ok","true"},{"pool_id",pool_id}});
+  });
+
+  server.register_method("topuppool", [load_pool_registry, save_pool_registry, pool_chain_height](const RpcRequest& req) {
+    const std::string pool_id = req.params.count("pool_id") ? req.params.at("pool_id") : "";
+    const std::uint64_t amount = req.params.count("bond_atoms") ? std::strtoull(req.params.at("bond_atoms").c_str(), nullptr, 10) : 0;
+    if (pool_id.empty() || amount == 0) return err(req.id, RpcErrorCode::kInvalidParams, "pool_id and bond_atoms required");
+    auto st = load_pool_registry();
+    bool found=false;
+    for (auto& p : st.pools) {
+      if (p.pool_id != pool_id) continue;
+      found=true; p.bond_atoms += amount; p.bond_paid_height = pool_chain_height(); p.updated_height = p.bond_paid_height; break;
+    }
+    if (!found) return err(req.id, RpcErrorCode::kInvalidParams, "pool not found");
+    if (!save_pool_registry(st)) return err(req.id, RpcErrorCode::kInternalError, "failed to save pool registry");
+    return ok(req.id, {{"ok","true"},{"pool_id",pool_id},{"bond_atoms_added",std::to_string(amount)}});
+  });
+
+  server.register_method("exitpool", [load_pool_registry, save_pool_registry, pool_chain_height](const RpcRequest& req) {
+    const std::string pool_id = req.params.count("pool_id") ? req.params.at("pool_id") : "";
+    if (pool_id.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "pool_id required");
+    auto st = load_pool_registry();
+    bool found=false;
+    for (auto& p : st.pools) {
+      if (p.pool_id != pool_id) continue;
+      found=true; p.status = "exited"; p.exit_height = pool_chain_height(); p.updated_height = p.exit_height; break;
+    }
+    if (!found) return err(req.id, RpcErrorCode::kInvalidParams, "pool not found");
+    if (!save_pool_registry(st)) return err(req.id, RpcErrorCode::kInternalError, "failed to save pool registry");
+    return ok(req.id, {{"ok","true"},{"pool_id",pool_id},{"status","exited"}});
+  });
+
+  server.register_method("getpool", [load_pool_registry, pool_chain_height, chainp](const RpcRequest& req) {
+    const std::string pool_id = req.params.count("pool_id") ? req.params.at("pool_id") : "";
+    if (pool_id.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "pool_id required");
+    auto st = load_pool_registry();
+    auto p = phantomx::consensus::pool_registry_find(st, pool_id);
+    if (!p.has_value()) return err(req.id, RpcErrorCode::kInvalidParams, "pool not found");
+    const auto h = pool_chain_height();
+    const std::uint64_t bootstrap_end = (chainp->network() == phantomx::Network::kRegtest) ? 80ull : 8000ull;
+    const std::uint64_t pool_bond = (chainp->network() == phantomx::Network::kRegtest) ? 100000000ull : 50000000000ull; // regtest 1 PHX, main/test 500 PHX
+    const std::uint64_t grace = 1000ull;
+    const bool eligible = phantomx::consensus::pool_is_bond_eligible(*p, h, bootstrap_end, pool_bond, grace);
+    return ok(req.id, {{"pool_id",p->pool_id},{"reward_address",p->reward_address},{"endpoint",p->endpoint},{"name",p->name},{"bond_atoms",std::to_string(p->bond_atoms)},{"status",p->status},{"registered_height",std::to_string(p->registered_height)},{"updated_height",std::to_string(p->updated_height)},{"exit_height",std::to_string(p->exit_height)},{"bond_eligible", eligible?"true":"false"}});
+  });
+
+  server.register_method("listpools", [load_pool_registry, pool_chain_height, chainp](const RpcRequest& req) {
+    (void)req;
+    auto st = load_pool_registry();
+    const auto h = pool_chain_height();
+    std::ostringstream os; os << "[";
+    for (size_t i=0;i<st.pools.size();++i){ const auto& p=st.pools[i]; if(i) os<<",";
+      const std::uint64_t bootstrap_end = (chainp->network() == phantomx::Network::kRegtest) ? 80ull : 8000ull;
+      const std::uint64_t pool_bond = (chainp->network() == phantomx::Network::kRegtest) ? 100000000ull : 50000000000ull;
+      const std::uint64_t grace = 1000ull;
+      const bool eligible = phantomx::consensus::pool_is_bond_eligible(p, h, bootstrap_end, pool_bond, grace);
+      os << "{\"pool_id\":\""<<p.pool_id<<"\",\"reward_address\":\""<<p.reward_address<<"\",\"endpoint\":\""<<p.endpoint<<"\",\"name\":\""<<p.name<<"\",\"bond_atoms\":"<<p.bond_atoms<<",\"status\":\""<<p.status<<"\",\"registered_height\":"<<p.registered_height<<",\"bond_eligible\":"<<(eligible?"true":"false")<<"}";
+    }
+    os << "]";
+    return ok(req.id, {{"pools_json", os.str()}, {"count", std::to_string(st.pools.size())}});
+  });
+
   server.register_method("listbanned", [p2p](const RpcRequest& req) {
     if (!p2p) return ok(req.id, {{"banned_json", "[]"}, {"status", "p2p_disabled"}});
     auto banned = p2p->list_banned();
@@ -3106,6 +3221,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       c.height = next_height;
       c.prev_hash = prev;
       c.merkle_noncoinbase_root = phantomx::consensus::merkle_root_noncoinbase(noncoinbase);
+      c.pool_id = std::getenv("PHX_POOL_ID") ? std::string(std::getenv("PHX_POOL_ID")) : std::string("");
       c.pool_reward_address = reward_address;
       c.slot_id = (allocation != nullptr && allocation->valid) ? allocation->slot : static_cast<std::uint64_t>(next_height);
       c.attested_weight = (allocation != nullptr && allocation->valid) ? allocation->shares : 0;
@@ -3128,14 +3244,14 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
           try { c.attested_weight = static_cast<std::uint64_t>(std::stoull(std::string(aw))); } catch (...) {}
         }
       }
-      // Regtest wiring: pool-provided snapshot file (root + attested_weight + leaves for signer verification).
+      std::string worker_pool_auth_json; // optional pool_auth JSON object passed to signer
+      // Regtest wiring: pool-provided snapshot file (root + attested_weight + leaves + pool_auth for signer verification).
       if (network == phantomx::Network::kRegtest) {
         if (const char* snapf = std::getenv("PHX_POOL_ONLY_CONTRIBUTION_SNAPSHOT_FILE")) {
           try {
             std::ifstream sf(snapf, std::ios::binary);
             if (sf) {
               std::string body((std::istreambuf_iterator<char>(sf)), std::istreambuf_iterator<char>());
-              // minimal JSON parse for root/attested_weight/leaves
               auto find_str = [&](const std::string& key)->std::string{
                 std::string needle = "\"" + key + "\":\"";
                 auto p = body.find(needle); if (p==std::string::npos) return {};
@@ -3152,6 +3268,8 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
               if (!rhex.empty()) { std::vector<std::uint8_t> wb; if (phantomx::from_hex(rhex, wb) && wb.size()==32) std::copy(wb.begin(), wb.end(), c.worker_contribution_root.begin()); }
               std::uint64_t aw2 = find_num("attested_weight");
               if (aw2 > 0) c.attested_weight = aw2;
+              std::string pid = find_str("pool_id");
+              if (!pid.empty()) c.pool_id = pid;
               // pass leaves array through as-is for signer verification
               auto lp = body.find("\"worker_contribution_leaves\"");
               if (lp != std::string::npos) {
@@ -3160,6 +3278,16 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                   int depth=0; std::size_t le=lb;
                   for (; le<body.size(); ++le) { if (body[le]=='[') depth++; else if (body[le]==']') { depth--; if (depth==0) { ++le; break; } } }
                   if (depth==0 && le>lb) worker_contribution_leaves_json = body.substr(lb, le-lb);
+                }
+              }
+              // pass pool_auth object through as-is for signer verification
+              auto ap = body.find("\"pool_auth\"");
+              if (ap != std::string::npos) {
+                auto ab = body.find('{', ap);
+                if (ab != std::string::npos) {
+                  int depth=0; std::size_t ae=ab;
+                  for (; ae<body.size(); ++ae) { if (body[ae]=='{') depth++; else if (body[ae]=='}') { depth--; if (depth==0) { ++ae; break; } } }
+                  if (depth==0 && ae>ab) worker_pool_auth_json = body.substr(ab, ae-ab);
                 }
               }
             }
@@ -3192,6 +3320,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
               << "\"height\":" << c.height << ","
               << "\"prev_hash\":\"" << jhex(c.prev_hash) << "\","
               << "\"merkle_noncoinbase_root\":\"" << jhex(c.merkle_noncoinbase_root) << "\","
+              << "\"pool_id\":\"" << c.pool_id << "\","
               << "\"pool_reward_address\":\"" << c.pool_reward_address << "\","
               << "\"slot_id\":" << c.slot_id << ","
               << "\"attested_weight\":" << c.attested_weight << ","
@@ -3202,6 +3331,9 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
               << "\"worker_contribution_root\":\"" << jhex(c.worker_contribution_root) << "\",";
           if (!worker_contribution_leaves_json.empty()) {
             req << "\"worker_contribution_leaves\":" << worker_contribution_leaves_json << ",";
+          }
+          if (!worker_pool_auth_json.empty()) {
+            req << "\"pool_auth\":" << worker_pool_auth_json << ",";
           }
           req << "\"bits\":" << pop.bits
               << "}";

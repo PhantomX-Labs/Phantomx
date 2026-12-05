@@ -20,7 +20,7 @@ PhantomX is a public chain with no permanent privileged consensus role for any p
 | `COMMITTEE_QUORUM` | 5-of-7 | 3-of-4 | >2/3 |
 | `SLASH_DOUBLE_SIGN_PCT` | 100% | 100% | Reporter gets 10% |
 | `SLOT_CAP_POOL_PPM` | 700000 (70%) | 700000 | Max pool slot share |
-| `INCENTIVE_RELEASE_RATE` | 0.001% per block (proposed final; owner approval) | 0.1% | From verifier incentive pool balance |
+| `INCENTIVE_RELEASE_RATE_PPM` | testnet 1, mainnet 6 (half-life ~80d) | 10000 | From verifier incentive pool balance; integer ppm, remainder stays in pool |
 
 All values are chainparams, not hardcoded.
 

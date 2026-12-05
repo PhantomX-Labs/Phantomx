@@ -46,6 +46,7 @@ struct BlockAttestationCommitment {
   std::uint32_t height = 0;
   Hash256Bytes prev_hash{};
   Hash256Bytes merkle_noncoinbase_root{}; // sentinel zero if no non-coinbase txs
+  std::string pool_id; // registered pool identity (pubkey hex / pool id)
   std::string pool_reward_address;
   std::uint64_t slot_id = 0;
   std::uint64_t attested_weight = 0;
@@ -72,5 +73,29 @@ sign_block_attestation_with_test_signers(const BlockAttestationCommitment& c, st
 [[nodiscard]] std::optional<std::uint64_t> attested_weight_from_coinbase_script(std::string_view script_sig_text);
 [[nodiscard]] std::string deterministic_verifier_payout_address(const PoolOnlyParams& params, std::uint64_t height, std::string_view hrp);
 [[nodiscard]] std::vector<std::array<std::uint8_t,32>> regtest_test_verifier_seeds();
+
+// --- Pool registry (v7, chain-state backed) ---
+struct PoolRegistryEntry {
+  std::string pool_id;          // pool pubkey hex (Ed25519)
+  std::string reward_address;
+  std::string endpoint;
+  std::string name;
+  std::uint64_t bond_atoms = 0;
+  std::string status = "active"; // active|exited|suspended
+  std::uint64_t registered_height = 0;
+  std::uint64_t updated_height = 0;
+  std::uint64_t exit_height = 0;
+  std::uint64_t bond_paid_height = 0;
+};
+
+struct PoolRegistryState {
+  std::vector<PoolRegistryEntry> pools;
+};
+
+[[nodiscard]] std::string pool_registry_to_json(const PoolRegistryState& st);
+[[nodiscard]] Result<PoolRegistryState> pool_registry_from_json(std::string_view json_text);
+[[nodiscard]] std::optional<PoolRegistryEntry> pool_registry_find(const PoolRegistryState& st, const std::string& pool_id);
+[[nodiscard]] std::uint64_t pool_required_bond_atoms(std::uint64_t height, std::uint64_t bootstrap_end_height, std::uint64_t pool_bond_atoms);
+[[nodiscard]] bool pool_is_bond_eligible(const PoolRegistryEntry& e, std::uint64_t height, std::uint64_t bootstrap_end_height, std::uint64_t pool_bond_atoms, std::uint64_t grace_blocks);
 
 }  // namespace phantomx::consensus
