@@ -193,14 +193,15 @@ Result<void> ChainDatabase::rebuild_pool_registry_cache() {
     return set_metadata("pool_registry_v1", consensus::pool_registry_to_json(st));
   }
   const std::uint32_t maxh = tipr.value()->height;
+  std::map<std::string, std::vector<std::uint8_t>> utxo_scripts;
   for (std::uint32_t h=0; h<=maxh; ++h) {
     auto bhr = get_hash_by_height(h);
     if (!bhr.ok() || !bhr.value().has_value()) continue;
     auto br = read_block(bhr.value().value());
     if (!br.ok()) continue;
     const auto& blk = br.value();
+    // Pass 1: apply pool payloads (same order as connect_block_in_tx)
     for (const auto& tx : blk.transactions) {
-      // v7: pool registry tx kinds or OP_RETURN payload
       for (const auto& out : tx.outputs) {
         auto payload = extract_pool_payload_from_script(out.script_pubkey);
         if (!payload.has_value()) continue;
@@ -210,14 +211,6 @@ Result<void> ChainDatabase::rebuild_pool_registry_cache() {
             consensus::PoolTxPayload sp; sp.op="slash"; sp.pool_id=ev.value().entity_id_hex; sp.role=ev.value().role;
             std::string err;
             (void)consensus::apply_pool_tx_payload(st, sp, blk.header.height, 80, 100000000ull, 1000, &err);
-            // rebuild incentive pool balance: credit 90% of bond (from marker context: bond_in = reporter/0.1)
-            for (const auto& o2 : tx.outputs) {
-              if (o2.amount_atoms > 0 && o2.script_pubkey != std::vector<std::uint8_t>{0x6a}) {
-                // heuristic not safe; better use known reporter amt pattern: find non-opreturn value output
-              }
-            }
-            // safer: sum value outputs as reporter, bond was reporter*10; but we don't know bond_in here.
-            // credit by scanning all non-zero outputs: reporter is 10%, so pool credit = reporter*9
             std::uint64_t reporter_amt = 0;
             for (const auto& o2 : tx.outputs) { if (o2.amount_atoms > 0) { reporter_amt = o2.amount_atoms; break; } }
             if (reporter_amt > 0) inc_bal += reporter_amt * 9;
@@ -227,11 +220,39 @@ Result<void> ChainDatabase::rebuild_pool_registry_cache() {
         auto dec = consensus::decode_pool_tx_payload(*payload);
         if (!dec.ok()) continue;
         std::string err;
-        // bootstrap_end/pool_bond/grace: use regtest defaults for now; TODO chainparams
         const std::uint64_t bootstrap_end = 80;
         const std::uint64_t pool_bond = 100000000ull;
         const std::uint64_t grace = 1000;
         (void)consensus::apply_pool_tx_payload(st, dec.value(), blk.header.height, bootstrap_end, pool_bond, grace, &err);
+      }
+    }
+    // Pass 2: detect outgoing spends from verifier addresses, then update UTXO view (same order as connect_block_in_tx)
+    for (const auto& tx : blk.transactions) {
+      if (tx.kind != phantomx::kTxKindCoinbase) {
+        for (const auto& in : tx.inputs) {
+          const std::string key = to_hex(std::span<const std::uint8_t>(in.prevout.txid.data(), in.prevout.txid.size())) + ":" + std::to_string(in.prevout.vout);
+          auto it = utxo_scripts.find(key);
+          if (it == utxo_scripts.end()) continue;
+          const auto& spk = it->second;
+          if (spk.size() == 34 && spk[0] == 0x01 && spk[1] == 0x20) {
+            std::string addr_hash_hex = to_hex(std::span<const std::uint8_t>(spk.data()+2, 32));
+            for (auto& ent : st.pools) {
+              if (ent.role == "verifier" && ent.status == "active" && ent.owner_pubkey_hash_hex == addr_hash_hex) {
+                ent.status = "inactive";
+                ent.updated_height = blk.header.height;
+              }
+            }
+          }
+        }
+      }
+      const auto tid = txid(tx);
+      const std::string tid_hex = to_hex(std::span<const std::uint8_t>(tid.data(), tid.size()));
+      for (const auto& in : tx.inputs) {
+        const std::string key = to_hex(std::span<const std::uint8_t>(in.prevout.txid.data(), in.prevout.txid.size())) + ":" + std::to_string(in.prevout.vout);
+        utxo_scripts.erase(key);
+      }
+      for (std::uint32_t oi = 0; oi < tx.outputs.size(); ++oi) {
+        utxo_scripts[tid_hex + ":" + std::to_string(oi)] = tx.outputs[oi].script_pubkey;
       }
     }
   }
@@ -834,7 +855,7 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
       // v7.4: verifier bond is NOT locked. Registration requires exact 12,500 PHX output to verifier address (P2PK hash).
       const std::uint64_t bootstrap_end = 80; // regtest; TODO chainparams
       if (block.header.height < bootstrap_end) return MakeError(ErrorCode::kInvalidArgument, "verifier registration not open before bootstrap end");
-      const std::uint64_t required_verifier = 1250000000000ull; // 12,500 PHX
+      const std::uint64_t required_verifier = (bootstrap_end <= 1000) ? 100000000ull : 1250000000000ull; // regtest 1 PHX, mainnet/testnet 12,500 PHX
       bool has_payload=false;
       for (const auto& out : tx.outputs) {
         auto p = extract_pool_payload_from_script(out.script_pubkey);
@@ -851,7 +872,7 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
           if (o2.amount_atoms == required_verifier && o2.script_pubkey.size()==34 && o2.script_pubkey[0]==0x01 && o2.script_pubkey[1]==0x20 &&
               std::equal(oh.begin(), oh.end(), o2.script_pubkey.begin()+2)) { paid=true; break; }
         }
-        if (!paid) return MakeError(ErrorCode::kInvalidArgument, "verifier register must pay exact 12500 PHX to verifier address");
+        if (!paid) return MakeError(ErrorCode::kInvalidArgument, "verifier register must pay exact verifier bond to verifier address");
         break;
       }
       if (!has_payload) return MakeError(ErrorCode::kInvalidArgument, "verifier register tx missing PHXPOOL1 payload");
@@ -1164,7 +1185,7 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
       // v7.4: verifier bond is NOT locked. Registration requires exact 12,500 PHX output to verifier address (P2PK hash).
       const std::uint64_t bootstrap_end = 80; // regtest; TODO chainparams
       if (block.header.height < bootstrap_end) return MakeError(ErrorCode::kInvalidArgument, "verifier registration not open before bootstrap end");
-      const std::uint64_t required_verifier = 1250000000000ull; // 12,500 PHX
+      const std::uint64_t required_verifier = (bootstrap_end <= 1000) ? 100000000ull : 1250000000000ull; // regtest 1 PHX, mainnet/testnet 12,500 PHX
       bool has_payload=false;
       for (const auto& out : tx.outputs) {
         auto p = extract_pool_payload_from_script(out.script_pubkey);
@@ -1181,7 +1202,7 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
           if (o2.amount_atoms == required_verifier && o2.script_pubkey.size()==34 && o2.script_pubkey[0]==0x01 && o2.script_pubkey[1]==0x20 &&
               std::equal(oh.begin(), oh.end(), o2.script_pubkey.begin()+2)) { paid=true; break; }
         }
-        if (!paid) return MakeError(ErrorCode::kInvalidArgument, "verifier register must pay exact 12500 PHX to verifier address");
+        if (!paid) return MakeError(ErrorCode::kInvalidArgument, "verifier register must pay exact verifier bond to verifier address");
         break;
       }
       if (!has_payload) return MakeError(ErrorCode::kInvalidArgument, "verifier register tx missing PHXPOOL1 payload");

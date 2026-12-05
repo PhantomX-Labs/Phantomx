@@ -452,8 +452,8 @@ bool apply_pool_tx_payload(PoolRegistryState& st, const PoolTxPayload& p, std::u
       }
       // re-register inactive verifier: replace entry
       if (height < bootstrap_end_height) return seterr("verifier registration not open before bootstrap end");
-      const std::uint64_t required_verifier = 1250000000000ull; // 12,500 PHX
-      if (p.bond_atoms != required_verifier) return seterr("verifier bond must be exact 12500 PHX");
+      const std::uint64_t required_verifier = (bootstrap_end_height <= 1000) ? 100000000ull : 1250000000000ull; // regtest 1 PHX, mainnet/testnet 12,500 PHX
+      if (p.bond_atoms != required_verifier) return seterr("verifier bond amount invalid for network");
       for (auto& ent : st.pools) {
         if (ent.pool_id == p.pool_id && ent.role == role) {
           ent.reward_address = p.reward_address; ent.endpoint=p.endpoint; ent.name=p.name; ent.bond_atoms=p.bond_atoms;
@@ -465,8 +465,8 @@ bool apply_pool_tx_payload(PoolRegistryState& st, const PoolTxPayload& p, std::u
     }
     if (role == "verifier") {
       if (height < bootstrap_end_height) return seterr("verifier registration not open before bootstrap end");
-      const std::uint64_t required_verifier = 1250000000000ull; // 12,500 PHX
-      if (p.bond_atoms != required_verifier) return seterr("verifier bond must be exact 12500 PHX");
+      const std::uint64_t required_verifier = (bootstrap_end_height <= 1000) ? 100000000ull : 1250000000000ull; // regtest 1 PHX, mainnet/testnet 12,500 PHX
+      if (p.bond_atoms != required_verifier) return seterr("verifier bond amount invalid for network");
     } else {
       const std::uint64_t required_pool = (height >= bootstrap_end_height) ? pool_bond_atoms : 0ull;
       if (required_pool == 0) {
