@@ -1616,6 +1616,106 @@ PHX_TEST(chain_level_supply_invariant_and_reorg_restore) {
   phantomx::consensus::clear_pool_only_params_for_test();
 }
 
+PHX_TEST(a6_chain_register_reorg_rebuild_supply_invariant) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1);
+  phantomx::consensus::set_pool_only_params_for_test(p);
+  auto dbpath = std::filesystem::temp_directory_path() / "phantomx_a6_chain_real.db";
+  std::error_code ec; std::filesystem::remove(dbpath, ec);
+  auto db = phantomx::blockchain::ChainDatabase::open(dbpath);
+  PHX_EXPECT(db.ok()); if(!db.ok()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  db.value().set_network(phantomx::Network::kRegtest);
+  auto tip = db.value().tip(); if(!tip.ok()||!tip.value().has_value()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  const std::string reward = regtest_reward_address();
+  PHX_EXPECT(!reward.empty());
+  auto fund_seed = seed_for(9);
+  auto fund_kp = phantomx::crypto::keypair_from_seed(phantomx::crypto::KeyRole::kWalletSigning, std::span<const std::uint8_t, 32>(fund_seed.data(), fund_seed.size()));
+  PHX_EXPECT(fund_kp.ok()); if(!fund_kp.ok()) return;
+  auto v_seed = seed_for(42);
+  auto vkp = phantomx::crypto::keypair_from_seed(phantomx::crypto::KeyRole::kWalletSigning, std::span<const std::uint8_t, 32>(v_seed.data(), v_seed.size()));
+  PHX_EXPECT(vkp.ok()); if(!vkp.ok()) return;
+  auto pk_hash = phantomx::sha256(std::span<const std::uint8_t>(vkp.value().pub.bytes.data(), vkp.value().pub.bytes.size()));
+  const std::string pk_hash_hex = phantomx::to_hex(std::span<const std::uint8_t>(pk_hash.data(), pk_hash.size()));
+  const auto v_spk = phantomx::script_pubkey_for_pubkey(std::vector<std::uint8_t>(vkp.value().pub.bytes.begin(), vkp.value().pub.bytes.end()));
+  const auto fund_spk = phantomx::script_pubkey_for_pubkey(std::vector<std::uint8_t>(fund_kp.value().pub.bytes.begin(), fund_kp.value().pub.bytes.end()));
+
+  phantomx::Hash256Bytes prev = tip.value()->hash;
+  phantomx::Block b1;
+  for (std::uint32_t h = 1; h <= 101; ++h) {
+    auto b = make_signed_block(prev, h, reward, vs, {static_cast<size_t>(h%4), static_cast<size_t>((h+1)%4), static_cast<size_t>((h+2)%4)}, phantomx::consensus::kPoolOnlyBits, 100);
+    auto ar = db.value().apply_block(b);
+    PHX_EXPECT(ar.ok()); if(!ar.ok()) { (void)db.value().close(); std::filesystem::remove(dbpath, ec); phantomx::consensus::clear_pool_only_params_for_test(); return; }
+    if (h == 1) b1 = b;
+    prev = phantomx::block_hash(b.header);
+  }
+
+  auto make_block_with_txs = [&](std::uint32_t h, const phantomx::Hash256Bytes& prevh, const std::vector<phantomx::Transaction>& extra){
+    phantomx::Block b; b.header.version=phantomx::kBlockVersionV1; b.header.prev_hash=prevh; b.header.timestamp=1800000000ULL+h; b.header.height=h; b.header.bits=phantomx::consensus::kPoolOnlyBits;
+    std::vector<phantomx::Hash256Bytes> noncb; for (const auto& t : extra) noncb.push_back(phantomx::txid(t));
+    phantomx::consensus::BlockAttestationCommitment c; c.network_tag="regtest"; c.height=h; c.prev_hash=prevh; c.merkle_noncoinbase_root=phantomx::merkle_root(noncb); c.pool_reward_address=reward; c.slot_id=h; c.attested_weight=100; c.active_miners=7; c.epoch=0; c.certificate_hash_hex=std::string(64,'0'); c.evidence_hash_hex=std::string(64,'0'); c.snapshot_id_hex=std::string(64,'0');
+    std::vector<TestVerifier> signers{vs[h%4], vs[(h+1)%4], vs[(h+2)%4]}; const std::string commitment = make_commitment_sig(c, signers, phantomx::consensus::kPoolOnlyBits);
+    phantomx::Transaction coin; coin.version=phantomx::kTxVersionV1; coin.kind=phantomx::kTxKindCoinbase; phantomx::TxIn cin; cin.prevout.txid=phantomx::Hash256Bytes{}; cin.prevout.vout=0xFFFFFFFFu; cin.script_sig.assign(commitment.begin(), commitment.end()); cin.sequence=0xFFFFFFFFu; coin.inputs.push_back(cin);
+    const auto subsidy = phantomx::rewards::block_subsidy_atoms(h, phantomx::Network::kRegtest); const auto vshare = phantomx::rewards::bps_share(subsidy, phantomx::rewards::kVerifierShareBps); const auto cshare = subsidy-vshare;
+    phantomx::TxOut cout; cout.amount_atoms=cshare; auto rspk=phantomx::script_pubkey_for_address(reward, phantomx::address_hrp(phantomx::Network::kRegtest)); if(rspk.ok()) cout.script_pubkey=rspk.value(); coin.outputs.push_back(cout);
+    phantomx::TxOut vout; vout.amount_atoms=vshare; auto tpp=make_params(vs,1); std::string vaddr=phantomx::consensus::deterministic_verifier_payout_address(tpp,h,phantomx::address_hrp(phantomx::Network::kRegtest));
+    const std::uint64_t bootstrap_end_v=80ull; if (h>=bootstrap_end_v){ phantomx::consensus::PoolRegistryState st_now; auto curm=db.value().get_metadata("pool_registry_v1"); if(curm.ok()&&curm.value().has_value()){ const std::string& js=*curm.value(); auto pos=js.find("\"registry\":"); if(pos!=std::string::npos){ auto sub=js.substr(pos+11); if(!sub.empty()&&sub.back()=='}') sub.pop_back(); auto pr=phantomx::consensus::pool_registry_from_json(sub); if(pr.ok()) st_now=pr.value(); } else { auto pr=phantomx::consensus::pool_registry_from_json(js); if(pr.ok()) st_now=pr.value(); } } auto vt=phantomx::consensus::resolve_verifier_payout_target(st_now,tpp,h,bootstrap_end_v,phantomx::address_hrp(phantomx::Network::kRegtest)); if(!vt.address.empty()) vaddr=vt.address; }
+    auto vspk=phantomx::script_pubkey_for_address(vaddr, phantomx::address_hrp(phantomx::Network::kRegtest)); if(vspk.ok()) vout.script_pubkey=vspk.value(); coin.outputs.push_back(vout);
+    b.transactions.push_back(coin); for (const auto& t : extra) b.transactions.push_back(t);
+    std::vector<phantomx::Hash256Bytes> ids; for (const auto& t : b.transactions) ids.push_back(phantomx::txid(t)); b.header.merkle_root = phantomx::merkle_root(std::move(ids)); return b;
+  };
+
+  // register verifier (on-chain)
+  phantomx::Transaction reg; reg.version=phantomx::kTxVersionV1; reg.kind=phantomx::kTxKindVerifierRegister;
+  phantomx::TxIn rin; rin.prevout.txid=phantomx::txid(b1.transactions[0]); rin.prevout.vout=0; rin.sequence=0xFFFFFFFFu; reg.inputs.push_back(rin);
+  phantomx::TxOut bout; bout.amount_atoms=100000000ull; bout.script_pubkey=v_spk; reg.outputs.push_back(bout);
+  const std::string payload = std::string("PHXPOOL1|register|vtest1|") + reward + "|||100000000|1|verifier|" + pk_hash_hex;
+  phantomx::TxOut pout; pout.amount_atoms=1; pout.script_pubkey.clear(); pout.script_pubkey.push_back(0x6a); pout.script_pubkey.insert(pout.script_pubkey.end(), payload.begin(), payload.end()); reg.outputs.push_back(pout);
+  phantomx::TxOut change; change.amount_atoms = b1.transactions[0].outputs[0].amount_atoms - 100000000ull - 1000 - 1; change.script_pubkey=fund_spk; reg.outputs.push_back(change);
+  { const auto sighash=phantomx::tx_sighash_v1(reg,0,fund_spk); auto sig=phantomx::crypto::sign(std::span<const std::uint8_t>(sighash.data(), sighash.size()), fund_kp.value().sec); PHX_EXPECT(sig.ok()); if(sig.ok()){ std::vector<std::uint8_t> ssig; ssig.insert(ssig.end(), sig.value().bytes.begin(), sig.value().bytes.end()); ssig.insert(ssig.end(), fund_kp.value().pub.bytes.begin(), fund_kp.value().pub.bytes.end()); reg.inputs[0].script_sig=ssig; } }
+
+  auto b102 = make_block_with_txs(102, prev, {reg});
+  auto ap102 = db.value().apply_block(b102); PHX_EXPECT(ap102.ok()); if(!ap102.ok()) { (void)db.value().close(); std::filesystem::remove(dbpath, ec); phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  prev = phantomx::block_hash(b102.header);
+
+  auto sum_utxo = [&]()->std::uint64_t{ auto us=db.value().load_utxo_set(); if(!us.ok()) return 0; std::uint64_t t=0; for(const auto& kv: us.value().entries()) t += kv.second.amount_atoms; return t; };
+  const std::uint64_t supply_102 = sum_utxo();
+  PHX_EXPECT(supply_102 > 0);
+
+  auto meta_before = db.value().get_metadata("pool_registry_v1");
+  PHX_EXPECT(meta_before.ok() && meta_before.value().has_value());
+  if (meta_before.ok() && meta_before.value().has_value()) PHX_EXPECT(meta_before.value()->find("\"vtest1\"") != std::string::npos);
+
+  // block 103 (no spend) + block 104 (spend verifier output -> inactive)
+  auto b103 = make_block_with_txs(103, prev, {}); auto ap103=db.value().apply_block(b103); PHX_EXPECT(ap103.ok()); prev = phantomx::block_hash(b103.header);
+  phantomx::Transaction spend; spend.version=phantomx::kTxVersionV1; spend.kind=0; phantomx::TxIn sin; sin.prevout.txid=phantomx::txid(reg); sin.prevout.vout=0; sin.sequence=0xFFFFFFFFu; spend.inputs.push_back(sin);
+  phantomx::TxOut sout; sout.amount_atoms=100000000ull-1000; sout.script_pubkey=v_spk; spend.outputs.push_back(sout);
+  { const auto sighash=phantomx::tx_sighash_v1(spend,0,v_spk); auto sig=phantomx::crypto::sign(std::span<const std::uint8_t>(sighash.data(), sighash.size()), vkp.value().sec); PHX_EXPECT(sig.ok()); if(sig.ok()){ std::vector<std::uint8_t> ssig; ssig.insert(ssig.end(), sig.value().bytes.begin(), sig.value().bytes.end()); ssig.insert(ssig.end(), vkp.value().pub.bytes.begin(), vkp.value().pub.bytes.end()); spend.inputs[0].script_sig=ssig; } }
+  auto b104 = make_block_with_txs(104, prev, {spend}); auto ap104=db.value().apply_block(b104); PHX_EXPECT(ap104.ok());
+  auto meta_after_spend = db.value().get_metadata("pool_registry_v1");
+  if (meta_after_spend.ok() && meta_after_spend.value().has_value()) PHX_EXPECT(meta_after_spend.value()->find("\"status\":\"inactive\"") != std::string::npos);
+
+  // supply invariant after spend
+  const std::uint64_t supply_104 = sum_utxo();
+  PHX_EXPECT(supply_104 == supply_102 + phantomx::rewards::block_subsidy_atoms(103, phantomx::Network::kRegtest) + phantomx::rewards::block_subsidy_atoms(104, phantomx::Network::kRegtest) - 1000);
+
+  // reorg: disconnect 104 restores active
+  auto dis = db.value().disconnect_block(phantomx::block_hash(b104.header), true); PHX_EXPECT(dis.ok());
+  auto meta_reorg = db.value().get_metadata("pool_registry_v1");
+  if (meta_reorg.ok() && meta_reorg.value().has_value()) PHX_EXPECT(meta_reorg.value()->find("\"status\":\"active\"") != std::string::npos);
+
+  // sync-from-zero identical: rebuild cache matches chain-derived state
+  auto before_rebuild = db.value().get_metadata("pool_registry_v1");
+  auto rr = db.value().rebuild_pool_registry_cache(); PHX_EXPECT(rr.ok());
+  auto after_rebuild = db.value().get_metadata("pool_registry_v1");
+  PHX_EXPECT(before_rebuild.ok() && after_rebuild.ok());
+  if (before_rebuild.ok() && after_rebuild.ok() && before_rebuild.value().has_value() && after_rebuild.value().has_value()) {
+    PHX_EXPECT(*before_rebuild.value() == *after_rebuild.value());
+  }
+
+  (void)db.value().close(); std::filesystem::remove(dbpath, ec);
+  phantomx::consensus::clear_pool_only_params_for_test();
+}
+
 PHX_TEST(committee_attestation_requires_quorum_and_rewarded_signer) {
   auto vs = make_verifiers();
   auto p = make_params(vs, 1);
