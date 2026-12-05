@@ -3115,13 +3115,56 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       c.evidence_hash_hex = g_poi_session_evidence_hash.empty() ? std::string(64, '0') : g_poi_session_evidence_hash;
       c.snapshot_id_hex = std::string(64, '0');
       c.worker_contribution_root = {}; // zero = no P_live snapshot bound (legacy/regtest); pool path may set
-      // If pool provided a P_live snapshot commitment via env/file hook, use it (regtest wiring).
-      if (const char* wcr = std::getenv("PHX_POOL_ONLY_WORKER_CONTRIBUTION_ROOT_HEX")) {
-        std::vector<std::uint8_t> wb;
-        if (phantomx::from_hex(std::string(wcr), wb) && wb.size() == 32) std::copy(wb.begin(), wb.end(), c.worker_contribution_root.begin());
+      std::string worker_contribution_leaves_json; // optional JSON array passed to signer for verification
+      // Test-only hooks (regtest only): explicit root/weight injection for tests.
+      const bool allow_test_hooks = (network == phantomx::Network::kRegtest) &&
+                                    (std::getenv("PHX_POOL_ONLY_TEST_HOOKS") && std::string(std::getenv("PHX_POOL_ONLY_TEST_HOOKS")) == "1");
+      if (allow_test_hooks) {
+        if (const char* wcr = std::getenv("PHX_POOL_ONLY_WORKER_CONTRIBUTION_ROOT_HEX")) {
+          std::vector<std::uint8_t> wb;
+          if (phantomx::from_hex(std::string(wcr), wb) && wb.size() == 32) std::copy(wb.begin(), wb.end(), c.worker_contribution_root.begin());
+        }
+        if (const char* aw = std::getenv("PHX_POOL_ONLY_ATTESTED_WEIGHT")) {
+          try { c.attested_weight = static_cast<std::uint64_t>(std::stoull(std::string(aw))); } catch (...) {}
+        }
       }
-      if (const char* aw = std::getenv("PHX_POOL_ONLY_ATTESTED_WEIGHT")) {
-        try { c.attested_weight = static_cast<std::uint64_t>(std::stoull(std::string(aw))); } catch (...) {}
+      // Regtest wiring: pool-provided snapshot file (root + attested_weight + leaves for signer verification).
+      if (network == phantomx::Network::kRegtest) {
+        if (const char* snapf = std::getenv("PHX_POOL_ONLY_CONTRIBUTION_SNAPSHOT_FILE")) {
+          try {
+            std::ifstream sf(snapf, std::ios::binary);
+            if (sf) {
+              std::string body((std::istreambuf_iterator<char>(sf)), std::istreambuf_iterator<char>());
+              // minimal JSON parse for root/attested_weight/leaves
+              auto find_str = [&](const std::string& key)->std::string{
+                std::string needle = "\"" + key + "\":\"";
+                auto p = body.find(needle); if (p==std::string::npos) return {};
+                p += needle.size(); auto e = body.find('"', p); if (e==std::string::npos) return {}; return body.substr(p,e-p);
+              };
+              auto find_num = [&](const std::string& key)->std::uint64_t{
+                std::string needle = "\"" + key + "\":";
+                auto p = body.find(needle); if (p==std::string::npos) return 0;
+                p += needle.size(); while (p<body.size() && (body[p]==' '||body[p]=='\t')) ++p;
+                std::size_t e=p; while (e<body.size() && body[e]>='0'&&body[e]<='9') ++e;
+                if (e==p) return 0; try { return std::stoull(body.substr(p,e-p)); } catch (...) { return 0; }
+              };
+              std::string rhex = find_str("worker_contribution_root");
+              if (!rhex.empty()) { std::vector<std::uint8_t> wb; if (phantomx::from_hex(rhex, wb) && wb.size()==32) std::copy(wb.begin(), wb.end(), c.worker_contribution_root.begin()); }
+              std::uint64_t aw2 = find_num("attested_weight");
+              if (aw2 > 0) c.attested_weight = aw2;
+              // pass leaves array through as-is for signer verification
+              auto lp = body.find("\"worker_contribution_leaves\"");
+              if (lp != std::string::npos) {
+                auto lb = body.find('[', lp);
+                if (lb != std::string::npos) {
+                  int depth=0; std::size_t le=lb;
+                  for (; le<body.size(); ++le) { if (body[le]=='[') depth++; else if (body[le]==']') { depth--; if (depth==0) { ++le; break; } } }
+                  if (depth==0 && le>lb) worker_contribution_leaves_json = body.substr(lb, le-lb);
+                }
+              }
+            }
+          } catch (...) {}
+        }
       }
       if (allocation != nullptr && allocation->valid && !allocation->certificate_hash.empty()) {
         std::vector<std::uint8_t> cert_h_bytes;
@@ -3156,8 +3199,11 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
               << "\"certificate_hash_hex\":\"" << c.certificate_hash_hex << "\","
               << "\"evidence_hash_hex\":\"" << c.evidence_hash_hex << "\","
               << "\"snapshot_id_hex\":\"" << c.snapshot_id_hex << "\","
-              << "\"worker_contribution_root\":\"" << jhex(c.worker_contribution_root) << "\","
-              << "\"bits\":" << pop.bits
+              << "\"worker_contribution_root\":\"" << jhex(c.worker_contribution_root) << "\",";
+          if (!worker_contribution_leaves_json.empty()) {
+            req << "\"worker_contribution_leaves\":" << worker_contribution_leaves_json << ",";
+          }
+          req << "\"bits\":" << pop.bits
               << "}";
           const std::string req_s = req.str();
           // Parse command list
@@ -3738,8 +3784,9 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
     auto tip = chainp->tip();
     const std::uint32_t cur_h = (tip.ok() && tip.value().has_value()) ? tip.value()->height : 0u;
-    if (cur_h + n > 100u) {
-      return err(req.id, RpcErrorCode::kInvalidParams, "generatetoaddress is allowed only up to height 100");
+    const std::uint32_t max_regtest_gen_h = 200000u;
+    if (cur_h + n > max_regtest_gen_h) {
+      return err(req.id, RpcErrorCode::kInvalidParams, "generatetoaddress is allowed only up to height 200000");
     }
     json_t* arr = json_array();
     for (std::uint32_t i = 0; i < n; ++i) {

@@ -351,15 +351,23 @@ int main(int argc, char* argv[]) {
   // source; no local config file is required and peers cannot supply it.
   const auto checkpoint_descriptor = phantomx::network::default_checkpoints(network);
   if (!checkpoint_descriptor.checkpoints.empty()) {
-    auto configured = chain.configure_checkpoints(checkpoint_descriptor, true);
-    if (!configured.ok()) {
-      logger.error("checkpoint_chainparams_error", {{"error", configured.error().to_string()}});
-      return 1;
+    const char* force_cp = std::getenv("PHX_ENABLE_CHECKPOINTS");
+    const bool enable_cp = (network != phantomx::Network::kRegtest) || (force_cp && std::string(force_cp) == "1");
+    if (enable_cp) {
+      auto configured = chain.configure_checkpoints(checkpoint_descriptor, true);
+      if (!configured.ok()) {
+        logger.error("checkpoint_chainparams_error", {{"error", configured.error().to_string()}});
+        return 1;
+      }
+      logger.info("checkpoint_chainparams_loaded", {
+        {"network", checkpoint_descriptor.network},
+        {"count", std::to_string(checkpoint_descriptor.checkpoints.size())},
+        {"height", std::to_string(checkpoint_descriptor.checkpoints.back().height)}});
+    } else {
+      logger.info("checkpoint_chainparams_skipped_regtest", {
+        {"network", checkpoint_descriptor.network},
+        {"count", std::to_string(checkpoint_descriptor.checkpoints.size())}});
     }
-    logger.info("checkpoint_chainparams_loaded", {
-      {"network", checkpoint_descriptor.network},
-      {"count", std::to_string(checkpoint_descriptor.checkpoints.size())},
-      {"height", std::to_string(checkpoint_descriptor.checkpoints.back().height)}});
   }
   phantomx::Mempool mempool;
   phantomx::pool::PoolLedger pool;
