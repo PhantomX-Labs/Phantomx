@@ -107,17 +107,17 @@ Result<Network> resolve_network(bool testnet_flag, bool regtest_flag,
   if (testnet_flag && regtest_flag) return MakeError(ErrorCode::kConfigError, "testnet and regtest cannot both be enabled");
   if (cfg_testnet && cfg_regtest) return MakeError(ErrorCode::kConfigError, "config: testnet=1 and regtest=1 cannot both be enabled");
 
-  if (regtest_flag) return Network::kRegtest;
-  if (testnet_flag) return Network::kTestnet;
-  if (cfg_regtest) return Network::kRegtest;
-  if (cfg_testnet) return Network::kTestnet;
+  if (testnet_flag || cfg_testnet) return MakeError(ErrorCode::kConfigError, "testnet is disabled (not activated)");
+  if (regtest_flag || cfg_regtest) return Network::kRegtest;
 
   if (chain_cfg.has_value()) {
     auto n = network_from_string(*chain_cfg);
     if (!n.has_value()) return MakeError(ErrorCode::kConfigError, "invalid chain value: " + std::string(*chain_cfg));
+    if (*n == Network::kTestnet) return MakeError(ErrorCode::kConfigError, "testnet is disabled (not activated)");
+    if (*n == Network::kMainnet) return MakeError(ErrorCode::kConfigError, "mainnet is disabled (not activated); use --regtest");
     return *n;
   }
-  return Network::kMainnet;
+  return MakeError(ErrorCode::kConfigError, "mainnet is disabled (not activated); use --regtest");
 }
 
 std::uint16_t default_rpc_port(Network network) noexcept {
