@@ -195,3 +195,19 @@ PoI power v3 remains: P_display/P_peak/P_current/P_live, CPU boost max 15%.
 - 2 pools same height => only one signed. Out-of-slot block => rejected.
 - Public double-sign => bond slashed + exit. Bootstrap double-sign => disabled.
 - >1/3 committee down => view change then continue.
+
+## v7.2 incentive pool fix (2026-12-06)
+
+Problem: a sink output that can never be spent would burn PHX (not owner decision).
+
+Chosen design: **(a) accounting-state + coinbase release** (simplest/safe with current codebase).
+- `incentive_pool_balance_atoms` is deterministic chain state (metadata), updated on connect and restored on disconnect/reorg via per-block undo snapshot.
+- Credits: 90% of slashed bond (slash tx pays 10% reporter output + 90% to locked marker output `0x03`; the 90% is credited to balance). Bootstrap-seat verifier reward (>= BOOTSTRAP_END) will be credited when v7.2 reward-mode switch is active.
+- Release: `release = floor(balance * RATE_PPM / 1_000_000)` per block, integer, remainder stays in pool. Release is added to coinbase payout for the public verifier recipient of that block's turn only. If recipient is a bootstrap seat: no release that block.
+- Coinbase must include exact release amount when release > 0; over/under => invalid block (to be enforced at v7.2 reward-mode switch).
+- `0x03` marker outputs are audit markers and never spendable by normal txs. Release is by consensus accounting + coinbase rule, not by spending marker UTXOs.
+- Supply invariant: no PHX created/lost; total supply remains cumulative subsidy.
+
+Alternative considered: (b) spendable sink UTXO only by coinbase. Rejected for now because coinbase-with-input breaks existing assumptions and is riskier.
+
+Status: balance accounting + release formula implemented/tested; coinbase release enforcement/debit pending v7.2 reward-mode switch.

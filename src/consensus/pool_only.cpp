@@ -532,4 +532,9 @@ bool verify_double_sign_evidence(const SlashEvidence& e, std::string* err) {
   return true;
 }
 
+std::uint64_t incentive_pool_release(std::uint64_t balance_atoms, std::uint64_t rate_ppm) {
+  // floor(balance * rate_ppm / 1_000_000), integer, remainder stays in pool.
+  return (balance_atoms / 1000000ull) * rate_ppm + ((balance_atoms % 1000000ull) * rate_ppm) / 1000000ull;
+}
+
 }  // namespace phantomx::consensus

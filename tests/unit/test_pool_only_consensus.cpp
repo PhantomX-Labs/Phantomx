@@ -951,3 +951,14 @@ PHX_TEST(chain_rejects_register_tx_with_wrong_verifier_bond) {
   (void)db.value().close(); std::filesystem::remove(dbpath, ec);
   phantomx::consensus::clear_pool_only_params_for_test();
 }
+
+PHX_TEST(incentive_pool_release_formula_integer_and_remainder) {
+  // 100 PHX balance, 10000 ppm (1%) => 1 PHX
+  PHX_EXPECT(phantomx::consensus::incentive_pool_release(10000000000ull, 10000ull) == 100000000ull);
+  // small remainder stays
+  PHX_EXPECT(phantomx::consensus::incentive_pool_release(3, 1) == 0);
+  // 1,000,000 atoms * 6 ppm = 6 atoms
+  PHX_EXPECT(phantomx::consensus::incentive_pool_release(1000000ull, 6ull) == 6ull);
+  // zero
+  PHX_EXPECT(phantomx::consensus::incentive_pool_release(0ull, 10000ull) == 0ull);
+}

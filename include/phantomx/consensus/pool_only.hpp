@@ -133,4 +133,6 @@ struct SlashEvidence {
 [[nodiscard]] Result<SlashEvidence> decode_slash_evidence(std::string_view s);
 [[nodiscard]] bool verify_double_sign_evidence(const SlashEvidence& e, std::string* err = nullptr);
 
+[[nodiscard]] std::uint64_t incentive_pool_release(std::uint64_t balance_atoms, std::uint64_t rate_ppm);
+
 }  // namespace phantomx::consensus
