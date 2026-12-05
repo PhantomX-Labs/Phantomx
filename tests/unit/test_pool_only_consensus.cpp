@@ -1402,6 +1402,71 @@ PHX_TEST(verifier_turn_selection_empty_and_single) {
   PHX_EXPECT(one.active_count == 1);
 }
 
+PHX_TEST(verifier_committee_selection_7of5_no_repetition_and_1000) {
+  phantomx::consensus::PoolRegistryState st;
+  for (int i=0;i<1000;i++) {
+    char id[64]; std::snprintf(id,sizeof(id),"v%04d",i);
+    phantomx::consensus::PoolRegistryEntry e; e.pool_id=id; e.reward_address=std::string("addr_")+id; e.role="verifier"; e.status="active"; e.owner_pubkey_hash_hex=std::string(64,'a');
+    st.pools.push_back(e);
+  }
+  auto c0 = phantomx::consensus::select_verifier_committee(st, 0, 0);
+  PHX_EXPECT(c0.ok);
+  PHX_EXPECT(c0.active_count == 1000);
+  PHX_EXPECT(c0.seat_pool_ids.size() == 7);
+  PHX_EXPECT(c0.quorum == 5);
+  PHX_EXPECT(c0.leader_pool_id == c0.seat_pool_ids[0]);
+  // no duplicates in seats
+  std::set<std::string> seen(c0.seat_pool_ids.begin(), c0.seat_pool_ids.end());
+  PHX_EXPECT(seen.size() == 7);
+  // view change rotates leader
+  auto c0v1 = phantomx::consensus::select_verifier_committee(st, 0, 1);
+  PHX_EXPECT(c0v1.ok);
+  PHX_EXPECT(c0v1.leader_pool_id == c0.seat_pool_ids[1]);
+  PHX_EXPECT(c0v1.seat_pool_ids.size() == 7);
+  // no repetition across a full cycle (ceil(1000/7)=143 blocks)
+  std::set<std::string> all;
+  std::size_t blocks_per_cycle = (1000 + 7 - 1) / 7;
+  for (std::size_t h=0; h<blocks_per_cycle; ++h) {
+    auto c = phantomx::consensus::select_verifier_committee(st, h, 0);
+    PHX_EXPECT(c.ok);
+    PHX_EXPECT(c.seat_pool_ids.size() >= 1 && c.seat_pool_ids.size() <= 7);
+    for (const auto& id : c.seat_pool_ids) {
+      PHX_EXPECT(all.count(id) == 0);
+      all.insert(id);
+    }
+  }
+  PHX_EXPECT(all.size() == 1000);
+  // next cycle covers all again
+  std::set<std::string> all2;
+  for (std::size_t h=blocks_per_cycle; h<blocks_per_cycle*2; ++h) {
+    auto c = phantomx::consensus::select_verifier_committee(st, h, 0);
+    PHX_EXPECT(c.ok);
+    for (const auto& id : c.seat_pool_ids) all2.insert(id);
+  }
+  PHX_EXPECT(all2.size() == 1000);
+  // deterministic
+  auto a = phantomx::consensus::select_verifier_committee(st, 42, 3);
+  auto b = phantomx::consensus::select_verifier_committee(st, 42, 3);
+  PHX_EXPECT(a.ok && b.ok);
+  PHX_EXPECT(a.leader_pool_id == b.leader_pool_id);
+  PHX_EXPECT(a.seat_pool_ids == b.seat_pool_ids);
+}
+
+PHX_TEST(verifier_committee_selection_small_and_empty) {
+  phantomx::consensus::PoolRegistryState st;
+  auto none = phantomx::consensus::select_verifier_committee(st, 0, 0);
+  PHX_EXPECT(!none.ok);
+  for (int i=0;i<3;i++) {
+    phantomx::consensus::PoolRegistryEntry e; e.pool_id=std::string("v")+char('a'+i); e.reward_address=std::string("r")+char('a'+i); e.role="verifier"; e.status="active"; e.owner_pubkey_hash_hex=std::string(64, char('1'+i));
+    st.pools.push_back(e);
+  }
+  auto small = phantomx::consensus::select_verifier_committee(st, 5, 0);
+  PHX_EXPECT(small.ok);
+  PHX_EXPECT(small.seat_pool_ids.size() == 3);
+  PHX_EXPECT(small.quorum == 3);
+  PHX_EXPECT(small.backup_pool_ids.empty());
+}
+
 PHX_TEST(verifier_turn_reward_address_fallback_when_no_active) {
   phantomx::consensus::PoolRegistryState st;
   auto addr = phantomx::consensus::deterministic_verifier_turn_reward_address(st, 10);

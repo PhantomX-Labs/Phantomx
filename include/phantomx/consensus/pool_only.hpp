@@ -132,6 +132,32 @@ struct VerifierPayoutTarget {
 // At/after bootstrap_end: verifier turn registry -> bootstrap seat -> incentive pool.
 [[nodiscard]] VerifierPayoutTarget resolve_verifier_payout_target(const PoolRegistryState& st, const PoolOnlyParams& params, std::uint64_t height, std::uint64_t bootstrap_end_height, std::string_view hrp);
 
+inline constexpr std::size_t kVerifierCommitteeSize = 7;
+inline constexpr std::size_t kVerifierCommitteeQuorum = 5;
+
+struct VerifierCommitteeSelection {
+  bool ok = false;
+  std::vector<std::string> seat_pool_ids;    // primary seats (up to 7)
+  std::vector<std::string> backup_pool_ids;  // replacement seats (remaining active)
+  std::vector<std::string> seat_reward_addresses;
+  std::vector<std::string> backup_reward_addresses;
+  std::uint64_t height = 0;
+  std::uint64_t view = 0;
+  std::uint64_t cycle = 0;
+  std::size_t active_count = 0;
+  std::size_t quorum = 0;
+  std::string leader_pool_id;
+  std::string leader_reward_address;
+  std::string reason;
+};
+
+// Deterministic committee selection for a block height+view.
+// - Selects up to 7 primary seats from active verifiers.
+// - No repetition within a cycle: permutation is shuffled per cycle and consumed in order.
+// - View change rotates leader/seat order deterministically for the same height.
+// - Backup seats are the remaining active verifiers in deterministic order.
+[[nodiscard]] VerifierCommitteeSelection select_verifier_committee(const PoolRegistryState& st, std::uint64_t height, std::uint64_t view = 0);
+
 // Pool tx payload (carried in OP_RETURN data). Format: "PHXPOOL1|op|pool_id|reward_address|endpoint|name|bond_atoms|nonce"
 struct PoolTxPayload {
   std::string op; // register|update|exit|topup|slash

@@ -405,6 +405,56 @@ std::string deterministic_verifier_turn_reward_address(const PoolRegistryState& 
   return sel.reward_address;
 }
 
+VerifierCommitteeSelection select_verifier_committee(const PoolRegistryState& st, std::uint64_t height, std::uint64_t view) {
+  VerifierCommitteeSelection out;
+  out.height = height;
+  out.view = view;
+  std::vector<const PoolRegistryEntry*> active;
+  for (const auto& e : st.pools) {
+    if (e.role == "verifier" && e.status == "active") active.push_back(&e);
+  }
+  std::sort(active.begin(), active.end(), [](const auto* a, const auto* b){ return a->pool_id < b->pool_id; });
+  if (active.empty()) { out.reason = "no_active_verifiers"; return out; }
+  const std::size_t n = active.size();
+  out.active_count = n;
+  const std::size_t committee_size = std::min<std::size_t>(kVerifierCommitteeSize, n);
+  out.quorum = (n >= kVerifierCommitteeSize) ? kVerifierCommitteeQuorum
+              : (committee_size > 2 ? ((committee_size * 2) / 3 + 1) : committee_size);
+  const std::size_t blocks_per_cycle = (n + committee_size - 1) / committee_size; // ceil(n/committee_size)
+  out.cycle = static_cast<std::uint64_t>(height / static_cast<std::uint64_t>(blocks_per_cycle));
+  const std::size_t slot_in_cycle = static_cast<std::size_t>(height % static_cast<std::uint64_t>(blocks_per_cycle));
+  auto perm = deterministic_permutation(n, out.cycle);
+  const std::size_t start = slot_in_cycle * committee_size;
+  std::vector<std::size_t> primary;
+  for (std::size_t i = 0; i < committee_size && (start + i) < n; ++i) primary.push_back(perm[start + i]);
+  // last slot may be shorter when n is not divisible; no repetition.
+  std::vector<bool> used(n, false);
+  for (auto idx : primary) if (idx < n) used[idx] = true;
+  // view change rotates primary seat order (leader moves by view)
+  if (!primary.empty() && view > 0) {
+    const std::size_t rot = static_cast<std::size_t>(view % primary.size());
+    std::rotate(primary.begin(), primary.begin() + rot, primary.end());
+  }
+  for (auto idx : primary) {
+    out.seat_pool_ids.push_back(active[idx]->pool_id);
+    out.seat_reward_addresses.push_back(active[idx]->reward_address);
+  }
+  for (std::size_t i = 0; i < n; ++i) {
+    const auto idx = perm[i];
+    if (idx < n && !used[idx]) {
+      out.backup_pool_ids.push_back(active[idx]->pool_id);
+      out.backup_reward_addresses.push_back(active[idx]->reward_address);
+    }
+  }
+  if (!out.seat_pool_ids.empty()) {
+    out.leader_pool_id = out.seat_pool_ids.front();
+    out.leader_reward_address = out.seat_reward_addresses.front();
+  }
+  out.ok = !out.seat_pool_ids.empty();
+  if (!out.ok) out.reason = "empty_committee";
+  return out;
+}
+
 VerifierPayoutTarget resolve_verifier_payout_target(const PoolRegistryState& st, const PoolOnlyParams& params, std::uint64_t height, std::uint64_t bootstrap_end_height, std::string_view hrp) {
   VerifierPayoutTarget out;
   // Before bootstrap_end keep bootstrap/static rule.
@@ -413,10 +463,10 @@ VerifierPayoutTarget resolve_verifier_payout_target(const PoolRegistryState& st,
     // keep legacy behavior: caller enforces error when address is empty
     return out;
   }
-  // At/after bootstrap_end: turn registry -> bootstrap seat -> incentive pool.
-  const auto turn = select_verifier_turn(st, height);
-  if (turn.ok && !turn.reward_address.empty()) {
-    out.address = turn.reward_address;
+  // At/after bootstrap_end: committee leader (view 0) -> bootstrap seat -> incentive pool.
+  const auto committee = select_verifier_committee(st, height, 0);
+  if (committee.ok && !committee.leader_reward_address.empty()) {
+    out.address = committee.leader_reward_address;
     return out;
   }
   out.address = deterministic_verifier_payout_address(params, height, hrp);
