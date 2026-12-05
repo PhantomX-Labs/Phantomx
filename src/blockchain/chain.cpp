@@ -200,6 +200,19 @@ Result<void> ChainDatabase::rebuild_pool_registry_cache() {
     auto br = read_block(bhr.value().value());
     if (!br.ok()) continue;
     const auto& blk = br.value();
+    const auto st_pre = st;
+    const std::uint64_t inc_prev_bal = inc_bal;
+    // v7.3 coinbase: if verifier 10% has no recipient, credit to incentive pool.
+    if (consensus::pool_only_active(network_, blk.header.height)) {
+      const std::uint64_t bootstrap_end_v = (network_ == Network::kRegtest) ? 80ull : 8000ull;
+      const auto params = consensus::pool_only_params(network_);
+      const auto vp_target = consensus::resolve_verifier_payout_target(st_pre, params, blk.header.height, bootstrap_end_v, phantomx::address_hrp(network_));
+      if (vp_target.to_incentive_pool && vp_target.address.empty()) {
+        const std::uint64_t subsidy = phantomx::rewards::block_subsidy_atoms(blk.header.height, network_);
+        const std::uint64_t verifier_share = phantomx::rewards::bps_share(subsidy, phantomx::rewards::kVerifierShareBps);
+        inc_bal += verifier_share;
+      }
+    }
     // Pass 1: apply pool payloads (same order as connect_block_in_tx)
     for (const auto& tx : blk.transactions) {
       for (const auto& out : tx.outputs) {
@@ -282,10 +295,18 @@ Result<void> ChainDatabase::rebuild_pool_registry_cache() {
     const std::uint64_t bootstrap_end_inc = (network_ == Network::kRegtest) ? 80ull : 8000ull;
     std::uint64_t inc_release_blk = 0;
     if (blk.header.height >= bootstrap_end_inc) {
-      inc_release_blk = (inc_bal / 1000000ull) * inc_rate_ppm_blk + ((inc_bal % 1000000ull) * inc_rate_ppm_blk) / 1000000ull;
-      if (inc_release_blk > inc_bal) inc_release_blk = inc_bal;
-      inc_bal -= inc_release_blk;
+      inc_release_blk = (inc_prev_bal / 1000000ull) * inc_rate_ppm_blk + ((inc_prev_bal % 1000000ull) * inc_rate_ppm_blk) / 1000000ull;
+      if (inc_release_blk > inc_prev_bal) inc_release_blk = inc_prev_bal;
     }
+    bool inc_release_credited_blk = false;
+    if (inc_release_blk > 0 && consensus::pool_only_active(network_, blk.header.height)) {
+      const auto params2 = consensus::pool_only_params(network_);
+      const auto vp2 = consensus::resolve_verifier_payout_target(st_pre, params2, blk.header.height, bootstrap_end_inc, phantomx::address_hrp(network_));
+      if (!vp2.address.empty()) inc_release_credited_blk = true;
+    }
+    if (!inc_release_credited_blk) inc_release_blk = 0;
+    if (inc_release_blk > inc_bal) inc_release_blk = inc_bal;
+    inc_bal -= inc_release_blk;
     if (h == maxh) (void)set_metadata("incentive_pool_release_atoms", std::to_string(inc_release_blk));
   }
   std::string src_hash;
