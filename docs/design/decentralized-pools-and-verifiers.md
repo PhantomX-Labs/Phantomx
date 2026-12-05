@@ -211,3 +211,11 @@ Chosen design: **(a) accounting-state + coinbase release** (simplest/safe with c
 Alternative considered: (b) spendable sink UTXO only by coinbase. Rejected for now because coinbase-with-input breaks existing assumptions and is riskier.
 
 Status: balance accounting + release formula implemented/tested; coinbase release enforcement/debit pending v7.2 reward-mode switch.
+
+## v7.3 reward flow (owner decision 2026-12-06)
+- Coinbase per block: 10% to verifier turn recipient (v7 rule: one verifier/block; bootstrap-seat turn at >=8000 credits VERIFIER INCENTIVE POOL, not bootstrap). 90% to `pool_reward_address` of the slot-winning pool (from PHXATT1).
+- Coinbase outputs locked by MATURITY 100 blocks (consensus, existing).
+- After maturity, pool operator distributes 90% to miners/workers by `P_live` share from the block snapshot (pool layer, not consensus). Distribution uses `worker_contribution_root` in PHXATT1 for public verification.
+- Operator fee: configured by operator (default 0%), declared in PoolRegister/PoolUpdate, shown in listpools + website. Worker payout = (90% - fee) * P_live share.
+- Payout only for canonical + mature + finalized blocks; orphan blocks not paid (existing guard).
+- Website: show per-block maturity (x/100), distributable amount, worker shares; after payment show payout txid.
