@@ -1572,6 +1572,50 @@ PHX_TEST(coinbase_verifier_payout_uses_turn_registry_after_bootstrap_end) {
   phantomx::consensus::clear_pool_only_params_for_test();
 }
 
+PHX_TEST(chain_level_supply_invariant_and_reorg_restore) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1);
+  phantomx::consensus::set_pool_only_params_for_test(p);
+  auto dbpath = std::filesystem::temp_directory_path() / "phantomx_a6_supply_inv.db";
+  std::error_code ec; std::filesystem::remove(dbpath, ec);
+  auto db = phantomx::blockchain::ChainDatabase::open(dbpath);
+  PHX_EXPECT(db.ok()); if(!db.ok()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  db.value().set_network(phantomx::Network::kRegtest);
+  auto tip = db.value().tip(); if(!tip.ok()||!tip.value().has_value()) { (void)db.value().close(); std::filesystem::remove(dbpath, ec); phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  const std::string reward = regtest_reward_address();
+  phantomx::Hash256Bytes prev = tip.value()->hash;
+  std::uint64_t expected = 0;
+  { auto gu = db.value().load_utxo_set(); if (gu.ok()) for (const auto& kv : gu.value().entries()) expected += kv.second.amount_atoms; }
+  std::vector<phantomx::Hash256Bytes> hashes;
+  for (std::uint32_t h=1; h<=5; ++h) {
+    auto b = make_signed_block(prev, h, reward, vs, {static_cast<size_t>(h%4), static_cast<size_t>((h+1)%4), static_cast<size_t>((h+2)%4)}, phantomx::consensus::kPoolOnlyBits, 100);
+    auto ar = db.value().apply_block(b); PHX_EXPECT(ar.ok()); if(!ar.ok()) break;
+    prev = phantomx::block_hash(b.header);
+    hashes.push_back(prev);
+    expected += phantomx::rewards::block_subsidy_atoms(h, phantomx::Network::kRegtest);
+  }
+  auto utxos = db.value().load_utxo_set();
+  PHX_EXPECT(utxos.ok());
+  if (utxos.ok()) {
+    std::uint64_t total = 0;
+    for (const auto& kv : utxos.value().entries()) total += kv.second.amount_atoms;
+    PHX_EXPECT(total == expected);
+  }
+  // reorg/disconnect last block restores previous supply
+  auto dis = db.value().disconnect_block(hashes.back(), true);
+  PHX_EXPECT(dis.ok());
+  auto utxos2 = db.value().load_utxo_set();
+  PHX_EXPECT(utxos2.ok());
+  if (utxos2.ok()) {
+    std::uint64_t total2 = 0;
+    for (const auto& kv : utxos2.value().entries()) total2 += kv.second.amount_atoms;
+    const std::uint64_t expected2 = expected - phantomx::rewards::block_subsidy_atoms(5, phantomx::Network::kRegtest);
+    PHX_EXPECT(total2 == expected2);
+  }
+  (void)db.value().close(); std::filesystem::remove(dbpath, ec);
+  phantomx::consensus::clear_pool_only_params_for_test();
+}
+
 PHX_TEST(committee_attestation_requires_quorum_and_rewarded_signer) {
   auto vs = make_verifiers();
   auto p = make_params(vs, 1);
