@@ -27,7 +27,7 @@ All devices use the same heartbeat v1 protocol over pool HTTP(S):
    - Stops when a single probe step takes > 3 seconds or when the device size limit is reached.
    - Size limits: small for ESP32-class devices, up to ~25 MB for PC-class devices.
    - Measures download throughput, upload throughput, and latency.
-   - The measured peak is recorded as `P_puncak`.
+   - The measured peak is recorded as `P_peak`.
 
 2. **Initial CPU compute challenge (boost measurement)**
    - Server issues a CPU challenge (see below) during initial verification.
@@ -40,7 +40,7 @@ All devices use the same heartbeat v1 protocol over pool HTTP(S):
 4. **Random spot-check (1-6 hours)**
    - Small probe (256 KB - 1 MB) + small CPU challenge.
    - If measured result < 50% of initial value, worker is flagged and must re-verify.
-   - Re-verification is required when IP/subnet changes or `P_puncak` is older than 7 days.
+   - Re-verification is required when IP/subnet changes or `P_peak` is older than 7 days.
 
 ## Heartbeat message (v1)
 
@@ -95,8 +95,8 @@ Challenge response (concept):
 - `R_max = DESKTOP_8CORE_REF / ESP32_C3_1CORE_REF` (above R_max, boost stays max)
 - `boost = 0.15 * min(1, log2(1+R) / log2(1+R_max))` (max 15%)
 - `uptime = successful_heartbeats / expected_heartbeats` (24h window)
-- `P_tampil = P_puncak * fL * (1+boost)` (displayed on dashboard/explorer)
-- `P_live   = min(P_terkini, P_puncak) * fL * (1+boost) * uptime` (used for reward/share)
+- `P_display = P_peak * fL * (1+boost)` (displayed on dashboard/explorer)
+- `P_live   = min(P_current, P_peak) * fL * (1+boost) * uptime` (used for reward/share)
 
 Subnet cap is applied to `P_live`: /24 (IPv4) and /64 (IPv6). Pool total PoI power = sum of `P_live`.
 
@@ -106,7 +106,7 @@ Subnet cap is applied to `P_live`: /24 (IPv4) and /64 (IPv6). Pool total PoI pow
 - PoI power: ESP32 ~8 Mbps -> ~68; Termux/router ~50 Mbps -> ~83-86; PC 500 Mbps + full boost -> ~109. PC/ESP32 ratio <= 2.
 - A client claiming many cores without matching challenge results gets no boost.
 - Device label spoofing does not change result.
-- Lowering bandwidth after verification lowers `P_live`, keeps `P_tampil`, and spot-check flags the worker.
+- Lowering bandwidth after verification lowers `P_live`, keeps `P_display`, and spot-check flags the worker.
 - Many workers in one subnet are capped.
 
 ## Examples
@@ -114,26 +114,26 @@ Subnet cap is applied to `P_live`: /24 (IPv4) and /64 (IPv6). Pool total PoI pow
 ### ESP32-C3 (1 core)
 - Throughput: 8 Mbps down/up, latency 40 ms
 - `P ~= 68` (bandwidth), `fL = 1.0`, boost ~1%
-- `P_tampil ~= 69`, `P_live ~= 69 * uptime`
+- `P_display ~= 69`, `P_live ~= 69 * uptime`
 
 ### ESP32-S3 (2 cores)
 - Similar bandwidth to ESP32-C3 but higher compute challenge result -> boost ~2%
-- `P_tampil` slightly higher than 1-core ESP32 at same bandwidth
+- `P_display` slightly higher than 1-core ESP32 at same bandwidth
 
 ### OpenWrt router (2-4 cores)
 - Throughput: 50 Mbps, latency 30 ms
 - `P ~= 83`, boost ~4%
-- `P_tampil ~= 86`
+- `P_display ~= 86`
 
 ### Termux (4-8 cores)
 - Throughput: 50 Mbps, latency 35 ms
 - `P ~= 83`, boost ~8%
-- `P_tampil ~= 90`
+- `P_display ~= 90`
 
 ### PC (8+ cores)
 - Throughput: 500 Mbps, latency 20 ms
 - `P ~= 95`, boost 15% (capped at R_max)
-- `P_tampil ~= 109`
+- `P_display ~= 109`
 
 ## Security notes
 
