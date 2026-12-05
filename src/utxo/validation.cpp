@@ -123,6 +123,9 @@ TxValidationResult validate_transaction_basic(const Transaction& tx) {
 static bool is_bond_script(const std::vector<std::uint8_t>& s) {
   return s.size() == 66 && s[0] == kScriptBondV1 && (s[1] == kBondRolePool || s[1] == kBondRoleVerifier);
 }
+static bool is_incentive_pool_script(const std::vector<std::uint8_t>& s) {
+  return !s.empty() && s[0] == kScriptIncentivePoolV1;
+}
 
 TxValidationResult validate_transaction(const Transaction& tx, const UtxoSet& utxos, bool verify_signatures,
                                        std::uint32_t spend_height, std::uint32_t coinbase_maturity) {
@@ -140,6 +143,10 @@ TxValidationResult validate_transaction(const Transaction& tx, const UtxoSet& ut
       const bool allowed = (tx.kind == kTxKindPoolWithdraw || tx.kind == kTxKindVerifierSlash || tx.kind == kTxKindPoolSlash);
       if (!allowed) return {false, MakeError(ErrorCode::kInvalidArgument, "bond UTXO cannot be spent by this tx kind"), 0};
       // Full withdraw/slash proof+unbonding checks are enforced at block-connect consensus layer.
+    }
+    // Incentive pool outputs are consensus-locked (no tx spend allowed).
+    if (is_incentive_pool_script(utxo->script_pubkey)) {
+      return {false, MakeError(ErrorCode::kInvalidArgument, "incentive pool UTXO cannot be spent by tx"), 0};
     }
     if (utxo->coinbase) {
       if (spend_height == 0xFFFFFFFFu) {

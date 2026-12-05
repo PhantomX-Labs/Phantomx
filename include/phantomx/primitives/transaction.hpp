@@ -27,6 +27,7 @@ inline constexpr std::uint8_t kTxKindPoolSlash        = 10;
 inline constexpr std::uint8_t kBondRolePool = 1;
 inline constexpr std::uint8_t kBondRoleVerifier = 2;
 inline constexpr std::uint8_t kScriptBondV1 = 0x02; // 0x02 || role(1) || entity_id32 || owner_hash32
+inline constexpr std::uint8_t kScriptIncentivePoolV1 = 0x03; // 0x03 || "PHXINC1" tag (unspendable except consensus release)
 
 struct OutPoint {
   Hash256Bytes txid{};

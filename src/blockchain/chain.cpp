@@ -202,6 +202,15 @@ Result<void> ChainDatabase::rebuild_pool_registry_cache() {
       for (const auto& out : tx.outputs) {
         auto payload = extract_pool_payload_from_script(out.script_pubkey);
         if (!payload.has_value()) continue;
+        if (payload->rfind("PHXSLASH1|",0)==0) {
+          auto ev = consensus::decode_slash_evidence(*payload);
+          if (ev.ok()) {
+            consensus::PoolTxPayload sp; sp.op="slash"; sp.pool_id=ev.value().entity_id_hex; sp.role=ev.value().role;
+            std::string err;
+            (void)consensus::apply_pool_tx_payload(st, sp, blk.header.height, 80, 100000000ull, 1000, &err);
+          }
+          continue;
+        }
         auto dec = consensus::decode_pool_tx_payload(*payload);
         if (!dec.ok()) continue;
         std::string err;
@@ -853,12 +862,14 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
       // split 10% reporter, 90% incentive pool (locked sink). Remainder stays in pool.
       const std::uint64_t reporter_amt = bond_in / 10;
       const std::uint64_t pool_amt = bond_in - reporter_amt;
-      (void)pool_amt; // pool portion may be burned/locked via sink output; full sink enforcement TODO
       bool paid_reporter=false;
+      bool paid_pool=false;
       for (const auto& out : tx.outputs) {
-        if (out.amount_atoms == reporter_amt && out.amount_atoms > 0) { paid_reporter=true; break; }
+        if (out.amount_atoms == reporter_amt && out.amount_atoms > 0) paid_reporter = true;
+        if (out.amount_atoms == pool_amt && !out.script_pubkey.empty() && out.script_pubkey[0] == 0x03) paid_pool = true;
       }
       if (!paid_reporter) return MakeError(ErrorCode::kInvalidArgument, "slash: reporter payout missing (10%)");
+      if (!paid_pool) return MakeError(ErrorCode::kInvalidArgument, "slash: incentive pool payout missing (90%)");
     }
   }
   return Result<void>{};
@@ -1080,12 +1091,14 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
       // split 10% reporter, 90% incentive pool (locked sink). Remainder stays in pool.
       const std::uint64_t reporter_amt = bond_in / 10;
       const std::uint64_t pool_amt = bond_in - reporter_amt;
-      (void)pool_amt; // pool portion may be burned/locked via sink output; full sink enforcement TODO
       bool paid_reporter=false;
+      bool paid_pool=false;
       for (const auto& out : tx.outputs) {
-        if (out.amount_atoms == reporter_amt && out.amount_atoms > 0) { paid_reporter=true; break; }
+        if (out.amount_atoms == reporter_amt && out.amount_atoms > 0) paid_reporter = true;
+        if (out.amount_atoms == pool_amt && !out.script_pubkey.empty() && out.script_pubkey[0] == 0x03) paid_pool = true;
       }
       if (!paid_reporter) return MakeError(ErrorCode::kInvalidArgument, "slash: reporter payout missing (10%)");
+      if (!paid_pool) return MakeError(ErrorCode::kInvalidArgument, "slash: incentive pool payout missing (90%)");
     }
   }
 
@@ -1178,6 +1191,16 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
       for (const auto& out : tx.outputs) {
         auto payload = extract_pool_payload_from_script(out.script_pubkey);
         if (!payload.has_value()) continue;
+        if (payload->rfind("PHXSLASH1|",0)==0) {
+          auto ev = consensus::decode_slash_evidence(*payload);
+          if (ev.ok()) {
+            consensus::PoolTxPayload sp; sp.op="slash"; sp.pool_id=ev.value().entity_id_hex; sp.role=ev.value().role;
+            std::string err;
+            (void)consensus::apply_pool_tx_payload(st, sp, block.header.height, 80, 100000000ull, 1000, &err);
+            changed = true;
+          }
+          continue;
+        }
         auto dec = consensus::decode_pool_tx_payload(*payload);
         if (!dec.ok()) continue;
         std::string err;

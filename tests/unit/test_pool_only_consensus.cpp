@@ -748,3 +748,45 @@ PHX_TEST(slash_evidence_roundtrip_encode_decode) {
   PHX_EXPECT(dec.value().msg_a == e.msg_a);
   PHX_EXPECT(dec.value().sig_b[0] == 0x22);
 }
+
+PHX_TEST(incentive_pool_utxo_cannot_be_spent_by_normal_tx) {
+  phantomx::UtxoSet utxos;
+  phantomx::OutPoint op;
+  op.txid = phantomx::Hash256Bytes{};
+  op.txid[0] = 0x55;
+  op.vout = 0;
+  phantomx::UtxoEntry e;
+  e.amount_atoms = 100000000;
+  e.coinbase = false;
+  e.height = 1;
+  e.script_pubkey = {0x03, 'P','H','X','I','N','C','1'};
+  utxos.add(op, e);
+
+  phantomx::Transaction tx;
+  tx.version = phantomx::kTxVersionV1;
+  tx.kind = phantomx::kTxKindStandard;
+  phantomx::TxIn in;
+  in.prevout = op;
+  in.sequence = 0xffffffff;
+  in.script_sig.assign(96, 0x11);
+  tx.inputs.push_back(in);
+  phantomx::TxOut out;
+  out.amount_atoms = 99000000;
+  out.script_pubkey = {0x51};
+  tx.outputs.push_back(out);
+
+  auto r = phantomx::validate_transaction(tx, utxos, false, 10, 100);
+  PHX_EXPECT(!r.ok);
+}
+
+PHX_TEST(pool_registry_apply_slash_marks_slashed) {
+  phantomx::consensus::PoolRegistryState st;
+  phantomx::consensus::PoolTxPayload reg;
+  reg.op = "register"; reg.pool_id = "p1"; reg.reward_address = "rphx1qpool"; reg.role = "pool"; reg.bond_atoms = 0; reg.nonce=1;
+  std::string err;
+  PHX_EXPECT(phantomx::consensus::apply_pool_tx_payload(st, reg, 10, 80, 50000000000ull, 1000, &err));
+  phantomx::consensus::PoolTxPayload sl; sl.op="slash"; sl.pool_id="p1"; sl.role="pool"; sl.nonce=2;
+  PHX_EXPECT(phantomx::consensus::apply_pool_tx_payload(st, sl, 20, 80, 50000000000ull, 1000, &err));
+  PHX_EXPECT(st.pools[0].status == "slashed");
+  PHX_EXPECT(st.pools[0].bond_atoms == 0);
+}
