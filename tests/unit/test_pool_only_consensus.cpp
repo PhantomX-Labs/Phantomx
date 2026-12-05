@@ -1052,3 +1052,12 @@ PHX_TEST(chain_rebuild_matches_incremental_registry_and_balance) {
   (void)db.value().close(); std::filesystem::remove(dbpath, ec);
   phantomx::consensus::clear_pool_only_params_for_test();
 }
+
+PHX_TEST(incentive_pool_release_rates_by_network_policy) {
+  // regtest 10000 ppm = 1%
+  PHX_EXPECT(phantomx::consensus::incentive_pool_release(100000000ull, 10000ull) == 1000000ull);
+  // testnet 1 ppm
+  PHX_EXPECT(phantomx::consensus::incentive_pool_release(1000000000000ull, 1ull) == 1000000ull);
+  // mainnet 6 ppm
+  PHX_EXPECT(phantomx::consensus::incentive_pool_release(1000000000000ull, 6ull) == 6000000ull);
+}
