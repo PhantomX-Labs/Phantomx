@@ -466,10 +466,10 @@ PHX_TEST(pool_only_apply_block_end_to_end_self_contained) {
 }
 
 PHX_TEST(pool_only_owner_verifier_params_configured) {
-  // Owner-provided 4 pubkeys. Testnet pool-only enabled at activation height 24000.
+  // Owner-provided 4 pubkeys. Testnet pool-only enabled at activation height (placeholder; must be deploy_height+60480).
   const auto tp = phantomx::consensus::pool_only_params(phantomx::Network::kTestnet);
   PHX_EXPECT(tp.enabled);
-  PHX_EXPECT(tp.activation_height == 24000);
+  PHX_EXPECT(tp.activation_height == 200000);
   std::size_t set_count = 0;
   for (bool b : tp.verifier_pubkey_set) if (b) ++set_count;
   PHX_EXPECT(set_count == 4);
@@ -484,4 +484,53 @@ PHX_TEST(pool_only_owner_verifier_params_configured) {
   PHX_EXPECT(mset == 4);
   const auto mvp = phantomx::consensus::validate_pool_only_params(mp);
   PHX_EXPECT(mvp.ok());
+}
+
+PHX_TEST(pool_only_no_signer_stalls_block_production) {
+  // Post-activation, a block without enough verifier signatures is invalid.
+  // Models: node upgraded reaches activation height but no signer running -> cannot produce/accept valid block (chain stalls until quorum signs).
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1);
+  auto prev = phantomx::block_hash(phantomx::genesis_block(phantomx::Network::kRegtest).header);
+
+  phantomx::consensus::BlockAttestationCommitment c;
+  c.network_tag = "regtest"; c.height = 1; c.prev_hash = prev;
+  c.merkle_noncoinbase_root = phantomx::Hash256Bytes{}; c.pool_reward_address = "rphx1test";
+  c.certificate_hash_hex = std::string(64,'0'); c.evidence_hash_hex = std::string(64,'0'); c.snapshot_id_hex = std::string(64,'0');
+
+  // No signatures -> invalid.
+  auto s0 = phantomx::consensus::serialize_block_attestation_commitment(c);
+  auto p0 = phantomx::consensus::parse_block_attestation_commitment(s0);
+  PHX_EXPECT(p0.ok()); if(!p0.ok()) return;
+  PHX_EXPECT(!phantomx::consensus::verify_block_attestation(p0.value(), p, p.bits).ok());
+
+  // 1 signature (<3) -> invalid.
+  c.signatures = phantomx::consensus::sign_block_attestation_with_test_signers(c, p.bits, 1);
+  auto s1 = phantomx::consensus::serialize_block_attestation_commitment(c);
+  auto p1 = phantomx::consensus::parse_block_attestation_commitment(s1);
+  PHX_EXPECT(p1.ok()); if(!p1.ok()) return;
+  PHX_EXPECT(!phantomx::consensus::verify_block_attestation(p1.value(), p, p.bits).ok());
+}
+
+PHX_TEST(pool_only_signer_liveness_threshold) {
+  // 4 signers configured, 1 dead => 3 signatures still enough. 2 dead => only 2 => rejected.
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1);
+  auto prev = phantomx::block_hash(phantomx::genesis_block(phantomx::Network::kRegtest).header);
+  phantomx::consensus::BlockAttestationCommitment c;
+  c.network_tag = "regtest"; c.height = 1; c.prev_hash = prev;
+  c.merkle_noncoinbase_root = phantomx::Hash256Bytes{}; c.pool_reward_address = "rphx1test";
+  c.certificate_hash_hex = std::string(64,'0'); c.evidence_hash_hex = std::string(64,'0'); c.snapshot_id_hex = std::string(64,'0');
+
+  // 1 signer down (3 alive) => accepted
+  auto s3 = make_commitment_sig(c, {vs[0], vs[1], vs[2]}, p.bits);
+  auto p3 = phantomx::consensus::parse_block_attestation_commitment(s3);
+  PHX_EXPECT(p3.ok()); if(!p3.ok()) return;
+  PHX_EXPECT(phantomx::consensus::verify_block_attestation(p3.value(), p, p.bits).ok());
+
+  // 2 signers down (2 alive) => rejected
+  auto s2 = make_commitment_sig(c, {vs[0], vs[1]}, p.bits);
+  auto p2 = phantomx::consensus::parse_block_attestation_commitment(s2);
+  PHX_EXPECT(p2.ok()); if(!p2.ok()) return;
+  PHX_EXPECT(!phantomx::consensus::verify_block_attestation(p2.value(), p, p.bits).ok());
 }

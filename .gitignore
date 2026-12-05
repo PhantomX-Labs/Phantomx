@@ -57,6 +57,11 @@ id_rsa.*
 id_ed25519
 id_ed25519.*
 *.seed
+*.seed.hex
+*.secret64.hex
+*.secret.hex
+verifier*.seed.*
+verifier*.secret*.*
 *.mnemonic
 *.keystore
 *.wallet.dat
