@@ -663,3 +663,22 @@ PHX_TEST(bond_utxo_can_be_spent_by_withdraw_kind_structurally) {
   // structural pass at validation layer (consensus layer enforces exit+unbonding)
   PHX_EXPECT(r.ok);
 }
+
+PHX_TEST(pool_registry_rebuild_empty_chain_is_deterministic) {
+  auto dbpath = std::filesystem::temp_directory_path() / "phantomx_poolreg_empty.db";
+  std::error_code ec; std::filesystem::remove(dbpath, ec);
+  auto db = phantomx::blockchain::ChainDatabase::open(dbpath);
+  PHX_EXPECT(db.ok()); if(!db.ok()) return;
+  db.value().set_network(phantomx::Network::kRegtest);
+  auto r1 = db.value().rebuild_pool_registry_cache();
+  PHX_EXPECT(r1.ok());
+  auto j1 = db.value().get_metadata("pool_registry_v1");
+  PHX_EXPECT(j1.ok() && j1.value().has_value());
+  auto r2 = db.value().rebuild_pool_registry_cache();
+  PHX_EXPECT(r2.ok());
+  auto j2 = db.value().get_metadata("pool_registry_v1");
+  PHX_EXPECT(j2.ok() && j2.value().has_value());
+  PHX_EXPECT(j1.value().value() == j2.value().value());
+  (void)db.value().close();
+  std::filesystem::remove(dbpath, ec);
+}
