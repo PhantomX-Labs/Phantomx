@@ -1507,6 +1507,52 @@ PHX_TEST(coinbase_verifier_payout_uses_turn_registry_after_bootstrap_end) {
   phantomx::consensus::clear_pool_only_params_for_test();
 }
 
+PHX_TEST(coinbase_includes_incentive_pool_release_after_bootstrap_end) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1);
+  phantomx::consensus::set_pool_only_params_for_test(p);
+  auto dbpath = std::filesystem::temp_directory_path() / "phantomx_a2_release.db";
+  std::error_code ec; std::filesystem::remove(dbpath, ec);
+  auto db = phantomx::blockchain::ChainDatabase::open(dbpath);
+  PHX_EXPECT(db.ok()); if(!db.ok()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  db.value().set_network(phantomx::Network::kRegtest);
+  // set incentive pool balance
+  PHX_EXPECT(db.value().set_metadata("incentive_pool_balance_atoms", "1000000").ok());
+  // active verifier in registry (turn recipient)
+  const std::string turn_reward = regtest_addr_from_seed(88);
+  phantomx::consensus::PoolRegistryState st;
+  phantomx::consensus::PoolRegistryEntry ve; ve.pool_id="verifier_turn_rel"; ve.reward_address=turn_reward; ve.role="verifier"; ve.status="active"; ve.owner_pubkey_hash_hex=std::string(64,'e');
+  st.pools.push_back(ve);
+  const auto reg_json = std::string("{\"source_height\":79,\"source_hash\":\"\",\"registry\":") + phantomx::consensus::pool_registry_to_json(st) + "}";
+  PHX_EXPECT(db.value().set_metadata("pool_registry_v1", reg_json).ok());
+  const std::uint32_t height = 80;
+  const auto prev = phantomx::Hash256Bytes{};
+  const std::string pool_reward = regtest_reward_address();
+  auto make = [&](std::uint64_t extra_release) {
+    phantomx::Block b; b.header.version=phantomx::kBlockVersionV1; b.header.prev_hash=prev; b.header.timestamp=1800000000ULL+height; b.header.height=height; b.header.nonce=0; b.header.bits=phantomx::consensus::kPoolOnlyBits;
+    phantomx::consensus::BlockAttestationCommitment c; c.network_tag="regtest"; c.height=height; c.prev_hash=prev; c.merkle_noncoinbase_root=phantomx::Hash256Bytes{}; c.pool_reward_address=pool_reward; c.slot_id=height; c.attested_weight=100; c.active_miners=1; c.epoch=0; c.certificate_hash_hex=std::string(64,'0'); c.evidence_hash_hex=std::string(64,'0'); c.snapshot_id_hex=std::string(64,'0');
+    std::vector<TestVerifier> signers; for (auto i : std::vector<size_t>{0,1,2}) signers.push_back(vs[i]);
+    const std::string commitment = make_commitment_sig(c, signers, b.header.bits);
+    phantomx::Transaction tx; tx.version=phantomx::kTxVersionV1; tx.kind=phantomx::kTxKindCoinbase;
+    phantomx::TxIn in; in.prevout.txid=phantomx::Hash256Bytes{}; in.prevout.vout=0xFFFFFFFFu; in.script_sig.assign(commitment.begin(), commitment.end()); in.sequence=0xFFFFFFFFu; tx.inputs.push_back(in);
+    const auto subsidy = phantomx::rewards::block_subsidy_atoms(height, phantomx::Network::kRegtest);
+    const auto vshare = phantomx::rewards::bps_share(subsidy, phantomx::rewards::kVerifierShareBps);
+    const auto cshare = subsidy - vshare;
+    phantomx::TxOut out; out.amount_atoms=cshare; auto spk=phantomx::script_pubkey_for_address(pool_reward, phantomx::address_hrp(phantomx::Network::kRegtest)); if(spk.ok()) out.script_pubkey=spk.value(); tx.outputs.push_back(out);
+    phantomx::TxOut vout; vout.amount_atoms=vshare + extra_release; auto vspk=phantomx::script_pubkey_for_address(turn_reward, phantomx::address_hrp(phantomx::Network::kRegtest)); if(vspk.ok()) vout.script_pubkey=vspk.value(); tx.outputs.push_back(vout);
+    tx.locktime=0; b.transactions.push_back(tx);
+    std::vector<phantomx::Hash256Bytes> ids; for (const auto& t : b.transactions) ids.push_back(phantomx::txid(t)); b.header.merkle_root = phantomx::merkle_root(std::move(ids));
+    return b;
+  };
+  // regtest rate 10000 ppm => 1% of 1000000 = 10000
+  auto good = make(10000);
+  PHX_EXPECT(db.value().validate_block_structure(good).ok());
+  auto bad = make(0);
+  PHX_EXPECT(!db.value().validate_block_structure(bad).ok());
+  (void)db.value().close(); std::filesystem::remove(dbpath, ec);
+  phantomx::consensus::clear_pool_only_params_for_test();
+}
+
 PHX_TEST(coinbase_verifier_payout_keeps_bootstrap_rule_before_bootstrap_end) {
   auto vs = make_verifiers();
   auto p = make_params(vs, 1); // active from 1

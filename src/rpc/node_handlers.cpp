@@ -3436,10 +3436,20 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       const auto vp_target = phantomx::consensus::resolve_verifier_payout_target(reg_st, pop, next_height, bootstrap_end_v, phantomx::address_hrp(network));
       block_txs[0].outputs[0].amount_atoms = miner_share + fees;
       if (!vp_target.address.empty()) {
+        std::uint64_t expected_verifier_amount = verifier_share;
+        if (next_height >= bootstrap_end_v) {
+          std::uint64_t inc_prev_bal = 0;
+          auto inc_cur = chainp->get_metadata("incentive_pool_balance_atoms");
+          if (inc_cur.ok() && inc_cur.value().has_value()) { try { inc_prev_bal = std::stoull(*inc_cur.value()); } catch (...) { inc_prev_bal = 0; } }
+          const std::uint64_t inc_rate_ppm = (network == Network::kRegtest) ? 10000ull : ((network == Network::kTestnet) ? 1ull : 6ull);
+          std::uint64_t inc_release = (inc_prev_bal / 1000000ull) * inc_rate_ppm + ((inc_prev_bal % 1000000ull) * inc_rate_ppm) / 1000000ull;
+          if (inc_release > inc_prev_bal) inc_release = inc_prev_bal;
+          expected_verifier_amount += inc_release;
+        }
         auto vscript = phantomx::script_pubkey_for_address(vp_target.address, phantomx::address_hrp(network));
         if (!vscript.ok()) return vscript.error();
         TxOut vout;
-        vout.amount_atoms = verifier_share;
+        vout.amount_atoms = expected_verifier_amount;
         vout.script_pubkey = vscript.value();
         block_txs[0].outputs.push_back(vout);
       } else if (!vp_target.to_incentive_pool) {

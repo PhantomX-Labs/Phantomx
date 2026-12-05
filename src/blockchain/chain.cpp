@@ -836,9 +836,19 @@ Result<void> ChainDatabase::validate_block_structure(const Block& block) const {
       if (block.transactions[0].outputs.size() < 2) {
         return MakeError(ErrorCode::kInvalidArgument, "coinbase missing deterministic verifier payout output");
       }
+      std::uint64_t expected_verifier_amount = verifier_share;
+      if (block.header.height >= bootstrap_end_v) {
+        std::uint64_t inc_prev_bal = 0;
+        auto inc_cur = const_cast<ChainDatabase*>(this)->get_metadata("incentive_pool_balance_atoms");
+        if (inc_cur.ok() && inc_cur.value().has_value()) { try { inc_prev_bal = std::stoull(*inc_cur.value()); } catch (...) { inc_prev_bal = 0; } }
+        const std::uint64_t inc_rate_ppm = (network_ == Network::kRegtest) ? 10000ull : ((network_ == Network::kTestnet) ? 1ull : 6ull);
+        std::uint64_t inc_release = (inc_prev_bal / 1000000ull) * inc_rate_ppm + ((inc_prev_bal % 1000000ull) * inc_rate_ppm) / 1000000ull;
+        if (inc_release > inc_prev_bal) inc_release = inc_prev_bal;
+        expected_verifier_amount += inc_release;
+      }
       auto vscript = phantomx::script_pubkey_for_address(vp_target.address, phantomx::address_hrp(network_));
       if (!vscript.ok()) return MakeError(ErrorCode::kConfigError, "unable to derive deterministic verifier payout address");
-      if (block.transactions[0].outputs[1].amount_atoms != verifier_share ||
+      if (block.transactions[0].outputs[1].amount_atoms != expected_verifier_amount ||
           block.transactions[0].outputs[1].script_pubkey != vscript.value()) {
         return MakeError(ErrorCode::kInvalidArgument, "coinbase verifier payout not deterministic selection");
       }
@@ -1484,12 +1494,13 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
         if (parsed.ok()) st = parsed.value();
       }
     }
+    const auto st_pre_block = st;
     bool changed = false;
     // v7.3 coinbase: if verifier 10% has no recipient (no turn, no bootstrap seat), credit to incentive pool.
     if (consensus::pool_only_active(network_, block.header.height)) {
       const std::uint64_t bootstrap_end_v = (network_ == Network::kRegtest) ? 80ull : 8000ull;
       const auto params = consensus::pool_only_params(network_);
-      const auto vp_target = consensus::resolve_verifier_payout_target(st, params, block.header.height, bootstrap_end_v, phantomx::address_hrp(network_));
+      const auto vp_target = consensus::resolve_verifier_payout_target(st_pre_block, params, block.header.height, bootstrap_end_v, phantomx::address_hrp(network_));
       if (vp_target.to_incentive_pool && vp_target.address.empty()) {
         const std::uint64_t subsidy = phantomx::rewards::block_subsidy_atoms(block.header.height, network_);
         const std::uint64_t verifier_share = phantomx::rewards::bps_share(subsidy, phantomx::rewards::kVerifierShareBps);
@@ -1562,16 +1573,25 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
       }
     }
     // v7.2 incentive pool release (deterministic accounting). Release is debited from pool balance
-    // at/after bootstrap_end; credit to bootstrap-seat reward recipient is wired with v7.3 reward mode.
-    // release = floor(inc_bal * rate_ppm / 1_000_000). Rate by network (regtest uses 10000 for tests).
+    // at/after bootstrap_end and credited to verifier turn/bootstrap-seat recipient in coinbase.
+    // release = floor(inc_prev * rate_ppm / 1_000_000). Rate by network (regtest uses 10000 for tests).
     std::uint64_t inc_rate_ppm = (network_ == Network::kRegtest) ? 10000ull : ((network_ == Network::kTestnet) ? 1ull : 6ull);
     const std::uint64_t bootstrap_end_inc = (network_ == Network::kRegtest) ? 80ull : 8000ull;
     std::uint64_t inc_release = 0;
     if (block.header.height >= bootstrap_end_inc) {
-      inc_release = (inc_bal / 1000000ull) * inc_rate_ppm + ((inc_bal % 1000000ull) * inc_rate_ppm) / 1000000ull;
-      if (inc_release > inc_bal) inc_release = inc_bal;
-      inc_bal -= inc_release;
+      inc_release = (inc_prev / 1000000ull) * inc_rate_ppm + ((inc_prev % 1000000ull) * inc_rate_ppm) / 1000000ull;
+      if (inc_release > inc_prev) inc_release = inc_prev;
     }
+    // Credit release only when a verifier recipient address exists (turn/bootstrap seat).
+    bool inc_release_credited = false;
+    if (inc_release > 0 && consensus::pool_only_active(network_, block.header.height)) {
+      const auto params2 = consensus::pool_only_params(network_);
+      const auto vp2 = consensus::resolve_verifier_payout_target(st_pre_block, params2, block.header.height, bootstrap_end_inc, phantomx::address_hrp(network_));
+      if (!vp2.address.empty()) inc_release_credited = true;
+    }
+    if (!inc_release_credited) inc_release = 0;
+    if (inc_release > inc_bal) inc_release = inc_bal;
+    inc_bal -= inc_release;
     (void)set_metadata("incentive_pool_balance_atoms", std::to_string(inc_bal));
     (void)set_metadata("incentive_pool_release_atoms", std::to_string(inc_release));
     // always update source height/hash
