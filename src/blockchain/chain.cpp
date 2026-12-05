@@ -833,11 +833,13 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
       bool spends_bond=false;
       std::vector<std::uint8_t> owner_hash;
       std::uint64_t bond_in=0;
+      const auto pool_id_hash = sha256(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(pool_id.data()), pool_id.size()));
+      const std::string pool_id_hash_hex = to_hex(std::span<const std::uint8_t>(pool_id_hash.data(), pool_id_hash.size()));
       for (const auto& in : tx.inputs) {
         auto u = utxos.get(in.prevout);
         if (u.has_value() && u->script_pubkey.size()==66 && u->script_pubkey[0]==0x02 && (u->script_pubkey[1]==1 || u->script_pubkey[1]==2)) {
           std::string eid_hex = to_hex(std::span<const std::uint8_t>(u->script_pubkey.data()+2, 32));
-          if (eid_hex == pool_id) { spends_bond=true; owner_hash.assign(u->script_pubkey.begin()+34, u->script_pubkey.end()); bond_in += u->amount_atoms; }
+          if (eid_hex == pool_id || eid_hex == pool_id_hash_hex) { spends_bond=true; owner_hash.assign(u->script_pubkey.begin()+34, u->script_pubkey.end()); bond_in += u->amount_atoms; }
         }
       }
       if (!spends_bond) return MakeError(ErrorCode::kInvalidArgument, "withdraw: no matching bond UTXO spent");
@@ -863,11 +865,13 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
       // must spend a bond UTXO
       std::uint64_t bond_in = 0;
       bool spends_bond=false;
+      const auto ev_id_hash = sha256(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(ev.value().entity_id_hex.data()), ev.value().entity_id_hex.size()));
+      const std::string ev_id_hash_hex = to_hex(std::span<const std::uint8_t>(ev_id_hash.data(), ev_id_hash.size()));
       for (const auto& in : tx.inputs) {
         auto u = utxos.get(in.prevout);
         if (u.has_value() && u->script_pubkey.size()==66 && u->script_pubkey[0]==0x02 && (u->script_pubkey[1]==1 || u->script_pubkey[1]==2)) {
           std::string eid_hex = to_hex(std::span<const std::uint8_t>(u->script_pubkey.data()+2, 32));
-          if (eid_hex == ev.value().entity_id_hex) { spends_bond=true; bond_in += u->amount_atoms; }
+          if (eid_hex == ev.value().entity_id_hex || eid_hex == ev_id_hash_hex) { spends_bond=true; bond_in += u->amount_atoms; }
         }
       }
       if (!spends_bond || bond_in == 0) return MakeError(ErrorCode::kInvalidArgument, "slash: no matching bond UTXO spent");
@@ -1074,11 +1078,13 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
       bool spends_bond=false;
       std::vector<std::uint8_t> owner_hash;
       std::uint64_t bond_in=0;
+      const auto pool_id_hash = sha256(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(pool_id.data()), pool_id.size()));
+      const std::string pool_id_hash_hex = to_hex(std::span<const std::uint8_t>(pool_id_hash.data(), pool_id_hash.size()));
       for (const auto& in : tx.inputs) {
         auto u = utxos.get(in.prevout);
         if (u.has_value() && u->script_pubkey.size()==66 && u->script_pubkey[0]==0x02 && (u->script_pubkey[1]==1 || u->script_pubkey[1]==2)) {
           std::string eid_hex = to_hex(std::span<const std::uint8_t>(u->script_pubkey.data()+2, 32));
-          if (eid_hex == pool_id) { spends_bond=true; owner_hash.assign(u->script_pubkey.begin()+34, u->script_pubkey.end()); bond_in += u->amount_atoms; }
+          if (eid_hex == pool_id || eid_hex == pool_id_hash_hex) { spends_bond=true; owner_hash.assign(u->script_pubkey.begin()+34, u->script_pubkey.end()); bond_in += u->amount_atoms; }
         }
       }
       if (!spends_bond) return MakeError(ErrorCode::kInvalidArgument, "withdraw: no matching bond UTXO spent");
@@ -1104,11 +1110,13 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
       // must spend a bond UTXO
       std::uint64_t bond_in = 0;
       bool spends_bond=false;
+      const auto ev_id_hash = sha256(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(ev.value().entity_id_hex.data()), ev.value().entity_id_hex.size()));
+      const std::string ev_id_hash_hex = to_hex(std::span<const std::uint8_t>(ev_id_hash.data(), ev_id_hash.size()));
       for (const auto& in : tx.inputs) {
         auto u = utxos.get(in.prevout);
         if (u.has_value() && u->script_pubkey.size()==66 && u->script_pubkey[0]==0x02 && (u->script_pubkey[1]==1 || u->script_pubkey[1]==2)) {
           std::string eid_hex = to_hex(std::span<const std::uint8_t>(u->script_pubkey.data()+2, 32));
-          if (eid_hex == ev.value().entity_id_hex) { spends_bond=true; bond_in += u->amount_atoms; }
+          if (eid_hex == ev.value().entity_id_hex || eid_hex == ev_id_hash_hex) { spends_bond=true; bond_in += u->amount_atoms; }
         }
       }
       if (!spends_bond || bond_in == 0) return MakeError(ErrorCode::kInvalidArgument, "slash: no matching bond UTXO spent");
