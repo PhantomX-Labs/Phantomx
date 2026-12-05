@@ -85,10 +85,14 @@ Result<std::vector<std::uint8_t>> script_pubkey_for_address(std::string_view add
   return script;
 }
 
+static bool is_pool_verifier_kind(std::uint8_t k) {
+  return k==kTxKindPoolRegister||k==kTxKindPoolUpdate||k==kTxKindPoolExit||k==kTxKindPoolTopUp||k==kTxKindPoolWithdraw||k==kTxKindVerifierRegister||k==kTxKindVerifierExit||k==kTxKindVerifierSlash||k==kTxKindPoolSlash;
+}
+
 TxValidationResult validate_transaction_basic(const Transaction& tx) {
   if (tx.version != kTxVersionV1) return {false, MakeError(ErrorCode::kInvalidArgument, "unsupported tx version"), 0};
-  if (tx.kind != kTxKindStandard && tx.kind != kTxKindCoinbase) return {false, MakeError(ErrorCode::kInvalidArgument, "unsupported tx kind"), 0};
-  if (tx.inputs.empty()) return {false, MakeError(ErrorCode::kInvalidArgument, "tx must have inputs"), 0};
+  if (tx.kind != kTxKindStandard && tx.kind != kTxKindCoinbase && !is_pool_verifier_kind(tx.kind)) return {false, MakeError(ErrorCode::kInvalidArgument, "unsupported tx kind"), 0};
+  if (tx.inputs.empty() && tx.kind != kTxKindPoolRegister && tx.kind != kTxKindVerifierRegister) return {false, MakeError(ErrorCode::kInvalidArgument, "tx must have inputs"), 0};
   if (tx.outputs.empty()) return {false, MakeError(ErrorCode::kInvalidArgument, "tx must have outputs"), 0};
 
   std::unordered_set<OutPoint, OutPointHashLocal, OutPointEqLocal> seen;
@@ -116,6 +120,10 @@ TxValidationResult validate_transaction_basic(const Transaction& tx) {
   return {true, {}, 0};
 }
 
+static bool is_bond_script(const std::vector<std::uint8_t>& s) {
+  return s.size() == 66 && s[0] == kScriptBondV1 && (s[1] == kBondRolePool || s[1] == kBondRoleVerifier);
+}
+
 TxValidationResult validate_transaction(const Transaction& tx, const UtxoSet& utxos, bool verify_signatures,
                                        std::uint32_t spend_height, std::uint32_t coinbase_maturity) {
   auto basic = validate_transaction_basic(tx);
@@ -127,6 +135,12 @@ TxValidationResult validate_transaction(const Transaction& tx, const UtxoSet& ut
     const auto& in = tx.inputs[i];
     auto utxo = utxos.get(in.prevout);
     if (!utxo.has_value()) return {false, MakeError(ErrorCode::kNotFound, "input UTXO not found"), 0};
+    // Bond spend rule (v7.2): bond outputs cannot be spent by normal tx.
+    if (is_bond_script(utxo->script_pubkey)) {
+      const bool allowed = (tx.kind == kTxKindPoolWithdraw || tx.kind == kTxKindVerifierSlash || tx.kind == kTxKindPoolSlash);
+      if (!allowed) return {false, MakeError(ErrorCode::kInvalidArgument, "bond UTXO cannot be spent by this tx kind"), 0};
+      // Full withdraw/slash proof+unbonding checks are enforced at block-connect consensus layer.
+    }
     if (utxo->coinbase) {
       if (spend_height == 0xFFFFFFFFu) {
         return {false, MakeError(ErrorCode::kInvalidArgument, "coinbase maturity context required"), 0};
@@ -142,11 +156,12 @@ TxValidationResult validate_transaction(const Transaction& tx, const UtxoSet& ut
     if (!add_u64_checked(total_in, utxo->amount_atoms, total_in)) {
       return {false, MakeError(ErrorCode::kInvalidArgument, "input amount overflow"), 0};
     }
-    if (verify_signatures) {
+    if (verify_signatures && !is_bond_script(utxo->script_pubkey)) {
       if (!verify_p2pk_ed25519_input(tx, i, utxo->script_pubkey)) {
         return {false, MakeError(ErrorCode::kInvalidArgument, "signature verification failed"), 0};
       }
     }
+    // For bond spends (withdraw/slash), signature/proof is validated by consensus-layer rules.
   }
 
   std::uint64_t total_out = 0;
