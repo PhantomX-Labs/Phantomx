@@ -361,6 +361,9 @@ std::string pool_registry_to_json(const PoolRegistryState& st) {
     json_object_set_new(o, "updated_height", json_integer(static_cast<json_int_t>(p.updated_height)));
     json_object_set_new(o, "exit_height", json_integer(static_cast<json_int_t>(p.exit_height)));
     json_object_set_new(o, "bond_paid_height", json_integer(static_cast<json_int_t>(p.bond_paid_height)));
+    json_object_set_new(o, "owner_pubkey_hash_hex", json_string(p.owner_pubkey_hash_hex.c_str()));
+    json_object_set_new(o, "bond_txid_hex", json_string(p.bond_txid_hex.c_str()));
+    json_object_set_new(o, "bond_vout", json_integer(static_cast<json_int_t>(p.bond_vout)));
     json_array_append_new(arr, o);
   }
   json_object_set_new(root, "pools", arr);
@@ -387,6 +390,7 @@ Result<PoolRegistryState> pool_registry_from_json(std::string_view json_text) {
       e.pool_id = gs("pool_id"); e.reward_address = gs("reward_address"); e.endpoint = gs("endpoint"); e.name = gs("name");
       e.bond_atoms = gi("bond_atoms"); e.status = gs("status"); e.registered_height = gi("registered_height");
       e.updated_height = gi("updated_height"); e.exit_height = gi("exit_height"); e.bond_paid_height = gi("bond_paid_height");
+      e.owner_pubkey_hash_hex = gs("owner_pubkey_hash_hex"); e.bond_txid_hex = gs("bond_txid_hex"); e.bond_vout = static_cast<std::uint32_t>(gi("bond_vout"));
       if (!e.pool_id.empty()) st.pools.push_back(std::move(e));
     }
   }
@@ -458,6 +462,10 @@ bool apply_pool_tx_payload(PoolRegistryState& st, const PoolTxPayload& p, std::u
   if (p.op == "exit") {
     if (it->status != "active") return seterr("pool not active");
     it->status = "exited"; it->exit_height = height; it->updated_height = height; return true;
+  }
+  if (p.op == "slash") {
+    if (it->status == "slashed") return seterr("pool already slashed");
+    it->status = "slashed"; it->exit_height = height; it->updated_height = height; it->bond_atoms = 0; return true;
   }
   return seterr("unknown pool op");
 }

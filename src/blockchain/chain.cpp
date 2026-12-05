@@ -799,7 +799,37 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
       if (!has_payload) return MakeError(ErrorCode::kInvalidArgument, "topup tx missing payload");
     }
     if (tx.kind == phantomx::kTxKindPoolWithdraw) {
-      // must spend a bond UTXO (checked in validation) and be after exit+unbonding (full check TODO: needs registry state)
+      // must spend a bond UTXO (checked in validation) and be after exit+unbonding
+      // Parse payload for pool_id
+      std::string pool_id;
+      for (const auto& out : tx.outputs) { auto p = extract_pool_payload_from_script(out.script_pubkey); if (p.has_value()) { auto dec = consensus::decode_pool_tx_payload(*p); if (dec.ok()) { pool_id = dec.value().pool_id; break; } } }
+      if (pool_id.empty()) return MakeError(ErrorCode::kInvalidArgument, "withdraw tx missing pool payload");
+      // Load registry state
+      auto cur = get_metadata("pool_registry_v1");
+      consensus::PoolRegistryState st;
+      if (cur.ok() && cur.value().has_value()) {
+        const std::string& js = *cur.value();
+        auto pos = js.find("\"registry\":");
+        if (pos != std::string::npos) { auto sub = js.substr(pos + 11); if (!sub.empty() && sub.back()=='}') sub.pop_back(); auto parsed = consensus::pool_registry_from_json(sub); if (parsed.ok()) st = parsed.value(); }
+        else { auto parsed = consensus::pool_registry_from_json(js); if (parsed.ok()) st = parsed.value(); }
+      }
+      auto ent = consensus::pool_registry_find(st, pool_id);
+      if (!ent.has_value()) return MakeError(ErrorCode::kInvalidArgument, "withdraw: pool not found");
+      if (ent->status != "exited") return MakeError(ErrorCode::kInvalidArgument, "withdraw: pool not exited");
+      const std::uint64_t unbonding_blocks = 200; // regtest TODO chainparams
+      if (block.header.height < ent->exit_height + unbonding_blocks) return MakeError(ErrorCode::kInvalidArgument, "withdraw: unbonding period not elapsed");
+      // ensure tx spends a bond output referencing this entity
+      bool spends_bond=false;
+      for (const auto& in : tx.inputs) {
+        auto u = utxos.get(in.prevout);
+        if (u.has_value() && u->script_pubkey.size()==66 && u->script_pubkey[0]==0x02 && u->script_pubkey[1]==1) {
+          // entity_id is bytes 2..34
+          std::string eid_hex = to_hex(std::span<const std::uint8_t>(u->script_pubkey.data()+2, 32));
+          // Allow match by full pool_id or by hex
+          if (eid_hex == pool_id || pool_id == eid_hex) spends_bond=true;
+        }
+      }
+      if (!spends_bond) return MakeError(ErrorCode::kInvalidArgument, "withdraw: no matching bond UTXO spent");
     }
     if (tx.kind == phantomx::kTxKindVerifierSlash || tx.kind == phantomx::kTxKindPoolSlash) {
       bool has_payload=false;
@@ -895,6 +925,13 @@ Result<void> ChainDatabase::disconnect_tip_in_tx(const Hash256Bytes& hash, bool 
   if (!st_inactive.ok()) return st_inactive.error();
   auto ia = st_inactive.value().bind_text(1, hex_hash(hash)); if (!ia.ok()) return ia;
   auto ie = st_inactive.value().execute(); if (!ie.ok()) return ie;
+  // Restore pool registry undo snapshot (v7.2).
+  {
+    auto undo = get_metadata(std::string("pool_registry_undo_") + hex_hash(hash));
+    if (undo.ok() && undo.value().has_value()) {
+      (void)set_metadata("pool_registry_v1", *undo.value());
+    }
+  }
   if (block.header.height == 0) {
     auto d1 = db_.exec("DELETE FROM metadata WHERE key='tip_hash';"); if (!d1.ok()) return d1;
     auto d2 = db_.exec("DELETE FROM metadata WHERE key='tip_height';"); if (!d2.ok()) return d2;
@@ -965,7 +1002,37 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
       if (!has_payload) return MakeError(ErrorCode::kInvalidArgument, "topup tx missing payload");
     }
     if (tx.kind == phantomx::kTxKindPoolWithdraw) {
-      // must spend a bond UTXO (checked in validation) and be after exit+unbonding (full check TODO: needs registry state)
+      // must spend a bond UTXO (checked in validation) and be after exit+unbonding
+      // Parse payload for pool_id
+      std::string pool_id;
+      for (const auto& out : tx.outputs) { auto p = extract_pool_payload_from_script(out.script_pubkey); if (p.has_value()) { auto dec = consensus::decode_pool_tx_payload(*p); if (dec.ok()) { pool_id = dec.value().pool_id; break; } } }
+      if (pool_id.empty()) return MakeError(ErrorCode::kInvalidArgument, "withdraw tx missing pool payload");
+      // Load registry state
+      auto cur = get_metadata("pool_registry_v1");
+      consensus::PoolRegistryState st;
+      if (cur.ok() && cur.value().has_value()) {
+        const std::string& js = *cur.value();
+        auto pos = js.find("\"registry\":");
+        if (pos != std::string::npos) { auto sub = js.substr(pos + 11); if (!sub.empty() && sub.back()=='}') sub.pop_back(); auto parsed = consensus::pool_registry_from_json(sub); if (parsed.ok()) st = parsed.value(); }
+        else { auto parsed = consensus::pool_registry_from_json(js); if (parsed.ok()) st = parsed.value(); }
+      }
+      auto ent = consensus::pool_registry_find(st, pool_id);
+      if (!ent.has_value()) return MakeError(ErrorCode::kInvalidArgument, "withdraw: pool not found");
+      if (ent->status != "exited") return MakeError(ErrorCode::kInvalidArgument, "withdraw: pool not exited");
+      const std::uint64_t unbonding_blocks = 200; // regtest TODO chainparams
+      if (block.header.height < ent->exit_height + unbonding_blocks) return MakeError(ErrorCode::kInvalidArgument, "withdraw: unbonding period not elapsed");
+      // ensure tx spends a bond output referencing this entity
+      bool spends_bond=false;
+      for (const auto& in : tx.inputs) {
+        auto u = utxos.get(in.prevout);
+        if (u.has_value() && u->script_pubkey.size()==66 && u->script_pubkey[0]==0x02 && u->script_pubkey[1]==1) {
+          // entity_id is bytes 2..34
+          std::string eid_hex = to_hex(std::span<const std::uint8_t>(u->script_pubkey.data()+2, 32));
+          // Allow match by full pool_id or by hex
+          if (eid_hex == pool_id || pool_id == eid_hex) spends_bond=true;
+        }
+      }
+      if (!spends_bond) return MakeError(ErrorCode::kInvalidArgument, "withdraw: no matching bond UTXO spent");
     }
     if (tx.kind == phantomx::kTxKindVerifierSlash || tx.kind == phantomx::kTxKindPoolSlash) {
       bool has_payload=false;

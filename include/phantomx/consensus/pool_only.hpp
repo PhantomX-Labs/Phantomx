@@ -76,16 +76,19 @@ sign_block_attestation_with_test_signers(const BlockAttestationCommitment& c, st
 
 // --- Pool registry (v7, chain-state backed) ---
 struct PoolRegistryEntry {
-  std::string pool_id;          // pool pubkey hex (Ed25519)
+  std::string pool_id;          // pool pubkey hex (Ed25519) / entity id
   std::string reward_address;
   std::string endpoint;
   std::string name;
   std::uint64_t bond_atoms = 0;
-  std::string status = "active"; // active|exited|suspended
+  std::string status = "active"; // active|exited|slashed|suspended
   std::uint64_t registered_height = 0;
   std::uint64_t updated_height = 0;
   std::uint64_t exit_height = 0;
   std::uint64_t bond_paid_height = 0;
+  std::string owner_pubkey_hash_hex; // v7.2 bond owner
+  std::string bond_txid_hex;         // txid of bond output
+  std::uint32_t bond_vout = 0;
 };
 
 struct PoolRegistryState {
