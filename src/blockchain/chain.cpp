@@ -877,7 +877,8 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
         else { auto parsed = consensus::pool_registry_from_json(js); if (parsed.ok()) st = parsed.value(); }
       }
       auto ent = consensus::pool_registry_find(st, pool_id);
-      if (!ent.has_value()) return MakeError(ErrorCode::kInvalidArgument, "withdraw: pool not found");
+      if (!ent.has_value()) return MakeError(ErrorCode::kInvalidArgument, "withdraw: entity not found");
+      if (ent->role == "verifier") return MakeError(ErrorCode::kInvalidArgument, "withdraw: verifier uses v7.4 balance model (no bond-lock withdraw)");
       if (ent->status != "exited") return MakeError(ErrorCode::kInvalidArgument, "withdraw: pool not exited");
       // unbonding by network block-time (regtest small for test speed)
       const std::uint64_t unbonding_blocks = (network_ == Network::kMainnet) ? 10080ull : ((network_ == Network::kTestnet) ? 60480ull : 200ull);
@@ -1206,7 +1207,8 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
         else { auto parsed = consensus::pool_registry_from_json(js); if (parsed.ok()) st = parsed.value(); }
       }
       auto ent = consensus::pool_registry_find(st, pool_id);
-      if (!ent.has_value()) return MakeError(ErrorCode::kInvalidArgument, "withdraw: pool not found");
+      if (!ent.has_value()) return MakeError(ErrorCode::kInvalidArgument, "withdraw: entity not found");
+      if (ent->role == "verifier") return MakeError(ErrorCode::kInvalidArgument, "withdraw: verifier uses v7.4 balance model (no bond-lock withdraw)");
       if (ent->status != "exited") return MakeError(ErrorCode::kInvalidArgument, "withdraw: pool not exited");
       // unbonding by network block-time (regtest small for test speed)
       const std::uint64_t unbonding_blocks = (network_ == Network::kMainnet) ? 10080ull : ((network_ == Network::kTestnet) ? 60480ull : 200ull);
