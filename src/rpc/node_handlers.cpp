@@ -12,6 +12,8 @@
 #ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/wait.h>
+#include <signal.h>
 #else
 #include <io.h>
 #include <fcntl.h>
@@ -3158,38 +3160,77 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
               << "\"bits\":" << pop.bits
               << "}";
           const std::string req_s = req.str();
-          std::size_t start = 0;
-          while (start <= cmds.size() && sigs.size() < pop.verifier_pubkeys.size()) {
-            auto sep = cmds.find(";;", start);
-            std::string cmd = (sep == std::string::npos) ? cmds.substr(start) : cmds.substr(start, sep - start);
-            // trim
-            while (!cmd.empty() && (cmd.front()==' '||cmd.front()=='\n'||cmd.front()=='\t')) cmd.erase(cmd.begin());
-            while (!cmd.empty() && (cmd.back()==' '||cmd.back()=='\n'||cmd.back()=='\t')) cmd.pop_back();
-            if (!cmd.empty()) {
-              // Run command with request JSON on stdin, capture JSON response on stdout.
-              char tmpp[] = "/tmp/phx-signer-req-XXXXXX";
-              int fd = ::mkstemp(tmpp);
-              if (fd >= 0) {
-                ::write(fd, req_s.data(), req_s.size());
-                ::close(fd);
-                std::string shcmd = cmd + " < " + std::string(tmpp);
-                FILE* pipe = ::popen(shcmd.c_str(), "r");
+          // Parse command list
+          std::vector<std::string> cmd_list;
+          {
+            std::size_t start = 0;
+            while (start <= cmds.size()) {
+              auto sep = cmds.find(";;", start);
+              std::string cmd = (sep == std::string::npos) ? cmds.substr(start) : cmds.substr(start, sep - start);
+              while (!cmd.empty() && (cmd.front()==' '||cmd.front()=='\n'||cmd.front()=='\t'||cmd.front()=='\r')) cmd.erase(cmd.begin());
+              while (!cmd.empty() && (cmd.back()==' '||cmd.back()=='\n'||cmd.back()=='\t'||cmd.back()=='\r')) cmd.pop_back();
+              if (!cmd.empty()) cmd_list.push_back(cmd);
+              if (sep == std::string::npos) break;
+              start = sep + 2;
+            }
+          }
+          int signer_timeout_ms = 500;
+          if (const char* tmo = std::getenv("PHX_POOL_ONLY_SIGNER_TIMEOUT_MS")) {
+            try { int v = std::stoi(std::string(tmo)); if (v >= 50 && v <= 10000) signer_timeout_ms = v; } catch (...) {}
+          }
+          // Run signer commands in parallel; proceed once threshold reached.
+          struct SignerJob { pid_t pid = -1; std::string out_path; std::string cmd; bool done=false; };
+          std::vector<SignerJob> jobs;
+          char tmpp[] = "/tmp/phx-signer-req-XXXXXX";
+          int fd = ::mkstemp(tmpp);
+          if (fd >= 0) {
+            ::write(fd, req_s.data(), req_s.size());
+            ::close(fd);
+            for (size_t i = 0; i < cmd_list.size(); ++i) {
+              SignerJob j;
+              j.cmd = cmd_list[i];
+              j.out_path = std::string(tmpp) + ".out." + std::to_string(i);
+              pid_t pid = ::fork();
+              if (pid == 0) {
+                // child: run with timeout
+                std::string to = std::to_string((signer_timeout_ms + 999) / 1000);
+                std::string shcmd = "timeout " + std::to_string(std::max(1, (signer_timeout_ms + 999)/1000)) + "s sh -c " + "'" ;
+                // escape single quotes in cmd
+                std::string esc;
+                for (char ch : cmd_list[i]) { if (ch == '\'') esc += "'\\''"; else esc += ch; }
+                shcmd = "timeout " + std::to_string(std::max(1, (signer_timeout_ms + 999)/1000)) + "s sh -c '" + esc + "' < " + std::string(tmpp) + " > " + j.out_path + " 2>/dev/null";
+                ::execl("/bin/sh", "sh", "-c", shcmd.c_str(), (char*)nullptr);
+                _exit(127);
+              } else if (pid > 0) {
+                j.pid = pid;
+                jobs.push_back(std::move(j));
+              }
+            }
+            // Collect results until threshold met or all done.
+            auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(signer_timeout_ms + 1500);
+            while (std::chrono::steady_clock::now() < deadline) {
+              bool any_running = false;
+              for (auto& job : jobs) {
+                if (job.done || job.pid <= 0) continue;
+                int st = 0;
+                pid_t r = ::waitpid(job.pid, &st, WNOHANG);
+                if (r == 0) { any_running = true; continue; }
+                job.done = true;
+                // read output
                 std::string out;
-                if (pipe) {
-                  char buf[512];
-                  while (fgets(buf, sizeof(buf), pipe)) out += buf;
-                  ::pclose(pipe);
+                {
+                  std::ifstream ifs(job.out_path, std::ios::binary);
+                  if (ifs) out.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
                 }
-                ::unlink(tmpp);
-                // Parse minimal JSON response (ok, verifier_pubkey, signature_hex).
+                ::unlink(job.out_path.c_str());
                 auto find_str = [&](const std::string& key)->std::string{
                   std::string needle = "\"" + key + "\":\"";
-                  auto p = out.find(needle);
-                  if (p == std::string::npos) return {};
-                  p += needle.size();
-                  auto e = out.find('"', p);
+                  auto ppos = out.find(needle);
+                  if (ppos == std::string::npos) return {};
+                  ppos += needle.size();
+                  auto e = out.find('"', ppos);
                   if (e == std::string::npos) return {};
-                  return out.substr(p, e-p);
+                  return out.substr(ppos, e-ppos);
                 };
                 auto find_bool = [&](const std::string& key)->bool{
                   std::string needle = "\"" + key + "\":true";
@@ -3208,9 +3249,16 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                   }
                 }
               }
+              if (sigs.size() >= pop.threshold) break;
+              if (!any_running) break;
+              std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
-            if (sep == std::string::npos) break;
-            start = sep + 2;
+            // Cleanup any remaining children
+            for (auto& job : jobs) {
+              if (!job.done && job.pid > 0) { ::kill(job.pid, SIGTERM); ::waitpid(job.pid, nullptr, 0); ::unlink(job.out_path.c_str()); job.done = true; }
+              else if (job.done) { ::unlink(job.out_path.c_str()); }
+            }
+            ::unlink(tmpp);
           }
         }
       }
