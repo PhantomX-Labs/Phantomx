@@ -1852,6 +1852,28 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       for(const auto& u:utxos){ const bool is_bond = (u.script.size()==66 && u.script[0]==0x02 && (u.script[1]==0x01||u.script[1]==0x02)); if(!is_bond) continue; bool id_match = std::equal(eid.begin(),eid.end(),u.script.begin()+2); if(!id_match){ std::vector<std::uint8_t> pid; if(phantomx::from_hex(entity_id,pid)&&pid.size()==32) id_match = std::equal(pid.begin(),pid.end(),u.script.begin()+2); }
         if(!id_match) continue; phantomx::TxIn in; in.prevout.txid=u.txid; in.prevout.vout=u.vout; in.sequence=0xffffffff; tx.inputs.push_back(in); prev_scripts.push_back(u.script); total_in+=u.amount; bond_amt=u.amount; bond_found=true; break; }
       const std::uint64_t fee=2000, opret=1;
+      if(!bond_found && role == "verifier") {
+        // v7.4 active verifier: bond is P2PK to owner_pubkey_hash (no bond-script marker).
+        auto cur = chainp->get_metadata("pool_registry_v1");
+        phantomx::consensus::PoolRegistryState streg;
+        if (cur.ok() && cur.value().has_value()) {
+          const std::string& js = *cur.value();
+          auto pos = js.find("\"registry\":");
+          if (pos != std::string::npos) { auto sub = js.substr(pos + 11); if (!sub.empty() && sub.back()=='}') sub.pop_back(); auto parsed = phantomx::consensus::pool_registry_from_json(sub); if (parsed.ok()) streg = parsed.value(); }
+          else { auto parsed = phantomx::consensus::pool_registry_from_json(js); if (parsed.ok()) streg = parsed.value(); }
+        }
+        auto ent = phantomx::consensus::pool_registry_find(streg, entity_id);
+        if (ent.has_value() && !ent->owner_pubkey_hash_hex.empty()) {
+          std::vector<std::uint8_t> oh2;
+          if (phantomx::from_hex(ent->owner_pubkey_hash_hex, oh2) && oh2.size()==32) {
+            for(const auto& u:utxos){
+              if (u.script.size()==34 && u.script[0]==0x01 && u.script[1]==0x20 && std::equal(oh2.begin(),oh2.end(),u.script.begin()+2)) {
+                phantomx::TxIn in; in.prevout.txid=u.txid; in.prevout.vout=u.vout; in.sequence=0xffffffff; tx.inputs.push_back(in); prev_scripts.push_back(u.script); total_in+=u.amount; bond_amt=u.amount; bond_found=true; break;
+              }
+            }
+          }
+        }
+      }
       if(!bond_found) {
         // v7.4: verifier bond moved (inactive) => evidence-only blacklist slash (no bond UTXO)
         for(const auto& u:utxos){ if(total_in>=fee+opret) break; bool is_bond=(u.script.size()==66&&u.script[0]==0x02); if(is_bond) continue; phantomx::TxIn in; in.prevout.txid=u.txid; in.prevout.vout=u.vout; in.sequence=0xffffffff; tx.inputs.push_back(in); prev_scripts.push_back(u.script); total_in+=u.amount; }
