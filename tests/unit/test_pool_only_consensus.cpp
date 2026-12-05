@@ -534,3 +534,132 @@ PHX_TEST(pool_only_signer_liveness_threshold) {
   PHX_EXPECT(p2.ok()); if(!p2.ok()) return;
   PHX_EXPECT(!phantomx::consensus::verify_block_attestation(p2.value(), p, p.bits).ok());
 }
+
+PHX_TEST(pool_registry_apply_register_rejects_wrong_verifier_bond) {
+  phantomx::consensus::PoolRegistryState st;
+  phantomx::consensus::PoolTxPayload p;
+  p.op = "register"; p.pool_id = "v1"; p.reward_address = "rphx1qtest"; p.role = "verifier"; p.bond_atoms = 100; p.nonce=1;
+  std::string err;
+  bool ok = phantomx::consensus::apply_pool_tx_payload(st, p, 80, 80, 50000000000ull, 1000, &err);
+  PHX_EXPECT(!ok);
+}
+
+PHX_TEST(pool_registry_apply_register_accepts_exact_verifier_bond_after_bootstrap) {
+  phantomx::consensus::PoolRegistryState st;
+  phantomx::consensus::PoolTxPayload p;
+  p.op = "register"; p.pool_id = "v1"; p.reward_address = "rphx1qtest"; p.role = "verifier"; p.bond_atoms = 1250000000000ull; p.nonce=1;
+  std::string err;
+  bool ok = phantomx::consensus::apply_pool_tx_payload(st, p, 80, 80, 50000000000ull, 1000, &err);
+  PHX_EXPECT(ok);
+  PHX_EXPECT(st.pools.size() == 1);
+  PHX_EXPECT(st.pools[0].role == "verifier");
+  PHX_EXPECT(st.pools[0].bond_atoms == 1250000000000ull);
+}
+
+PHX_TEST(pool_registry_apply_rejects_verifier_register_before_bootstrap_end) {
+  phantomx::consensus::PoolRegistryState st;
+  phantomx::consensus::PoolTxPayload p;
+  p.op = "register"; p.pool_id = "v1"; p.reward_address = "rphx1qtest"; p.role = "verifier"; p.bond_atoms = 1250000000000ull; p.nonce=1;
+  std::string err;
+  bool ok = phantomx::consensus::apply_pool_tx_payload(st, p, 79, 80, 50000000000ull, 1000, &err);
+  PHX_EXPECT(!ok);
+}
+
+PHX_TEST(pool_registry_apply_pool_register_bootstrap_zero_bond) {
+  phantomx::consensus::PoolRegistryState st;
+  phantomx::consensus::PoolTxPayload p;
+  p.op = "register"; p.pool_id = "p1"; p.reward_address = "rphx1qpool"; p.role = "pool"; p.bond_atoms = 0; p.nonce=1;
+  std::string err;
+  bool ok = phantomx::consensus::apply_pool_tx_payload(st, p, 10, 80, 50000000000ull, 1000, &err);
+  PHX_EXPECT(ok);
+  PHX_EXPECT(st.pools[0].role == "pool");
+}
+
+PHX_TEST(pool_registry_apply_pool_register_rejects_wrong_bond_after_bootstrap) {
+  phantomx::consensus::PoolRegistryState st;
+  phantomx::consensus::PoolTxPayload p;
+  p.op = "register"; p.pool_id = "p1"; p.reward_address = "rphx1qpool"; p.role = "pool"; p.bond_atoms = 123; p.nonce=1;
+  std::string err;
+  bool ok = phantomx::consensus::apply_pool_tx_payload(st, p, 80, 80, 50000000000ull, 1000, &err);
+  PHX_EXPECT(!ok);
+}
+
+PHX_TEST(pool_registry_apply_exit_and_slash_status) {
+  phantomx::consensus::PoolRegistryState st;
+  phantomx::consensus::PoolTxPayload reg;
+  reg.op = "register"; reg.pool_id = "p1"; reg.reward_address = "rphx1qpool"; reg.role = "pool"; reg.bond_atoms = 0; reg.nonce=1;
+  std::string err;
+  PHX_EXPECT(phantomx::consensus::apply_pool_tx_payload(st, reg, 10, 80, 50000000000ull, 1000, &err));
+  phantomx::consensus::PoolTxPayload ex; ex.op="exit"; ex.pool_id="p1"; ex.role="pool"; ex.nonce=2;
+  PHX_EXPECT(phantomx::consensus::apply_pool_tx_payload(st, ex, 20, 80, 50000000000ull, 1000, &err));
+  PHX_EXPECT(st.pools[0].status == "exited");
+  PHX_EXPECT(st.pools[0].exit_height == 20);
+}
+
+PHX_TEST(bond_utxo_cannot_be_spent_by_normal_tx) {
+  phantomx::UtxoSet utxos;
+  phantomx::OutPoint op;
+  op.txid = phantomx::Hash256Bytes{};
+  op.txid[0] = 0x42;
+  op.vout = 0;
+  phantomx::UtxoEntry e;
+  e.amount_atoms = 100000000;
+  e.coinbase = false;
+  e.height = 1;
+  e.script_pubkey.assign(66, 0);
+  e.script_pubkey[0] = 0x02;
+  e.script_pubkey[1] = 0x01; // pool
+  for (int i=0;i<32;i++) e.script_pubkey[2+i] = static_cast<std::uint8_t>(i+1);
+  for (int i=0;i<32;i++) e.script_pubkey[34+i] = static_cast<std::uint8_t>(i+9);
+  utxos.add(op, e);
+
+  phantomx::Transaction tx;
+  tx.version = phantomx::kTxVersionV1;
+  tx.kind = phantomx::kTxKindStandard;
+  phantomx::TxIn in;
+  in.prevout = op;
+  in.sequence = 0xffffffff;
+  in.script_sig.assign(96, 0x11); // dummy
+  tx.inputs.push_back(in);
+  phantomx::TxOut out;
+  out.amount_atoms = 99000000;
+  out.script_pubkey = {0x51};
+  tx.outputs.push_back(out);
+
+  auto r = phantomx::validate_transaction(tx, utxos, false, 10, 100);
+  PHX_EXPECT(!r.ok);
+}
+
+PHX_TEST(bond_utxo_can_be_spent_by_withdraw_kind_structurally) {
+  phantomx::UtxoSet utxos;
+  phantomx::OutPoint op;
+  op.txid = phantomx::Hash256Bytes{};
+  op.txid[0] = 0x43;
+  op.vout = 0;
+  phantomx::UtxoEntry e;
+  e.amount_atoms = 100000000;
+  e.coinbase = false;
+  e.height = 1;
+  e.script_pubkey.assign(66, 0);
+  e.script_pubkey[0] = 0x02;
+  e.script_pubkey[1] = 0x01; // pool
+  for (int i=0;i<32;i++) e.script_pubkey[2+i] = static_cast<std::uint8_t>(i+1);
+  for (int i=0;i<32;i++) e.script_pubkey[34+i] = static_cast<std::uint8_t>(i+9);
+  utxos.add(op, e);
+
+  phantomx::Transaction tx;
+  tx.version = phantomx::kTxVersionV1;
+  tx.kind = phantomx::kTxKindPoolWithdraw;
+  phantomx::TxIn in;
+  in.prevout = op;
+  in.sequence = 0xffffffff;
+  tx.inputs.push_back(in);
+  phantomx::TxOut out;
+  out.amount_atoms = 99000000;
+  out.script_pubkey = {0x51};
+  tx.outputs.push_back(out);
+
+  auto r = phantomx::validate_transaction(tx, utxos, false, 10, 100);
+  // structural pass at validation layer (consensus layer enforces exit+unbonding)
+  PHX_EXPECT(r.ok);
+}
