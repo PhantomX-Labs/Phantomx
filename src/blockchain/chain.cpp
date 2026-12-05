@@ -277,6 +277,16 @@ Result<void> ChainDatabase::rebuild_pool_registry_cache() {
         utxo_scripts[tid_hex + ":" + std::to_string(oi)] = tx.outputs[oi].script_pubkey;
       }
     }
+    // v7.2 incentive pool release (deterministic accounting)
+    std::uint64_t inc_rate_ppm_blk = (network_ == Network::kRegtest) ? 10000ull : ((network_ == Network::kTestnet) ? 1ull : 6ull);
+    const std::uint64_t bootstrap_end_inc = (network_ == Network::kRegtest) ? 80ull : 8000ull;
+    std::uint64_t inc_release_blk = 0;
+    if (blk.header.height >= bootstrap_end_inc) {
+      inc_release_blk = (inc_bal / 1000000ull) * inc_rate_ppm_blk + ((inc_bal % 1000000ull) * inc_rate_ppm_blk) / 1000000ull;
+      if (inc_release_blk > inc_bal) inc_release_blk = inc_bal;
+      inc_bal -= inc_release_blk;
+    }
+    if (h == maxh) (void)set_metadata("incentive_pool_release_atoms", std::to_string(inc_release_blk));
   }
   std::string src_hash;
   {
@@ -1511,13 +1521,19 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
         }
       }
     }
-    // v7.2 incentive pool release (deterministic accounting). Actual coinbase-output enforcement is
-    // activated with v7.2 reward-mode switch; balance is tracked now so release cannot be burned.
+    // v7.2 incentive pool release (deterministic accounting). Release is debited from pool balance
+    // at/after bootstrap_end; credit to bootstrap-seat reward recipient is wired with v7.3 reward mode.
     // release = floor(inc_bal * rate_ppm / 1_000_000). Rate by network (regtest uses 10000 for tests).
     std::uint64_t inc_rate_ppm = (network_ == Network::kRegtest) ? 10000ull : ((network_ == Network::kTestnet) ? 1ull : 6ull);
-    const std::uint64_t inc_release = (inc_bal / 1000000ull) * inc_rate_ppm + ((inc_bal % 1000000ull) * inc_rate_ppm) / 1000000ull;
-    (void)inc_release; // TODO: debit+enforce on coinbase when v7.2 reward mode active
+    const std::uint64_t bootstrap_end_inc = (network_ == Network::kRegtest) ? 80ull : 8000ull;
+    std::uint64_t inc_release = 0;
+    if (block.header.height >= bootstrap_end_inc) {
+      inc_release = (inc_bal / 1000000ull) * inc_rate_ppm + ((inc_bal % 1000000ull) * inc_rate_ppm) / 1000000ull;
+      if (inc_release > inc_bal) inc_release = inc_bal;
+      inc_bal -= inc_release;
+    }
     (void)set_metadata("incentive_pool_balance_atoms", std::to_string(inc_bal));
+    (void)set_metadata("incentive_pool_release_atoms", std::to_string(inc_release));
     // always update source height/hash
     std::string src_hash = to_hex(std::span<const std::uint8_t>(hash.data(), 32));
     const auto reg = consensus::pool_registry_to_json(st);

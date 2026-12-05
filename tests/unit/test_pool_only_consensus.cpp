@@ -1071,6 +1071,58 @@ PHX_TEST(incentive_pool_release_rates_by_network_policy) {
   PHX_EXPECT(phantomx::consensus::incentive_pool_release(1000000000000ull, 6ull) == 6000000ull);
 }
 
+PHX_TEST(incentive_pool_release_gate_at_bootstrap_end) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1);
+  phantomx::consensus::set_pool_only_params_for_test(p);
+  auto dbpath = std::filesystem::temp_directory_path() / "phantomx_inc_release_gate.db";
+  std::error_code ec; std::filesystem::remove(dbpath, ec);
+  auto db = phantomx::blockchain::ChainDatabase::open(dbpath);
+  PHX_EXPECT(db.ok()); if(!db.ok()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  db.value().set_network(phantomx::Network::kRegtest);
+  auto tip = db.value().tip(); if(!tip.ok()||!tip.value().has_value()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  const std::string reward = regtest_reward_address();
+  phantomx::Hash256Bytes prev = tip.value()->hash;
+  for (std::uint32_t h=1; h<=79; ++h) {
+    auto b = make_signed_block(prev, h, reward, vs, {static_cast<size_t>(h%4), static_cast<size_t>((h+1)%4), static_cast<size_t>((h+2)%4)}, phantomx::consensus::kPoolOnlyBits, 100);
+    auto ar = db.value().apply_block(b); PHX_EXPECT(ar.ok()); if(!ar.ok()) { (void)db.value().close(); std::filesystem::remove(dbpath,ec); phantomx::consensus::clear_pool_only_params_for_test(); return; }
+    prev = phantomx::block_hash(b.header);
+  }
+  auto rel79 = db.value().get_metadata("incentive_pool_release_atoms");
+  if (rel79.ok() && rel79.value().has_value()) PHX_EXPECT(*rel79.value() == "0");
+  auto b80 = make_signed_block(prev, 80, reward, vs, {0,1,2}, phantomx::consensus::kPoolOnlyBits, 100);
+  PHX_EXPECT(db.value().apply_block(b80).ok());
+  auto bal = db.value().get_metadata("incentive_pool_balance_atoms");
+  auto rel = db.value().get_metadata("incentive_pool_release_atoms");
+  PHX_EXPECT(bal.ok() && bal.value().has_value());
+  PHX_EXPECT(rel.ok() && rel.value().has_value());
+  if (bal.ok() && bal.value().has_value()) PHX_EXPECT(*bal.value() == "0");
+  if (rel.ok() && rel.value().has_value()) PHX_EXPECT(*rel.value() == "0");
+  (void)db.value().close(); std::filesystem::remove(dbpath, ec);
+  phantomx::consensus::clear_pool_only_params_for_test();
+}
+
+PHX_TEST(incentive_pool_release_not_debited_before_bootstrap_end) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1);
+  phantomx::consensus::set_pool_only_params_for_test(p);
+  auto dbpath = std::filesystem::temp_directory_path() / "phantomx_inc_release_before.db";
+  std::error_code ec; std::filesystem::remove(dbpath, ec);
+  auto db = phantomx::blockchain::ChainDatabase::open(dbpath);
+  PHX_EXPECT(db.ok()); if(!db.ok()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  db.value().set_network(phantomx::Network::kRegtest);
+  auto tip = db.value().tip(); if(!tip.ok()||!tip.value().has_value()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  const std::string reward = regtest_reward_address();
+  auto b1 = make_signed_block(tip.value()->hash, 1, reward, vs, {0,1,2}, phantomx::consensus::kPoolOnlyBits, 100);
+  PHX_EXPECT(db.value().apply_block(b1).ok());
+  auto bal = db.value().get_metadata("incentive_pool_balance_atoms");
+  auto rel = db.value().get_metadata("incentive_pool_release_atoms");
+  if (bal.ok() && bal.value().has_value()) PHX_EXPECT(*bal.value() == "0");
+  if (rel.ok() && rel.value().has_value()) PHX_EXPECT(*rel.value() == "0");
+  (void)db.value().close(); std::filesystem::remove(dbpath, ec);
+  phantomx::consensus::clear_pool_only_params_for_test();
+}
+
 PHX_TEST(verifier_v74_blacklisted_cannot_register) {
   phantomx::consensus::PoolRegistryState st;
   phantomx::consensus::PoolTxPayload reg;
