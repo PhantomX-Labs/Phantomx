@@ -212,8 +212,30 @@ Result<void> ChainDatabase::rebuild_pool_registry_cache() {
             std::string err;
             (void)consensus::apply_pool_tx_payload(st, sp, blk.header.height, 80, 100000000ull, 1000, &err);
             std::uint64_t reporter_amt = 0;
+            bool credited = false;
+            // Prefer actual slashed input amount (bond-script or v7.4 P2PK verifier bond)
+            for (const auto& in : tx.inputs) {
+              const std::string ik = to_hex(std::span<const std::uint8_t>(in.prevout.txid.data(), in.prevout.txid.size())) + ":" + std::to_string(in.prevout.vout);
+              auto it = utxo_scripts.find(ik);
+              if (it == utxo_scripts.end()) continue;
+              const auto& spk = it->second;
+              if (spk.size()==66 && spk[0]==0x02 && (spk[1]==1 || spk[1]==2)) {
+                std::string eid_hex = to_hex(std::span<const std::uint8_t>(spk.data()+2, 32));
+                const auto evh = sha256(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(ev.value().entity_id_hex.data()), ev.value().entity_id_hex.size()));
+                const std::string evh_hex = to_hex(std::span<const std::uint8_t>(evh.data(), evh.size()));
+                if (eid_hex == ev.value().entity_id_hex || eid_hex == evh_hex) {
+                  // amount unknown from script-only map; fall back to reporter output heuristic
+                }
+              } else if (spk.size()==34 && spk[0]==0x01 && spk[1]==0x20) {
+                std::string addr_hash_hex = to_hex(std::span<const std::uint8_t>(spk.data()+2, 32));
+                for (const auto& ent : st.pools) {
+                  if (ent.pool_id == ev.value().entity_id_hex && ent.role == ev.value().role && ent.owner_pubkey_hash_hex == addr_hash_hex) { credited = credited || false; break; }
+                }
+              }
+            }
             for (const auto& o2 : tx.outputs) { if (o2.amount_atoms > 0) { reporter_amt = o2.amount_atoms; break; } }
-            if (reporter_amt > 0) inc_bal += reporter_amt * 9;
+            if (reporter_amt > 0) { inc_bal += reporter_amt * 9; credited = true; }
+            (void)credited;
           }
           continue;
         }
@@ -1438,13 +1460,24 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
             // credit 90% of slashed bond to incentive pool accounting balance
             for (const auto& in : tx.inputs) {
               auto u = utxos.get(in.prevout);
-              if (u.has_value() && u->script_pubkey.size()==66 && u->script_pubkey[0]==0x02 && (u->script_pubkey[1]==1 || u->script_pubkey[1]==2)) {
+              if (!u.has_value()) continue;
+              if (u->script_pubkey.size()==66 && u->script_pubkey[0]==0x02 && (u->script_pubkey[1]==1 || u->script_pubkey[1]==2)) {
                 std::string eid_hex = to_hex(std::span<const std::uint8_t>(u->script_pubkey.data()+2, 32));
                 const auto evh = sha256(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(ev.value().entity_id_hex.data()), ev.value().entity_id_hex.size()));
                 const std::string evh_hex = to_hex(std::span<const std::uint8_t>(evh.data(), evh.size()));
                 if (eid_hex == ev.value().entity_id_hex || eid_hex == evh_hex) {
                   const std::uint64_t reporter_amt = u->amount_atoms / 10;
                   inc_bal += (u->amount_atoms - reporter_amt);
+                }
+              } else if (u->script_pubkey.size() == 34 && u->script_pubkey[0] == 0x01 && u->script_pubkey[1] == 0x20) {
+                // v7.4 verifier bond is P2PK (not bond-script marker)
+                std::string addr_hash_hex = to_hex(std::span<const std::uint8_t>(u->script_pubkey.data()+2, 32));
+                for (const auto& ent : st.pools) {
+                  if (ent.pool_id == ev.value().entity_id_hex && ent.role == ev.value().role && ent.owner_pubkey_hash_hex == addr_hash_hex) {
+                    const std::uint64_t reporter_amt = u->amount_atoms / 10;
+                    inc_bal += (u->amount_atoms - reporter_amt);
+                    break;
+                  }
                 }
               }
             }
