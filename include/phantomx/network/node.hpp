@@ -42,6 +42,7 @@ struct NetworkConfig {
   std::uint32_t reconnect_interval_ms = 500;
   std::size_t max_message_size = kMaxMessageSize;
   std::uint32_t rate_limit_per_sec = 500;
+  std::uint32_t ban_duration_sec = 86400;  // 24h default; temporary ban for misbehaving peers
   std::vector<NetAddress> seed_peers;
   bool discover_peers = true;  // Dial addresses learned via ADDR messages.
   std::size_t max_discovery_dials_per_tick = 4;
@@ -95,6 +96,12 @@ class P2PNode {
   [[nodiscard]] double average_latency_ms() const;  // -1 if no peers measured
   [[nodiscard]] std::uint64_t relay_message_count() const;
   [[nodiscard]] bool is_banned(const std::string& host, std::uint16_t port) const;
+  struct BanEntry {
+    std::string address;
+    std::int64_t until_unix = 0;
+    std::string reason;
+  };
+  [[nodiscard]] std::vector<BanEntry> list_banned() const;
 
  private:
   struct PeerConn;
@@ -137,7 +144,12 @@ class P2PNode {
   std::thread accept_thread_;
   std::thread maintenance_thread_;
   std::unordered_map<std::uint64_t, PeerPtr> peers_;
-  std::unordered_map<std::string, std::chrono::steady_clock::time_point> banned_;
+  struct BanInfo {
+    std::chrono::steady_clock::time_point until{};
+    std::chrono::system_clock::time_point until_wall{};
+    std::string reason;
+  };
+  std::unordered_map<std::string, BanInfo> banned_;
   std::unordered_map<std::string, std::chrono::steady_clock::time_point> discovery_last_attempt_;
   std::unordered_set<std::string> known_addr_keys_;
   std::vector<NetAddress> known_addrs_;

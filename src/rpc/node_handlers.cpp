@@ -1559,13 +1559,32 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       json_object_set_new(o, "id", json_integer(static_cast<json_int_t>(pi.id)));
       json_object_set_new(o, "host", json_string(pi.host.c_str()));
       json_object_set_new(o, "port", json_integer(pi.port));
+      json_object_set_new(o, "listen_port", json_integer(pi.listen_port));
       json_object_set_new(o, "inbound", json_boolean(pi.inbound));
       json_object_set_new(o, "state", json_integer(static_cast<int>(pi.state)));
+      json_object_set_new(o, "score", json_integer(pi.score.score));
+      json_object_set_new(o, "invalid_messages", json_integer(static_cast<json_int_t>(pi.score.invalid_messages)));
+      json_object_set_new(o, "banned", json_boolean(pi.state == network::PeerState::kBanned));
       json_array_append_new(arr, o);
     }
     char* text = json_dumps(arr, JSON_COMPACT);
     std::string out = text ? text : "[]"; if (text) free(text); json_decref(arr);
     return ok(req.id, {{"peers_json", out}, {"count", std::to_string(peers.size())}});
+  });
+  server.register_method("listbanned", [p2p](const RpcRequest& req) {
+    if (!p2p) return ok(req.id, {{"banned_json", "[]"}, {"status", "p2p_disabled"}});
+    auto banned = p2p->list_banned();
+    json_t* arr = json_array();
+    for (const auto& b : banned) {
+      json_t* o = json_object();
+      json_object_set_new(o, "address", json_string(b.address.c_str()));
+      json_object_set_new(o, "banned_until_unix", json_integer(static_cast<json_int_t>(b.until_unix)));
+      json_object_set_new(o, "reason", json_string(b.reason.c_str()));
+      json_array_append_new(arr, o);
+    }
+    char* text = json_dumps(arr, JSON_COMPACT);
+    std::string out = text ? text : "[]"; if (text) free(text); json_decref(arr);
+    return ok(req.id, {{"banned_json", out}, {"count", std::to_string(banned.size())}});
   });
   server.register_method("getconnectioncount", [chainp, mempoolp, poolp, aggp, p2p](const RpcRequest& req) { return ok(req.id, {{"count", p2p ? std::to_string(p2p->peer_count()) : "0"}}); });
 

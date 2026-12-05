@@ -517,26 +517,73 @@ void P2PNode::handle_message(PeerPtr peer, const Message& msg) {
         }
       }
       const auto h = block_hash(blk.value().header);
+      const auto hhex = to_hex(std::span<const std::uint8_t>(h.data(), h.size()));
+      const auto peer_desc = peer->info.host + ":" + std::to_string(peer->info.listen_port != 0 ? peer->info.listen_port : peer->info.port);
+      std::clog << "{\"event\":\"p2p_block_received\",\"peer_id\":" << peer->id
+                << ",\"peer\":\"" << peer_desc << "\""
+                << ",\"hash\":\"" << hhex << "\""
+                << ",\"height\":" << blk.value().header.height
+                << ",\"bft\":" << (is_bft_block ? "true" : "false") << "}" << std::endl;
       if (!seen_or_mark(h)) { score_peer(peer, kScoreGoodMessage); return; }
 
       bool block_ok = false;
       if (is_bft_block) {
         auto r = chain_->write_block(blk.value());
         block_ok = r.ok();
-        if (!block_ok) score_peer(peer, kScoreInvalidMessage, true, false, false);
+        if (!block_ok) {
+          std::clog << "{\"event\":\"p2p_block_rejected\",\"peer_id\":" << peer->id
+                    << ",\"peer\":\"" << peer_desc << "\""
+                    << ",\"hash\":\"" << hhex << "\""
+                    << ",\"height\":" << blk.value().header.height
+                    << ",\"reason\":\"" << r.error().to_string() << "\"}" << std::endl;
+          score_peer(peer, kScoreInvalidMessage, true, false, false);
+          // Consensus-invalid block is a serious fault: force ban threshold so positive score cannot shield abuse.
+          peer->info.score.score = std::min(peer->info.score.score, kBanScore);
+        }
       } else {
         auto rr = chain_->consider_block_for_reorg(blk.value());
         if (!rr.ok()) {
           const auto required = chain_->resync_required();
           if (required.ok() && required.value() && mempool_) mempool_->clear();
+          const auto reason = rr.error().to_string();
+          std::clog << "{\"event\":\"p2p_block_rejected\",\"peer_id\":" << peer->id
+                    << ",\"peer\":\"" << peer_desc << "\""
+                    << ",\"hash\":\"" << hhex << "\""
+                    << ",\"height\":" << blk.value().header.height
+                    << ",\"reason\":\"" << reason << "\"}" << std::endl;
           // Invalid block: penalize. Orphan/fork stored as non-better is ok (rr would be ok).
           if (rr.error().code() == ErrorCode::kInvalidArgument || rr.error().code() == ErrorCode::kParseError) {
             score_peer(peer, kScoreInvalidMessage, true, false, false);
+            // Consensus-invalid block is a serious fault: force ban threshold so positive score cannot shield abuse.
+            peer->info.score.score = std::min(peer->info.score.score, kBanScore);
           }
           block_ok = false;
         } else {
           block_ok = true;
-          if (rr.value().reorged && mempool_) {
+          // Block was stored but not connected (not-better / orphan / fork). Still validate consensus
+          // structure so we reject and penalize invalid blocks that fork-choice did not apply.
+          if (rr.value().connected.empty() && !rr.value().reason.empty()) {
+            auto sv = chain_->validate_block_structure(blk.value());
+            if (!sv.ok()) {
+              const auto reason = sv.error().to_string();
+              std::clog << "{\"event\":\"p2p_block_rejected\",\"peer_id\":" << peer->id
+                        << ",\"peer\":\"" << peer_desc << "\""
+                        << ",\"hash\":\"" << hhex << "\""
+                        << ",\"height\":" << blk.value().header.height
+                        << ",\"reason\":\"" << reason << "\"}" << std::endl;
+              if (sv.error().code() == ErrorCode::kInvalidArgument || sv.error().code() == ErrorCode::kParseError) {
+                score_peer(peer, kScoreInvalidMessage, true, false, false);
+                peer->info.score.score = std::min(peer->info.score.score, kBanScore);
+              }
+              block_ok = false;
+            } else {
+              std::clog << "{\"event\":\"p2p_block_stored\",\"peer_id\":" << peer->id
+                        << ",\"hash\":\"" << hhex << "\""
+                        << ",\"height\":" << blk.value().header.height
+                        << ",\"reason\":\"" << rr.value().reason << "\"}" << std::endl;
+            }
+          }
+          if (block_ok && rr.value().reorged && mempool_) {
             // RC2 mempool reconciliation: remove txs in connected blocks, re-add txs from disconnected blocks.
             for (const auto& ch : rr.value().connected) {
               auto cb = chain_->read_block(ch);
@@ -929,14 +976,24 @@ void P2PNode::score_peer(PeerPtr peer, int delta, bool invalid, bool timeout, bo
   if (spam) peer->info.score.spam_events++;
 }
 
-void P2PNode::maybe_ban(PeerPtr peer, std::string_view /*reason*/) {
+void P2PNode::maybe_ban(PeerPtr peer, std::string_view reason) {
   peer->info.state = PeerState::kBanned;
   std::scoped_lock lock(mu_);
   // Never ban by host alone: all regtest validators share 127.0.0.1. Ban the
   // authenticated listen port (learned from hello) so a new inbound ephemeral
   // source port cannot evade the ban.
   const auto key_port = peer->info.listen_port != 0 ? peer->info.listen_port : peer->info.port;
-  banned_[addr_key(peer->info.host, key_port)] = std::chrono::steady_clock::now() + std::chrono::minutes(10);
+  const auto dur = std::chrono::seconds(config_.ban_duration_sec);
+  BanInfo bi;
+  bi.until = std::chrono::steady_clock::now() + dur;
+  bi.until_wall = std::chrono::system_clock::now() + dur;
+  bi.reason = std::string(reason);
+  const auto key = addr_key(peer->info.host, key_port);
+  banned_[key] = bi;
+  std::clog << "{\"event\":\"p2p_peer_banned\",\"peer\":" << peer->id
+            << ",\"addr\":\"" << key << "\""
+            << ",\"reason\":\"" << bi.reason << "\""
+            << ",\"duration_sec\":" << config_.ban_duration_sec << "}" << std::endl;
 }
 
 bool P2PNode::check_rate_limit(PeerPtr peer) {
@@ -977,8 +1034,23 @@ bool P2PNode::is_banned(const std::string& host, std::uint16_t port) const {
   std::scoped_lock lock(mu_);
   auto it = banned_.find(addr_key(host, port));
   if (it == banned_.end()) return false;
-  if (std::chrono::steady_clock::now() > it->second) return false;
+  if (std::chrono::steady_clock::now() > it->second.until) return false;
   return true;
+}
+
+std::vector<P2PNode::BanEntry> P2PNode::list_banned() const {
+  std::scoped_lock lock(mu_);
+  std::vector<BanEntry> out;
+  const auto now = std::chrono::steady_clock::now();
+  for (const auto& [k, v] : banned_) {
+    if (now > v.until) continue;
+    BanEntry e;
+    e.address = k;
+    e.until_unix = std::chrono::duration_cast<std::chrono::seconds>(v.until_wall.time_since_epoch()).count();
+    e.reason = v.reason;
+    out.push_back(std::move(e));
+  }
+  return out;
 }
 
 std::vector<PeerInfo> P2PNode::peers() const {

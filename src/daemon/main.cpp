@@ -706,8 +706,12 @@ int main(int argc, char* argv[]) {
     seeds = std::move(filtered);
   }
   p2p_network.seed_peers = std::move(seeds);
+  if (const char* v = std::getenv("PHX_P2P_BAN_DURATION_SEC")) {
+    try { p2p_network.ban_duration_sec = static_cast<std::uint32_t>(std::stoul(v)); } catch (...) {}
+  }
   logger.info("p2p_seed_peers", {{"source", seed_source},
-                                 {"count", std::to_string(p2p_network.seed_peers.size())}});
+                                 {"count", std::to_string(p2p_network.seed_peers.size())},
+                                 {"ban_duration_sec", std::to_string(p2p_network.ban_duration_sec)}});
   // Wire canonical network identity into P2P. Previously these stayed at
   // NetworkConfig defaults (regtest magic 0x52505801, zero genesis) for every
   // network, which made the handshake identity gate vacuous and allowed
