@@ -364,6 +364,7 @@ std::string pool_registry_to_json(const PoolRegistryState& st) {
     json_object_set_new(o, "owner_pubkey_hash_hex", json_string(p.owner_pubkey_hash_hex.c_str()));
     json_object_set_new(o, "bond_txid_hex", json_string(p.bond_txid_hex.c_str()));
     json_object_set_new(o, "bond_vout", json_integer(static_cast<json_int_t>(p.bond_vout)));
+    json_object_set_new(o, "role", json_string(p.role.c_str()));
     json_array_append_new(arr, o);
   }
   json_object_set_new(root, "pools", arr);
@@ -391,6 +392,7 @@ Result<PoolRegistryState> pool_registry_from_json(std::string_view json_text) {
       e.bond_atoms = gi("bond_atoms"); e.status = gs("status"); e.registered_height = gi("registered_height");
       e.updated_height = gi("updated_height"); e.exit_height = gi("exit_height"); e.bond_paid_height = gi("bond_paid_height");
       e.owner_pubkey_hash_hex = gs("owner_pubkey_hash_hex"); e.bond_txid_hex = gs("bond_txid_hex"); e.bond_vout = static_cast<std::uint32_t>(gi("bond_vout"));
+      e.role = gs("role"); if (e.role.empty()) e.role = "pool";
       if (!e.pool_id.empty()) st.pools.push_back(std::move(e));
     }
   }
@@ -420,7 +422,7 @@ bool pool_is_bond_eligible(const PoolRegistryEntry& e, std::uint64_t height, std
 
 std::string encode_pool_tx_payload(const PoolTxPayload& p) {
   std::ostringstream os;
-  os << "PHXPOOL1|" << p.op << "|" << p.pool_id << "|" << p.reward_address << "|" << p.endpoint << "|" << p.name << "|" << p.bond_atoms << "|" << p.nonce;
+  os << "PHXPOOL1|" << p.op << "|" << p.pool_id << "|" << p.reward_address << "|" << p.endpoint << "|" << p.name << "|" << p.bond_atoms << "|" << p.nonce << "|" << p.role << "|" << p.owner_pubkey_hash_hex;
   return os.str();
 }
 
@@ -430,23 +432,37 @@ Result<PoolTxPayload> decode_pool_tx_payload(std::string_view s) {
   PoolTxPayload p;
   p.op = parts[1]; p.pool_id = parts[2]; p.reward_address = parts[3]; p.endpoint = parts[4]; p.name = parts[5];
   try { p.bond_atoms = std::stoull(parts[6]); p.nonce = std::stoull(parts[7]); } catch (...) { return MakeError(ErrorCode::kInvalidArgument, "bad pool tx payload numeric"); }
+  if (parts.size() >= 9 && !parts[8].empty()) p.role = parts[8];
+  if (parts.size() >= 10) p.owner_pubkey_hash_hex = parts[9];
   return p;
 }
 
 bool apply_pool_tx_payload(PoolRegistryState& st, const PoolTxPayload& p, std::uint64_t height, std::uint64_t bootstrap_end_height, std::uint64_t pool_bond_atoms, std::uint64_t /*grace_blocks*/, std::string* err) {
   auto seterr=[&](const char* m){ if(err) *err=m; return false; };
   if (p.pool_id.empty()) return seterr("pool_id required");
+  const std::string role = (p.role == "verifier") ? "verifier" : "pool";
   if (p.op == "register") {
     if (p.reward_address.empty()) return seterr("reward_address required");
-    if (pool_registry_find(st, p.pool_id).has_value()) return seterr("pool already registered");
-    PoolRegistryEntry e; e.pool_id=p.pool_id; e.reward_address=p.reward_address; e.endpoint=p.endpoint; e.name=p.name; e.bond_atoms=p.bond_atoms; e.status="active"; e.registered_height=height; e.updated_height=height; e.bond_paid_height = p.bond_atoms>0?height:0;
-    // pre-8000 bond 0 allowed; post bootstrap_end requires bond>=pool_bond_atoms (or will be ineligible until topup - but registration itself is allowed)
-    (void)bootstrap_end_height; (void)pool_bond_atoms;
+    if (pool_registry_find(st, p.pool_id).has_value()) return seterr("entity already registered");
+    if (role == "verifier") {
+      if (height < bootstrap_end_height) return seterr("verifier registration not open before bootstrap end");
+      const std::uint64_t required_verifier = 1250000000000ull; // 12,500 PHX
+      if (p.bond_atoms != required_verifier) return seterr("verifier bond must be exact 12500 PHX");
+    } else {
+      const std::uint64_t required_pool = (height >= bootstrap_end_height) ? pool_bond_atoms : 0ull;
+      if (required_pool == 0) {
+        // bootstrap: bond 0 allowed
+      } else {
+        // allow registration with 0 but ineligible until topup; if bond provided must be exact required
+        if (p.bond_atoms != 0 && p.bond_atoms != required_pool) return seterr("pool bond must be 0 or exact required amount");
+      }
+    }
+    PoolRegistryEntry e; e.pool_id=p.pool_id; e.reward_address=p.reward_address; e.endpoint=p.endpoint; e.name=p.name; e.bond_atoms=p.bond_atoms; e.status="active"; e.registered_height=height; e.updated_height=height; e.bond_paid_height = p.bond_atoms>0?height:0; e.role=role; e.owner_pubkey_hash_hex=p.owner_pubkey_hash_hex;
     st.pools.push_back(std::move(e));
     return true;
   }
-  auto it = std::find_if(st.pools.begin(), st.pools.end(), [&](const PoolRegistryEntry& e){ return e.pool_id == p.pool_id; });
-  if (it == st.pools.end()) return seterr("pool not found");
+  auto it = std::find_if(st.pools.begin(), st.pools.end(), [&](const PoolRegistryEntry& e){ return e.pool_id == p.pool_id && e.role == role; });
+  if (it == st.pools.end()) return seterr("entity not found");
   if (p.op == "update") {
     if (it->status != "active") return seterr("pool not active");
     if (!p.reward_address.empty()) it->reward_address = p.reward_address;

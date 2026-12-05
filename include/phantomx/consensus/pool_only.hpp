@@ -76,7 +76,7 @@ sign_block_attestation_with_test_signers(const BlockAttestationCommitment& c, st
 
 // --- Pool registry (v7, chain-state backed) ---
 struct PoolRegistryEntry {
-  std::string pool_id;          // pool pubkey hex (Ed25519) / entity id
+  std::string pool_id;          // entity id (pubkey hex Ed25519)
   std::string reward_address;
   std::string endpoint;
   std::string name;
@@ -89,6 +89,7 @@ struct PoolRegistryEntry {
   std::string owner_pubkey_hash_hex; // v7.2 bond owner
   std::string bond_txid_hex;         // txid of bond output
   std::uint32_t bond_vout = 0;
+  std::string role = "pool";         // pool|verifier
 };
 
 struct PoolRegistryState {
@@ -103,13 +104,15 @@ struct PoolRegistryState {
 
 // Pool tx payload (carried in OP_RETURN data). Format: "PHXPOOL1|op|pool_id|reward_address|endpoint|name|bond_atoms|nonce"
 struct PoolTxPayload {
-  std::string op; // register|update|exit|topup
+  std::string op; // register|update|exit|topup|slash
   std::string pool_id;
   std::string reward_address;
   std::string endpoint;
   std::string name;
   std::uint64_t bond_atoms = 0;
   std::uint64_t nonce = 0;
+  std::string role = "pool"; // pool|verifier
+  std::string owner_pubkey_hash_hex;
 };
 
 [[nodiscard]] std::string encode_pool_tx_payload(const PoolTxPayload& p);

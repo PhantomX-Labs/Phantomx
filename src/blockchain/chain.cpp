@@ -818,15 +818,13 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
       if (ent->status != "exited") return MakeError(ErrorCode::kInvalidArgument, "withdraw: pool not exited");
       const std::uint64_t unbonding_blocks = 200; // regtest TODO chainparams
       if (block.header.height < ent->exit_height + unbonding_blocks) return MakeError(ErrorCode::kInvalidArgument, "withdraw: unbonding period not elapsed");
-      // ensure tx spends a bond output referencing this entity
+      // ensure tx spends a bond output referencing this entity (pool or verifier)
       bool spends_bond=false;
       for (const auto& in : tx.inputs) {
         auto u = utxos.get(in.prevout);
-        if (u.has_value() && u->script_pubkey.size()==66 && u->script_pubkey[0]==0x02 && u->script_pubkey[1]==1) {
-          // entity_id is bytes 2..34
+        if (u.has_value() && u->script_pubkey.size()==66 && u->script_pubkey[0]==0x02 && (u->script_pubkey[1]==1 || u->script_pubkey[1]==2)) {
           std::string eid_hex = to_hex(std::span<const std::uint8_t>(u->script_pubkey.data()+2, 32));
-          // Allow match by full pool_id or by hex
-          if (eid_hex == pool_id || pool_id == eid_hex) spends_bond=true;
+          if (eid_hex == pool_id) spends_bond=true;
         }
       }
       if (!spends_bond) return MakeError(ErrorCode::kInvalidArgument, "withdraw: no matching bond UTXO spent");
@@ -1021,15 +1019,13 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
       if (ent->status != "exited") return MakeError(ErrorCode::kInvalidArgument, "withdraw: pool not exited");
       const std::uint64_t unbonding_blocks = 200; // regtest TODO chainparams
       if (block.header.height < ent->exit_height + unbonding_blocks) return MakeError(ErrorCode::kInvalidArgument, "withdraw: unbonding period not elapsed");
-      // ensure tx spends a bond output referencing this entity
+      // ensure tx spends a bond output referencing this entity (pool or verifier)
       bool spends_bond=false;
       for (const auto& in : tx.inputs) {
         auto u = utxos.get(in.prevout);
-        if (u.has_value() && u->script_pubkey.size()==66 && u->script_pubkey[0]==0x02 && u->script_pubkey[1]==1) {
-          // entity_id is bytes 2..34
+        if (u.has_value() && u->script_pubkey.size()==66 && u->script_pubkey[0]==0x02 && (u->script_pubkey[1]==1 || u->script_pubkey[1]==2)) {
           std::string eid_hex = to_hex(std::span<const std::uint8_t>(u->script_pubkey.data()+2, 32));
-          // Allow match by full pool_id or by hex
-          if (eid_hex == pool_id || pool_id == eid_hex) spends_bond=true;
+          if (eid_hex == pool_id) spends_bond=true;
         }
       }
       if (!spends_bond) return MakeError(ErrorCode::kInvalidArgument, "withdraw: no matching bond UTXO spent");
