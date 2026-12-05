@@ -1,6 +1,6 @@
 # Testnet Verifier Signers (Pool-only R1)
 
-Status: testnet pool-only **enabled in chainparams** with `activation_height=200000` (PLACEHOLDER — must be set to `current_testnet_height_at_deploy + 60480` before deploy). Mainnet disabled.
+Status: testnet pool-only **DISABLED in chainparams** (regtest focus / testnet ditunda). Planned activation_height placeholder `200000` (must be set to `current_testnet_height_at_deploy + 60480` before deploy). Mainnet disabled.
 
 ## Verifier set (4-of-4, threshold 3-of-4)
 

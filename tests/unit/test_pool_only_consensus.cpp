@@ -466,9 +466,9 @@ PHX_TEST(pool_only_apply_block_end_to_end_self_contained) {
 }
 
 PHX_TEST(pool_only_owner_verifier_params_configured) {
-  // Owner-provided 4 pubkeys. Testnet pool-only enabled at activation height (placeholder; must be deploy_height+60480).
+  // Owner-provided 4 pubkeys. Testnet DITUNDA (regtest focus): disabled until owner approves.
   const auto tp = phantomx::consensus::pool_only_params(phantomx::Network::kTestnet);
-  PHX_EXPECT(tp.enabled);
+  PHX_EXPECT(!tp.enabled);
   PHX_EXPECT(tp.activation_height == 200000);
   std::size_t set_count = 0;
   for (bool b : tp.verifier_pubkey_set) if (b) ++set_count;

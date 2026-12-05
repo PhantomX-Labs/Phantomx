@@ -132,14 +132,15 @@ PoolOnlyParams pool_only_params(Network network) {
       }
     }
   } else if (network == Network::kTestnet) {
-    // Enabled for testnet; activation_height MUST be (testnet_height_at_deploy + 60480) (~7 days).
-    // 24000 was too close/likely passed; raised to 200000 as safe placeholder until live height is confirmed.
-    // TODO(owner): set to current_testnet_height_at_deploy + 60480 before deploy.
-    p.enabled = true;
+    // DITUNDA (panduan regtest-only): keep disabled until owner approves testnet deploy.
+    // Activation_height placeholder must be (testnet_height_at_deploy + 60480) when enabled.
+    p.enabled = false;
     p.activation_height = 200000;
     if (const char* env = std::getenv("PHX_POOL_ONLY_TESTNET_ACTIVATION_HEIGHT")) {
       try {
         const auto h = static_cast<std::uint64_t>(std::stoull(std::string(env)));
+        const char* en = std::getenv("PHX_POOL_ONLY_TESTNET_ENABLED");
+        p.enabled = (en && std::string(en) == "1");
         p.activation_height = h;
       } catch (...) {}
     }
