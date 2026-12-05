@@ -813,9 +813,31 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
       } else {
         if (o0.amount_atoms != required) return MakeError(ErrorCode::kInvalidArgument, "register bond amount mismatch");
       }
-      // payload must exist
+      // payload must exist and match bond output identity
       bool has_payload=false;
-      for (const auto& out : tx.outputs) { auto p = extract_pool_payload_from_script(out.script_pubkey); if (p.has_value()) { has_payload=true; break; } }
+      for (const auto& out : tx.outputs) {
+        auto p = extract_pool_payload_from_script(out.script_pubkey);
+        if (!p.has_value()) continue;
+        auto dec = consensus::decode_pool_tx_payload(*p);
+        if (!dec.ok()) continue;
+        has_payload=true;
+        // bind owner hash (if provided)
+        if (!dec.value().owner_pubkey_hash_hex.empty()) {
+          std::vector<std::uint8_t> oh;
+          if (!from_hex(dec.value().owner_pubkey_hash_hex, oh) || oh.size()!=32) return MakeError(ErrorCode::kInvalidArgument, "register payload owner_pubkey_hash invalid");
+          if (!std::equal(oh.begin(), oh.end(), o0.script_pubkey.begin()+34)) return MakeError(ErrorCode::kInvalidArgument, "register bond owner hash does not match payload");
+        }
+        // bind entity id to pool_id hash
+        const auto eid = sha256(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(dec.value().pool_id.data()), dec.value().pool_id.size()));
+        if (!std::equal(eid.begin(), eid.end(), o0.script_pubkey.begin()+2)) {
+          // also allow direct 32-byte hex pool_id
+          std::vector<std::uint8_t> pid;
+          bool direct=false;
+          if (from_hex(dec.value().pool_id, pid) && pid.size()==32 && std::equal(pid.begin(), pid.end(), o0.script_pubkey.begin()+2)) direct=true;
+          if (!direct) return MakeError(ErrorCode::kInvalidArgument, "register bond entity id does not match payload");
+        }
+        break;
+      }
       if (!has_payload) return MakeError(ErrorCode::kInvalidArgument, "register tx missing PHXPOOL1 payload");
     }
     if (tx.kind == phantomx::kTxKindPoolTopUp) {
@@ -1070,9 +1092,31 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
       } else {
         if (o0.amount_atoms != required) return MakeError(ErrorCode::kInvalidArgument, "register bond amount mismatch");
       }
-      // payload must exist
+      // payload must exist and match bond output identity
       bool has_payload=false;
-      for (const auto& out : tx.outputs) { auto p = extract_pool_payload_from_script(out.script_pubkey); if (p.has_value()) { has_payload=true; break; } }
+      for (const auto& out : tx.outputs) {
+        auto p = extract_pool_payload_from_script(out.script_pubkey);
+        if (!p.has_value()) continue;
+        auto dec = consensus::decode_pool_tx_payload(*p);
+        if (!dec.ok()) continue;
+        has_payload=true;
+        // bind owner hash (if provided)
+        if (!dec.value().owner_pubkey_hash_hex.empty()) {
+          std::vector<std::uint8_t> oh;
+          if (!from_hex(dec.value().owner_pubkey_hash_hex, oh) || oh.size()!=32) return MakeError(ErrorCode::kInvalidArgument, "register payload owner_pubkey_hash invalid");
+          if (!std::equal(oh.begin(), oh.end(), o0.script_pubkey.begin()+34)) return MakeError(ErrorCode::kInvalidArgument, "register bond owner hash does not match payload");
+        }
+        // bind entity id to pool_id hash
+        const auto eid = sha256(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(dec.value().pool_id.data()), dec.value().pool_id.size()));
+        if (!std::equal(eid.begin(), eid.end(), o0.script_pubkey.begin()+2)) {
+          // also allow direct 32-byte hex pool_id
+          std::vector<std::uint8_t> pid;
+          bool direct=false;
+          if (from_hex(dec.value().pool_id, pid) && pid.size()==32 && std::equal(pid.begin(), pid.end(), o0.script_pubkey.begin()+2)) direct=true;
+          if (!direct) return MakeError(ErrorCode::kInvalidArgument, "register bond entity id does not match payload");
+        }
+        break;
+      }
       if (!has_payload) return MakeError(ErrorCode::kInvalidArgument, "register tx missing PHXPOOL1 payload");
     }
     if (tx.kind == phantomx::kTxKindPoolTopUp) {
