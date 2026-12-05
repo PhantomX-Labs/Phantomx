@@ -54,6 +54,7 @@ struct BlockAttestationCommitment {
   std::string certificate_hash_hex;
   std::string evidence_hash_hex;
   std::string snapshot_id_hex;
+  Hash256Bytes worker_contribution_root{}; // merkle root of (worker_id,reward_address,P_live) snapshot
   std::vector<std::pair<std::array<std::uint8_t, 32>, std::array<std::uint8_t, 64>>> signatures; // pubkey,sig
 };
 

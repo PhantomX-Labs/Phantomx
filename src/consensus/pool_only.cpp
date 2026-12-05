@@ -216,6 +216,7 @@ std::vector<std::uint8_t> block_attestation_signing_message(const BlockAttestati
   append_str(out, c.certificate_hash_hex);
   append_str(out, c.evidence_hash_hex);
   append_str(out, c.snapshot_id_hex);
+  append_bytes(out, c.worker_contribution_root);
   append_u32_le(out, bits);
   // active_miners intentionally excluded (decision #5, observability only)
   return out;
@@ -235,7 +236,8 @@ std::string serialize_block_attestation_commitment(const BlockAttestationCommitm
      << "|" << c.epoch
      << "|" << c.certificate_hash_hex
      << "|" << c.evidence_hash_hex
-     << "|" << c.snapshot_id_hex;
+     << "|" << c.snapshot_id_hex
+     << "|" << to_hex32(c.worker_contribution_root);
   os << "|" << c.signatures.size();
   for (const auto& s : c.signatures) {
     os << "|" << to_hex32(s.first) << ":" << to_hex64(s.second);
@@ -267,11 +269,16 @@ Result<BlockAttestationCommitment> parse_block_attestation_commitment(std::strin
   c.certificate_hash_hex = parts[10];
   c.evidence_hash_hex = parts[11];
   c.snapshot_id_hex = parts[12];
+  // New format includes worker_contribution_root at index 13, then sig_count.
+  // Backward compat for old regtest format (no wcr) is intentionally not kept.
+  if (parts.size() < 15) return MakeError(ErrorCode::kInvalidArgument, "bad attestation commitment (missing worker_contribution_root)");
+  auto wcr = parse_hex_fixed<32>(parts[13]); if (!wcr.ok()) return wcr.error();
+  c.worker_contribution_root = wcr.value();
   std::size_t sig_count = 0;
-  try { sig_count = static_cast<std::size_t>(std::stoull(parts[13])); } catch (...) { return MakeError(ErrorCode::kInvalidArgument, "bad sig count"); }
-  if (parts.size() != 14 + sig_count) return MakeError(ErrorCode::kInvalidArgument, "bad attestation signature count");
+  try { sig_count = static_cast<std::size_t>(std::stoull(parts[14])); } catch (...) { return MakeError(ErrorCode::kInvalidArgument, "bad sig count"); }
+  if (parts.size() != 15 + sig_count) return MakeError(ErrorCode::kInvalidArgument, "bad attestation signature count");
   for (std::size_t i = 0; i < sig_count; ++i) {
-    const auto& item = parts[14 + i];
+    const auto& item = parts[15 + i];
     auto colon = item.find(':');
     if (colon == std::string::npos) return MakeError(ErrorCode::kInvalidArgument, "bad signature encoding");
     auto pk = parse_hex_fixed<32>(item.substr(0, colon)); if (!pk.ok()) return pk.error();

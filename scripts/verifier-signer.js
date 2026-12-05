@@ -47,6 +47,8 @@ function encStr(s) { const b = Buffer.from(String(s), 'utf8'); return Buffer.con
 
 function signingMessage(req) {
   // Must match C++ block_attestation_signing_message (pool_only.cpp)
+  const wcr = req.worker_contribution_root ? hexToBuf(req.worker_contribution_root) : Buffer.alloc(32, 0);
+  if (wcr.length !== 32) throw new Error('bad worker_contribution_root length');
   return Buffer.concat([
     encStr('PHXATT1'),
     encStr(String(req.network)),
@@ -62,6 +64,7 @@ function signingMessage(req) {
     encStr(String(req.certificate_hash_hex || '')),
     encStr(String(req.evidence_hash_hex || '')),
     encStr(String(req.snapshot_id_hex || '')),
+    wcr,
     u32le(req.bits),
     // active_miners intentionally excluded (decision #5)
   ]);

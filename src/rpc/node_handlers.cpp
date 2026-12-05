@@ -3112,6 +3112,15 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       c.certificate_hash_hex = (allocation != nullptr && allocation->valid && !allocation->certificate_hash.empty()) ? allocation->certificate_hash : std::string(64, '0');
       c.evidence_hash_hex = g_poi_session_evidence_hash.empty() ? std::string(64, '0') : g_poi_session_evidence_hash;
       c.snapshot_id_hex = std::string(64, '0');
+      c.worker_contribution_root = {}; // zero = no P_live snapshot bound (legacy/regtest); pool path may set
+      // If pool provided a P_live snapshot commitment via env/file hook, use it (regtest wiring).
+      if (const char* wcr = std::getenv("PHX_POOL_ONLY_WORKER_CONTRIBUTION_ROOT_HEX")) {
+        std::vector<std::uint8_t> wb;
+        if (phantomx::from_hex(std::string(wcr), wb) && wb.size() == 32) std::copy(wb.begin(), wb.end(), c.worker_contribution_root.begin());
+      }
+      if (const char* aw = std::getenv("PHX_POOL_ONLY_ATTESTED_WEIGHT")) {
+        try { c.attested_weight = static_cast<std::uint64_t>(std::stoull(std::string(aw))); } catch (...) {}
+      }
       if (allocation != nullptr && allocation->valid && !allocation->certificate_hash.empty()) {
         std::vector<std::uint8_t> cert_h_bytes;
         if (from_hex(allocation->certificate_hash, cert_h_bytes) && cert_h_bytes.size() == 32) {
@@ -3145,6 +3154,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
               << "\"certificate_hash_hex\":\"" << c.certificate_hash_hex << "\","
               << "\"evidence_hash_hex\":\"" << c.evidence_hash_hex << "\","
               << "\"snapshot_id_hex\":\"" << c.snapshot_id_hex << "\","
+              << "\"worker_contribution_root\":\"" << jhex(c.worker_contribution_root) << "\","
               << "\"bits\":" << pop.bits
               << "}";
           const std::string req_s = req.str();
