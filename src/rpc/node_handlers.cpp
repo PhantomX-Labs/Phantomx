@@ -1817,6 +1817,56 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     } catch (const std::exception& e) { return err(req.id, RpcErrorCode::kInternalError, std::string("withdrawpool failed: ")+e.what()); }
   });
 
+  server.register_method("submitslash", [chainp, mempoolp, poolp, network](const RpcRequest& req) {
+    const std::string entity_id = req.params.count("pool_id") ? req.params.at("pool_id") : (req.params.count("entity_id")?req.params.at("entity_id"):"");
+    const std::string role = req.params.count("role") ? req.params.at("role") : "verifier";
+    const std::string reporter = req.params.count("reporter_address") ? req.params.at("reporter_address") : "";
+    const std::string msg_a = req.params.count("msg_a_hex") ? req.params.at("msg_a_hex") : std::string(64,'0');
+    const std::string sig_a = req.params.count("sig_a_hex") ? req.params.at("sig_a_hex") : std::string(128,'0');
+    const std::string msg_b = req.params.count("msg_b_hex") ? req.params.at("msg_b_hex") : std::string(64,'1');
+    const std::string sig_b = req.params.count("sig_b_hex") ? req.params.at("sig_b_hex") : std::string(128,'1');
+    const std::uint32_t h = req.params.count("height") ? static_cast<std::uint32_t>(std::stoul(req.params.at("height"))) : 0;
+    if (entity_id.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "pool_id/entity_id required");
+    try {
+      (void)poolp; (void)chainp; (void)mempoolp;
+      auto ks = phantomx::wallet::Keystore::load(wallet_keystore_path(network));
+      if (!ks.ok()) return err(req.id, RpcErrorCode::kNotFound, "wallet not found in datadir");
+      const auto& accounts = ks.value().accounts();
+      if (accounts.empty()) return err(req.id, RpcErrorCode::kNotFound, "wallet has no account");
+      const auto& acct = accounts.front();
+      std::string reporter_addr = reporter;
+      if (reporter_addr.empty()) { auto ra = phantomx::encode_phantomx_address(phantomx::address_hrp(network), 0, std::span<const std::uint8_t>(acct.keypair.pub.bytes.data(), acct.keypair.pub.bytes.size())); if(!ra.ok()) return err(req.id,RpcErrorCode::kInternalError,"failed to derive reporter address"); reporter_addr=ra.value(); }
+      phantomx::consensus::SlashEvidence ev; ev.role=role; ev.entity_id_hex=entity_id; ev.height=h; ev.reporter_address=reporter_addr;
+      auto h2b=[&](const std::string& hex, auto& out)->bool{ std::vector<std::uint8_t> b; if(!phantomx::from_hex(hex,b)||b.size()!=out.size()) return false; std::copy(b.begin(),b.end(),out.begin()); return true; };
+      if(!h2b(msg_a,ev.msg_a)||!h2b(sig_a,ev.sig_a)||!h2b(msg_b,ev.msg_b)||!h2b(sig_b,ev.sig_b)) return err(req.id,RpcErrorCode::kInvalidParams,"invalid evidence hex");
+      const std::string payload = phantomx::consensus::encode_slash_evidence(ev);
+      phantomx::wallet::NodeClient client(wallet_node_rpc(network)); phantomx::rpc::RpcRequest ur; ur.method="getutxos"; ur.auth_token = (std::getenv("PHANTOMX_RPC_TOKEN")?std::getenv("PHANTOMX_RPC_TOKEN"):""); ur.params["public_key_hex"]=phantomx::crypto::serialize_public_key_hex(acct.keypair.pub);
+      auto ursp = client.call(ur); if (!ursp.ok() || !ursp.value().ok) return err(req.id, RpcErrorCode::kInternalError, "failed to fetch utxos");
+      struct U { phantomx::Hash256Bytes txid{}; std::uint32_t vout=0; std::uint64_t amount=0; std::vector<std::uint8_t> script; }; std::vector<U> utxos; const auto itj = ursp.value().result.find("utxos_json"); std::string uj=(itj==ursp.value().result.end())?"[]":itj->second; json_error_t je{}; json_t* arr=json_loads(uj.c_str(),0,&je);
+      if(arr&&json_is_array(arr)){ size_t i; json_t* v; json_array_foreach(arr,i,v){ if(!json_is_object(v)) continue; const char* txh=json_string_value(json_object_get(v,"txid")); const char* sph=json_string_value(json_object_get(v,"script_pubkey_hex")); if(!txh||!sph) continue; std::vector<std::uint8_t> tid; if(!phantomx::from_hex(txh,tid)||tid.size()!=32) continue; std::vector<std::uint8_t> sp; if(!phantomx::from_hex(sph,sp)) continue; U u; std::copy(tid.begin(),tid.end(),u.txid.begin()); u.vout=(std::uint32_t)json_integer_value(json_object_get(v,"vout")); u.amount=(std::uint64_t)json_integer_value(json_object_get(v,"amount_atoms")); u.script=std::move(sp); utxos.push_back(std::move(u)); } json_decref(arr);} 
+      std::sort(utxos.begin(), utxos.end(), [](auto& a, auto& b){ return a.amount>b.amount; });
+      auto eid = phantomx::sha256(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(entity_id.data()), entity_id.size()));
+      auto oh = phantomx::sha256(std::span<const std::uint8_t>(acct.keypair.pub.bytes.data(), acct.keypair.pub.bytes.size()));
+      std::uint64_t total_in=0; phantomx::Transaction tx; tx.version=phantomx::kTxVersionV1; tx.kind=phantomx::kTxKindPoolSlash; tx.locktime=0; std::vector<std::vector<std::uint8_t>> prev_scripts;
+      std::uint64_t bond_amt=0; bool bond_found=false;
+      for(const auto& u:utxos){ const bool is_bond = (u.script.size()==66 && u.script[0]==0x02 && (u.script[1]==0x01||u.script[1]==0x02)); if(!is_bond) continue; bool id_match = std::equal(eid.begin(),eid.end(),u.script.begin()+2); if(!id_match){ std::vector<std::uint8_t> pid; if(phantomx::from_hex(entity_id,pid)&&pid.size()==32) id_match = std::equal(pid.begin(),pid.end(),u.script.begin()+2); }
+        if(!id_match) continue; phantomx::TxIn in; in.prevout.txid=u.txid; in.prevout.vout=u.vout; in.sequence=0xffffffff; tx.inputs.push_back(in); prev_scripts.push_back(u.script); total_in+=u.amount; bond_amt=u.amount; bond_found=true; break; }
+      if(!bond_found) return err(req.id, RpcErrorCode::kNotFound, "bond UTXO not found for entity");
+      const std::uint64_t reporter_amt = bond_amt/10; const std::uint64_t fee=2000, opret=1;
+      phantomx::TxOut rout; rout.amount_atoms=reporter_amt; auto rspk=phantomx::script_pubkey_for_address(reporter_addr, phantomx::address_hrp(network)); if(!rspk.ok()) return err(req.id,RpcErrorCode::kInvalidParams,"invalid reporter_address"); rout.script_pubkey=rspk.value(); tx.outputs.push_back(std::move(rout));
+      phantomx::TxOut pout; pout.amount_atoms=opret; pout.script_pubkey.push_back(0x6a); pout.script_pubkey.insert(pout.script_pubkey.end(), payload.begin(), payload.end()); tx.outputs.push_back(std::move(pout));
+      // add fee input if needed
+      for(const auto& u:utxos){ if(total_in>=reporter_amt+fee+opret) break; bool is_bond=(u.script.size()==66&&u.script[0]==0x02); if(is_bond) continue; phantomx::TxIn in; in.prevout.txid=u.txid; in.prevout.vout=u.vout; in.sequence=0xffffffff; tx.inputs.push_back(in); prev_scripts.push_back(u.script); total_in+=u.amount; }
+      if(total_in < reporter_amt+fee+opret) return err(req.id, RpcErrorCode::kInternalError, "insufficient funds for fee");
+      const std::uint64_t change = total_in - reporter_amt - fee - opret; if(change>0){ auto self_script=phantomx::script_pubkey_for_pubkey(std::vector<std::uint8_t>(acct.keypair.pub.bytes.begin(), acct.keypair.pub.bytes.end())); phantomx::TxOut cout; cout.amount_atoms=change; cout.script_pubkey=std::vector<std::uint8_t>(self_script.begin(), self_script.end()); tx.outputs.push_back(std::move(cout)); }
+      for(size_t i=0;i<tx.inputs.size();++i){ const auto sighash=phantomx::tx_sighash_v1(tx,i,prev_scripts[i]); auto sig=phantomx::crypto::sign(std::span<const std::uint8_t>(sighash.data(),sighash.size()), acct.keypair.sec); if(!sig.ok()) return err(req.id,RpcErrorCode::kInternalError,"signing failed"); tx.inputs[i].script_sig.assign(sig.value().bytes.begin(),sig.value().bytes.end()); tx.inputs[i].script_sig.insert(tx.inputs[i].script_sig.end(), acct.keypair.pub.bytes.begin(), acct.keypair.pub.bytes.end()); }
+      const auto raw=phantomx::serialize_transaction(tx); phantomx::rpc::RpcRequest sr; sr.method="sendrawtransaction"; sr.auth_token=ur.auth_token; sr.params["hex"]=phantomx::to_hex(std::span<const std::uint8_t>(raw.data(),raw.size()));
+      auto srsp=client.call(sr); if(!srsp.ok()||!srsp.value().ok) return err(req.id,RpcErrorCode::kInternalError,"sendrawtransaction failed: "+(srsp.ok()?srsp.value().error_message:srsp.error().message()));
+      const auto txit=srsp.value().result.find("txid"); const std::string txid_out=(txit==srsp.value().result.end())?std::string(""):txit->second;
+      return ok(req.id, {{"ok","true"},{"txid",txid_out},{"payload",payload}});
+    } catch (const std::exception& e) { return err(req.id, RpcErrorCode::kInternalError, std::string("submitslash failed: ")+e.what()); }
+  });
+
   server.register_method("getpool", [load_pool_registry, pool_chain_height, chainp](const RpcRequest& req) {
     const std::string pool_id = req.params.count("pool_id") ? req.params.at("pool_id") : "";
     if (pool_id.empty()) return err(req.id, RpcErrorCode::kInvalidParams, "pool_id required");
