@@ -340,7 +340,7 @@ Result<SqliteDb> SqliteDb::open(const std::filesystem::path& path) {
   }
   // 3. Remaining pragmas.
   const std::pair<const char*, const char*> rest[] = {
-      {"PRAGMA synchronous=FULL", "PRAGMA synchronous=FULL;"},
+      {"PRAGMA synchronous=NORMAL", "PRAGMA synchronous=NORMAL;"},
       {"PRAGMA foreign_keys=ON", "PRAGMA foreign_keys=ON;"},
       {"PRAGMA temp_store=MEMORY", "PRAGMA temp_store=MEMORY;"},
   };

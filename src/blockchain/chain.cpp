@@ -1666,8 +1666,7 @@ Result<void> ChainDatabase::apply_block_internal(const Block& block) {
     if (!c.ok()) { tx.rollback(); return c; }
     auto cm = tx.commit(); if (!cm.ok()) return cm;
   }
-  // Rebuild pool registry cache from chain (consensus-derived). Best-effort; does its own lock.
-  (void)rebuild_pool_registry_cache();
+  // Pool registry/incentive pool are updated incrementally inside connect_block_in_tx.
   return Result<void>{};
 }
 
