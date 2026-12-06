@@ -38,7 +38,7 @@ async function rpc(url,token,method,params){const body=JSON.stringify({jsonrpc:'
 function arg(name,def){const i=process.argv.indexOf('--'+name); return i>=0?process.argv[i+1]:def;}
 
 async function main(){
-  const rpcUrl=arg('rpc','http://127.0.0.1:18740'); const token=arg('token',''); const count=Number(arg('count','5'));
+  const rpcUrl=arg('rpc','http://127.0.0.1:18740'); const rpcUrl2=arg('rpc2',''); const token=arg('token',''); const count=Number(arg('count','5'));
   const poolId=arg('pool_id','pool-e2e-1'); const hrp=arg('hrp','rphx'); const network=arg('network','regtest');
   const seeds=(arg('seeds','01,02,03,04')).split(',').map(s=>s.trim());
   const signers=seeds.map(s=>keyFromSeed(s));
@@ -52,7 +52,7 @@ async function main(){
   let prev=hx(tmpl0.previousblockhash);
   const split0=tmpl0.coinbase_split?{}:(JSON.parse(tmpl0.template_json||'{}'));
   const t0=JSON.parse(tmpl0.template_json||'{}');
-  const reward=arg('reward_address', t0.coinbase_reward_address || t0.pool_reward_address || 'rphx1qq70emux5zydmxqc9c9lducuh4wzr5yzahzsp86jv7vlmedqgmhtqlwrdca');
+  const reward=arg('reward_address', t0.coinbase_reward_address || t0.pool_reward_address || 'rphx1qm4lgf5qs4mfg5stwj284p3xqntq0jj50tv6x2jqk30wmv8xmwf3sxjyl3w');
   const rewardSpk=spkForAddr(reward,hrp);
   const fundSpk=p2pkScript(fundKey.pub);
 
@@ -103,7 +103,9 @@ async function main(){
     const block={header,txs:allTxs};
     const raw=serBlock(block);
     const res=await rpc(rpcUrl,token,'submitblock',{hex:bh(raw)});
-    results.push({height,hash:bh(blockHash(header)),status:res.status||res.result||'unknown',error:res.error||''});
+    let res2=null;
+    if(rpcUrl2){ try { res2=await rpc(rpcUrl2,token,'submitblock',{hex:bh(raw)}); } catch(e) { res2={status:'error',error:String(e.message||e)}; } }
+    results.push({height,hash:bh(blockHash(header)),status:res.status||res.result||'unknown',status_b:res2?(res2.status||res2.result||'unknown'):'skip',error:res.error||''});
     if((res.status||'')!=='accepted' && res.accepted!==true) { console.error(JSON.stringify({height,commitment:c,tmpl_keys:Object.keys(tmpl||{})})); console.log(JSON.stringify({ok:false,results,tmpl,res})); process.exit(2); }
     if(height===1){ firstCoinbaseTxid=txid(coin); firstCoinbaseAmount=minerShare; }
     prev=blockHash(header);

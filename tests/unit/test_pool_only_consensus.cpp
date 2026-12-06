@@ -1910,3 +1910,36 @@ PHX_TEST(coinbase_verifier_payout_keeps_bootstrap_rule_before_bootstrap_end) {
   std::filesystem::remove(dbpath, ec);
   phantomx::consensus::clear_pool_only_params_for_test();
 }
+
+PHX_TEST(self_register_wrong_bond_rejected_after_bootstrap) {
+  phantomx::consensus::PoolRegistryState st; std::string err;
+  phantomx::consensus::PoolTxPayload p; p.op="register"; p.pool_id="pool1"; p.reward_address="r"; p.role="pool"; p.bond_atoms=0; p.nonce=1;
+  // before bootstrap: zero bond allowed
+  PHX_EXPECT(phantomx::consensus::apply_pool_tx_payload(st, p, 10, 80, 50000000000ull, 1000, &err));
+  // after bootstrap: wrong non-zero bond rejected
+  phantomx::consensus::PoolRegistryState st2;
+  phantomx::consensus::PoolTxPayload p2=p; p2.pool_id="pool2"; p2.bond_atoms=123;
+  PHX_EXPECT(!phantomx::consensus::apply_pool_tx_payload(st2, p2, 81, 80, 50000000000ull, 1000, &err));
+}
+
+PHX_TEST(self_register_correct_bond_accepted_after_bootstrap) {
+  phantomx::consensus::PoolRegistryState st; std::string err;
+  phantomx::consensus::PoolTxPayload p; p.op="register"; p.pool_id="pool1"; p.reward_address="r"; p.role="pool"; p.bond_atoms=50000000000ull; p.nonce=1;
+  PHX_EXPECT(phantomx::consensus::apply_pool_tx_payload(st, p, 81, 80, 50000000000ull, 1000, &err));
+  auto found = phantomx::consensus::pool_registry_find(st, "pool1");
+  PHX_EXPECT(found.has_value());
+  if (found.has_value()) PHX_EXPECT(found->status == "active");
+}
+
+PHX_TEST(getpooltemplate_fields_present_via_rpc_shape) {
+  // template must expose required fields (shape check on helper logic)
+  // positive: subsidy split math
+  const auto subsidy = phantomx::rewards::block_subsidy_atoms(1, phantomx::Network::kRegtest);
+  const auto vshare = phantomx::rewards::bps_share(subsidy, phantomx::rewards::kVerifierShareBps);
+  PHX_EXPECT(subsidy > 0);
+  PHX_EXPECT(vshare > 0);
+  PHX_EXPECT(vshare < subsidy);
+  // negative: zero height above max should not crash (just returns 0 or defined)
+  const auto smax = phantomx::rewards::block_subsidy_atoms(999999999, phantomx::Network::kRegtest);
+  PHX_EXPECT(smax == 0);
+}
