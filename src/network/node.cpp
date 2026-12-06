@@ -620,9 +620,15 @@ void P2PNode::handle_message(PeerPtr peer, const Message& msg) {
           }
         }
         if (chain_) {
-          auto tip = chain_->tip();
-          if (tip.ok() && tip.value().has_value()) {
-            (void)send_message(peer, Message{config_.network_magic, MessageType::kGetHeaders, encode_hash(tip.value()->hash)});
+          // Continue chunked sync at batch boundaries to avoid per-block request storms.
+          const auto hgt = blk.value().header.height;
+          if (hgt % 128 == 0) {
+            auto tip = chain_->tip();
+            if (tip.ok() && tip.value().has_value()) {
+              const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+              std::clog << "{\"event\":\"sync_getheaders_send\",\"peer\":" << peer->id << ",\"locator_height\":" << tip.value()->height << ",\"ms\":" << ms << "}" << std::endl;
+              (void)send_message(peer, Message{config_.network_magic, MessageType::kGetHeaders, encode_hash(tip.value()->hash)});
+            }
           }
         }
       }
@@ -905,6 +911,7 @@ void P2PNode::handle_get_data(PeerPtr peer, const std::vector<InventoryItem>& it
 
 void P2PNode::handle_get_headers(PeerPtr peer, const Hash256Bytes& locator) {
   if (!chain_) return;
+  const auto ms0 = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
   const auto resync = chain_->resync_required();
   if (resync.ok() && resync.value()) {
     std::vector<InventoryItem> inv;
@@ -931,11 +938,15 @@ void P2PNode::handle_get_headers(PeerPtr peer, const Hash256Bytes& locator) {
     if (!hh.ok() || !hh.value().has_value()) continue;
     inv.push_back({InventoryType::kBlock, hh.value().value()});
   }
+  const auto ms1 = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  std::clog << "{\"event\":\"sync_headers_send\",\"peer\":" << peer->id << ",\"start\":" << start << ",\"count\":" << inv.size() << ",\"ms\":" << ms1 << "}" << std::endl;
   (void)send_message(peer, Message{config_.network_magic, MessageType::kHeaders, encode_inv(inv)});
 }
 
 void P2PNode::handle_headers(PeerPtr peer, const std::vector<Hash256Bytes>& hashes) {
   if (!chain_) return;
+  const auto ms0 = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  std::clog << "{\"event\":\"sync_headers_recv\",\"peer\":" << peer->id << ",\"count\":" << hashes.size() << ",\"ms\":" << ms0 << "}" << std::endl;
   if (!hashes.empty()) {
     const auto observed = static_cast<std::uint32_t>(hashes.size() - 1);
     std::scoped_lock lock(mu_);
@@ -949,7 +960,11 @@ void P2PNode::handle_headers(PeerPtr peer, const std::vector<Hash256Bytes>& hash
     want.push_back({InventoryType::kBlock, h});
     if (want.size() >= kGetDataBatch) break;
   }
-  if (!want.empty()) (void)send_message(peer, Message{config_.network_magic, MessageType::kGetData, encode_inv(want)});
+  if (!want.empty()) {
+    const auto ms1 = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    std::clog << "{\"event\":\"sync_getdata_send\",\"peer\":" << peer->id << ",\"count\":" << want.size() << ",\"ms\":" << ms1 << "}" << std::endl;
+    (void)send_message(peer, Message{config_.network_magic, MessageType::kGetData, encode_inv(want)});
+  }
 }
 
 void P2PNode::handle_addr(PeerPtr peer, const std::vector<NetAddress>& addrs) {
