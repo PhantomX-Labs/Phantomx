@@ -612,10 +612,18 @@ void P2PNode::handle_message(PeerPtr peer, const Message& msg) {
         auto out = is_bft_block
             ? Message{config_.network_magic, MessageType::kBftBlock, serialize_block(blk.value())}
             : Message{config_.network_magic, MessageType::kInv, encode_inv(inv)};
-        std::scoped_lock lock(mu_);
-        for (auto& [id, p] : peers_) {
-          if (id == peer->id || p->info.state != PeerState::kReady) continue;
-          (void)send_message(p, out);
+        {
+          std::scoped_lock lock(mu_);
+          for (auto& [id, p] : peers_) {
+            if (id == peer->id || p->info.state != PeerState::kReady) continue;
+            (void)send_message(p, out);
+          }
+        }
+        if (chain_) {
+          auto tip = chain_->tip();
+          if (tip.ok() && tip.value().has_value()) {
+            (void)send_message(peer, Message{config_.network_magic, MessageType::kGetHeaders, encode_hash(tip.value()->hash)});
+          }
         }
       }
       break;
@@ -917,7 +925,8 @@ void P2PNode::handle_get_headers(PeerPtr peer, const Hash256Bytes& locator) {
     if (loc.ok() && loc.value().has_value()) start = loc.value()->height + 1;
   }
   std::vector<InventoryItem> inv;
-  for (std::uint32_t h = start; h <= tip.value()->height && inv.size() < 2000; ++h) {
+  const std::size_t kHeadersBatch = 128;
+  for (std::uint32_t h = start; h <= tip.value()->height && inv.size() < kHeadersBatch; ++h) {
     auto hh = chain_->get_hash_by_height(h);
     if (!hh.ok() || !hh.value().has_value()) continue;
     inv.push_back({InventoryType::kBlock, hh.value().value()});
@@ -933,10 +942,12 @@ void P2PNode::handle_headers(PeerPtr peer, const std::vector<Hash256Bytes>& hash
     if (observed > peer->info.observed_height) peer->info.observed_height = observed;
   }
   std::vector<InventoryItem> want;
+  const std::size_t kGetDataBatch = 128;
   for (const auto& h : hashes) {
     auto bi = chain_->get_block_index(h);
     if (bi.ok() && bi.value().has_value()) continue;
     want.push_back({InventoryType::kBlock, h});
+    if (want.size() >= kGetDataBatch) break;
   }
   if (!want.empty()) (void)send_message(peer, Message{config_.network_magic, MessageType::kGetData, encode_inv(want)});
 }
