@@ -36,39 +36,47 @@ function signingMessage(c,bits){const o=[]; appendStr(o,'PHXATT1'); appendStr(o,
 function commitmentScriptSig(c){let s='PHXATT1|'+c.network_tag+'|'+c.height+'|'+bh(c.prev_hash)+'|'+bh(c.merkle_noncoinbase_root)+'|'+c.pool_id+'|'+c.pool_reward_address+'|'+c.slot_id+'|'+c.attested_weight+'|'+c.active_miners+'|'+c.epoch+'|'+c.certificate_hash_hex+'|'+c.evidence_hash_hex+'|'+c.snapshot_id_hex+'|'+bh(c.worker_contribution_root); s+='|'+c.signatures.length; for(const sig of c.signatures) s+='|'+sig.pub+':'+sig.sig; return Buffer.from(s,'utf8');}
 async function rpc(url,token,method,params){const body=JSON.stringify({jsonrpc:'1.0',id:'b8',method,params:params||{},token}); const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body}); const j=await r.json(); if(j.error) throw new Error(method+': '+JSON.stringify(j.error)); return j.result;}
 function arg(name,def){const i=process.argv.indexOf('--'+name); return i>=0?process.argv[i+1]:def;}
+function nowNs(){return process.hrtime.bigint();}
+function ms(a,b){return Number(b-a)/1e6;}
+
 
 async function main(){
   const rpcUrl=arg('rpc','http://127.0.0.1:18740'); const rpcUrl2=arg('rpc2',''); const token=arg('token',''); const count=Number(arg('count','5'));
   const poolId=arg('pool_id','pool-e2e-1'); const hrp=arg('hrp','rphx'); const network=arg('network','regtest');
   const seeds=(arg('seeds','01,02,03,04')).split(',').map(s=>s.trim());
   const signers=seeds.map(s=>keyFromSeed(s));
-  const bits=Number(arg('bits','545259519')); // 0x207fffff
+  const bits=Number(arg('bits','545259519'));
   const fundSeed=arg('fund_seed','09');
   const fundKey=keyFromSeed(fundSeed);
+  const delayMs=Number(arg('sign_delay_ms','0'));
+  const deadIdx=(arg('dead_signers','')).split(',').filter(Boolean).map(x=>Number(x));
+  const outFile=arg('out','');
 
-  const tipRes=await rpc(rpcUrl,token,'getblockcount',{});
-  let tip=Number(typeof tipRes==='object' ? (tipRes.block_count ?? tipRes.height ?? tipRes) : tipRes);
-  const tmpl0=await rpc(rpcUrl,token,'getpooltemplate',{});
+  let tip=Number((await rpc(rpcUrl,token,'getblockcount',{})).block_count ?? (await rpc(rpcUrl,token,'getblockcount',{})) );
+  // normalize
+  if(Number.isNaN(tip)){
+    const tr=await rpc(rpcUrl,token,'getblockcount',{}); tip=Number(typeof tr==='object'?(tr.block_count??tr.height??0):tr);
+  }
+  const tmpl0=JSON.parse((await rpc(rpcUrl,token,'getpooltemplate',{})).template_json||'{}');
   let prev=hx(tmpl0.previousblockhash);
-  const split0=tmpl0.coinbase_split?{}:(JSON.parse(tmpl0.template_json||'{}'));
-  const t0=JSON.parse(tmpl0.template_json||'{}');
-  const reward=arg('reward_address', t0.coinbase_reward_address || t0.pool_reward_address || 'rphx1qm4lgf5qs4mfg5stwj284p3xqntq0jj50tv6x2jqk30wmv8xmwf3sxjyl3w');
+  const reward=arg('reward_address', tmpl0.coinbase_reward_address || tmpl0.pool_reward_address || 'rphx1qm4lgf5qs4mfg5stwj284p3xqntq0jj50tv6x2jqk30wmv8xmwf3sxjyl3w');
   const rewardSpk=spkForAddr(reward,hrp);
   const fundSpk=p2pkScript(fundKey.pub);
 
-  const results=[];
+  const results=[]; const timings=[];
   let firstCoinbaseTxid=null; let firstCoinbaseAmount=0n;
-  const includeRegisterAt=Number(arg('register_at','0')); // height to include self-register
+  const includeRegisterAt=Number(arg('register_at','0'));
+  let prevAcceptedAt=Date.now();
 
   for(let n=0;n<count;n++){
     const height=tip+1+n;
+    const t0=nowNs();
     const tmpl=JSON.parse((await rpc(rpcUrl,token,'getpooltemplate',{})).template_json||'{}');
+    const tTemplate=nowNs();
     const vaddr=tmpl.verifier_payout_address||reward;
     const vspk=spkForAddr(vaddr,hrp);
     const merkleNonCoinbase=Buffer.alloc(32,0);
     const extraTxs=[];
-
-    // Self-register tx at requested height (spends block 1 coinbase)
     if(includeRegisterAt>0 && height===includeRegisterAt && firstCoinbaseTxid){
       const regTx={version:1,kind:0,inputs:[{prev_txid:Buffer.from(firstCoinbaseTxid),prev_vout:0,script_sig:Buffer.alloc(0),sequence:0xFFFFFFFF}],outputs:[],locktime:0};
       const payload=`PHXPOOL1|register|${poolId}|${reward}|||0|1|pool|`;
@@ -78,38 +86,57 @@ async function main(){
       signInput(regTx,0,fundSpk,fundKey);
       extraTxs.push(regTx);
     }
-
     const noncbRoot=merkleRoot(extraTxs.map(t=>txid(t)));
+    const tSnapshot=nowNs();
     const c={network_tag:network,height,prev_hash:prev,merkle_noncoinbase_root:noncbRoot,pool_id:poolId,pool_reward_address:reward,slot_id:height,attested_weight:100,active_miners:4,epoch:0,certificate_hash_hex:'0'.repeat(64),evidence_hash_hex:'0'.repeat(64),snapshot_id_hex:'0'.repeat(64),worker_contribution_root:Buffer.alloc(32,0),signatures:[]};
     const msg=signingMessage(c,bits);
-    for(let i=0;i<3;i++){ const sig=signMsg(msg,signers[i]); c.signatures.push({pub:signers[i].pubHex,sig:bh(sig)}); }
+    const perSigner=[];
+    for(let i=0;i<signers.length;i++){
+      if(deadIdx.includes(i)) { perSigner.push({i,ms:0,dead:true}); continue; }
+      const ts0=nowNs();
+      if(delayMs>0 && i===0) { const until=Date.now()+delayMs; while(Date.now()<until){} }
+      const sig=signMsg(msg,signers[i]);
+      const ts1=nowNs();
+      c.signatures.push({pub:signers[i].pubHex,sig:bh(sig)});
+      perSigner.push({i,ms:ms(ts0,ts1),dead:false});
+      if(c.signatures.length>=3) break; // quorum enough
+    }
+    const tSigned=nowNs();
     const commitment=commitmentScriptSig(c);
     const coin={version:1,kind:1,inputs:[{prev_txid:Buffer.alloc(32,0),prev_vout:0xFFFFFFFF,script_sig:commitment,sequence:0xFFFFFFFF}],outputs:[],locktime:0};
     const subsidy=BigInt(tmpl.coinbasevalue||0);
     const verifierShare=BigInt(tmpl.verifier_reward_atoms||0);
     const minerShare=BigInt(tmpl.contributor_reward_atoms|| (subsidy-verifierShare));
-    // outputs: contributor (miner/pool) + verifier (if not to incentive pool)
     coin.outputs.push({amount:minerShare,script_pubkey:rewardSpk});
     if(verifierShare>0n && !tmpl.verifier_payout_to_incentive_pool){
       coin.outputs.push({amount:verifierShare + BigInt(tmpl.incentive_pool_release_atoms||0),script_pubkey:vspk});
     } else {
-      // if to incentive pool, verifier share not paid as output
-      // but need to keep coinbase valid; add as fee burn? no. follow template
       if(verifierShare>0n) coin.outputs.push({amount:verifierShare,script_pubkey:vspk});
     }
     const allTxs=[coin,...extraTxs];
     const mr=merkleRoot(allTxs.map(t=>txid(t)));
-    const header={version:1,prev_hash:prev,merkle_root:mr,timestamp:BigInt(1800000000+height),height,nonce:0,bits};
+    const header={version:1,prev_hash:prev,merkle_root:mr,timestamp:BigInt(Math.floor(Date.now()/1000)),height,nonce:0,bits};
     const block={header,txs:allTxs};
     const raw=serBlock(block);
+    const tAssembled=nowNs();
     const res=await rpc(rpcUrl,token,'submitblock',{hex:bh(raw)});
-    let res2=null;
-    if(rpcUrl2){ try { res2=await rpc(rpcUrl2,token,'submitblock',{hex:bh(raw)}); } catch(e) { res2={status:'error',error:String(e.message||e)}; } }
-    results.push({height,hash:bh(blockHash(header)),status:res.status||res.result||'unknown',status_b:res2?(res2.status||res2.result||'unknown'):'skip',error:res.error||''});
-    if((res.status||'')!=='accepted' && res.accepted!==true) { console.error(JSON.stringify({height,commitment:c,tmpl_keys:Object.keys(tmpl||{})})); console.log(JSON.stringify({ok:false,results,tmpl,res})); process.exit(2); }
+    const tAcceptedA=nowNs();
+    let res2=null; let tAcceptedB=tAcceptedA;
+    if(rpcUrl2){ try { res2=await rpc(rpcUrl2,token,'submitblock',{hex:bh(raw)}); tAcceptedB=nowNs(); } catch(e) { res2={status:'error',error:String(e.message||e)}; tAcceptedB=nowNs(); } }
+    const acceptedAt=Date.now();
+    const intervalMs=acceptedAt-prevAcceptedAt;
+    prevAcceptedAt=acceptedAt;
+    const rec={height,hash:bh(blockHash(header)),status:res.status||res.result||'unknown',status_b:res2?(res2.status||res2.result||'unknown'):'skip',error:res.error||''};
+    results.push(rec);
+    timings.push({height,interval_ms:intervalMs,template_ms:ms(t0,tTemplate),snapshot_ms:ms(tTemplate,tSnapshot),sign_ms:ms(tSnapshot,tSigned),assemble_ms:ms(tSigned,tAssembled),submit_a_ms:ms(tAssembled,tAcceptedA),submit_b_ms:rpcUrl2?ms(tAcceptedA,tAcceptedB):0,total_ms:ms(t0,tAcceptedB),per_signer:perSigner});
+    if((res.status||'')!=='accepted' && res.accepted!==true) { console.error(JSON.stringify({height,commitment:c,tmpl_keys:Object.keys(tmpl||{})})); console.log(JSON.stringify({ok:false,results,tmpl,res,timings})); process.exit(2); }
     if(height===1){ firstCoinbaseTxid=txid(coin); firstCoinbaseAmount=minerShare; }
     prev=blockHash(header);
   }
-  console.log(JSON.stringify({ok:true,results}));
+  const out={ok:true,count:results.length,results,timings};
+  if(outFile) require('fs').writeFileSync(outFile, JSON.stringify(out));
+  console.log(JSON.stringify({ok:true,count:results.length,first:results[0],last:results[results.length-1],timing_sample:timings[timings.length-1]}));
 }
+
+
 main().catch(e=>{ console.error(e.stack||e.message); process.exit(1); });
