@@ -108,7 +108,7 @@ async function main(){
     const verifierShare=BigInt(tmpl.verifier_reward_atoms||0);
     const minerShare=BigInt(tmpl.contributor_reward_atoms|| (subsidy-verifierShare));
     coin.outputs.push({amount:minerShare,script_pubkey:rewardSpk});
-    if(!tmpl.verifier_payout_to_incentive_pool && verifierShare>0n){
+    if(!tmpl.verifier_payout_to_incentive_pool){
       coin.outputs.push({amount:verifierShare + BigInt(tmpl.incentive_pool_release_atoms||0),script_pubkey:vspk});
     }
     // when to_incentive_pool is true, verifier share is credited to incentive pool (no output)
