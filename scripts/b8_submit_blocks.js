@@ -49,6 +49,7 @@ async function main(){
   const fundSeed=arg('fund_seed','09');
   const fundKey=keyFromSeed(fundSeed);
   const delayMs=Number(arg('sign_delay_ms','0'));
+  const intervalMsArg=Number(arg('interval_ms','0'));
   const deadIdx=(arg('dead_signers','')).split(',').filter(Boolean).map(x=>Number(x));
   const outFile=arg('out','');
 
@@ -131,6 +132,7 @@ async function main(){
     if((res.status||'')!=='accepted' && res.accepted!==true) { console.error(JSON.stringify({height,commitment:c,tmpl_keys:Object.keys(tmpl||{})})); console.log(JSON.stringify({ok:false,results,tmpl,res,timings})); process.exit(2); }
     if(height===1){ firstCoinbaseTxid=txid(coin); firstCoinbaseAmount=minerShare; }
     prev=blockHash(header);
+    if(intervalMsArg>0 && n < count-1) await new Promise(r=>setTimeout(r, intervalMsArg));
   }
   const out={ok:true,count:results.length,results,timings};
   if(outFile) require('fs').writeFileSync(outFile, JSON.stringify(out));
