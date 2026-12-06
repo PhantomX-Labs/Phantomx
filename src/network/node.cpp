@@ -446,7 +446,7 @@ void P2PNode::handle_message(PeerPtr peer, const Message& msg) {
       if (peer->info.state == PeerState::kReady) {
         // request sync and addr
         (void)(void)send_message(peer, Message{config_.network_magic, MessageType::kGetAddr, {}});
-        handle_get_headers(peer); // trigger our own getheaders? no - request from them
+        handle_get_headers(peer, Hash256Bytes{}); // advertise from genesis for simple sync
         Message gh{config_.network_magic, MessageType::kGetHeaders, encode_hash(chain_ ? chain_->tip().ok() && chain_->tip().value().has_value() ? chain_->tip().value()->hash : Hash256Bytes{} : Hash256Bytes{})};
         (void)send_message(peer, gh);
       }
@@ -651,7 +651,8 @@ void P2PNode::handle_message(PeerPtr peer, const Message& msg) {
       break;
     }
     case MessageType::kGetHeaders: {
-      handle_get_headers(peer);
+      auto locator = decode_hash(msg.payload);
+      handle_get_headers(peer, locator.ok() ? locator.value() : Hash256Bytes{});
       break;
     }
     case MessageType::kHeaders: {
@@ -894,11 +895,10 @@ void P2PNode::handle_get_data(PeerPtr peer, const std::vector<InventoryItem>& it
   }
 }
 
-void P2PNode::handle_get_headers(PeerPtr peer) {
+void P2PNode::handle_get_headers(PeerPtr peer, const Hash256Bytes& locator) {
   if (!chain_) return;
   const auto resync = chain_->resync_required();
   if (resync.ok() && resync.value()) {
-    // Do not advertise a stale locator while replaying from genesis.
     std::vector<InventoryItem> inv;
     auto genesis = chain_->get_hash_by_height(0);
     if (genesis.ok() && genesis.value().has_value()) {
@@ -909,9 +909,15 @@ void P2PNode::handle_get_headers(PeerPtr peer) {
   }
   auto tip = chain_->tip();
   if (!tip.ok() || !tip.value().has_value()) return;
-  // send active chain hashes from genesis upward (simple foundation sync)
+  std::uint32_t start = 0;
+  bool has_locator = false;
+  for (auto b : locator) { if (b != 0) { has_locator = true; break; } }
+  if (has_locator) {
+    auto loc = chain_->get_block_index(locator);
+    if (loc.ok() && loc.value().has_value()) start = loc.value()->height + 1;
+  }
   std::vector<InventoryItem> inv;
-  for (std::uint32_t h = 0; h <= tip.value()->height && inv.size() < 2000; ++h) {
+  for (std::uint32_t h = start; h <= tip.value()->height && inv.size() < 2000; ++h) {
     auto hh = chain_->get_hash_by_height(h);
     if (!hh.ok() || !hh.value().has_value()) continue;
     inv.push_back({InventoryType::kBlock, hh.value().value()});

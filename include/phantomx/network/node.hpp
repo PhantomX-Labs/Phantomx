@@ -118,7 +118,7 @@ class P2PNode {
   void handle_hello(PeerPtr peer, const HelloMessage& hello);
   void handle_inv(PeerPtr peer, const std::vector<InventoryItem>& items);
   void handle_get_data(PeerPtr peer, const std::vector<InventoryItem>& items);
-  void handle_get_headers(PeerPtr peer);
+  void handle_get_headers(PeerPtr peer, const Hash256Bytes& locator);
   void handle_headers(PeerPtr peer, const std::vector<Hash256Bytes>& hashes);
   void handle_addr(PeerPtr peer, const std::vector<NetAddress>& addrs);
 
