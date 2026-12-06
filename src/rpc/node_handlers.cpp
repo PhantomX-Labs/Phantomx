@@ -4465,61 +4465,175 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                        {"difficulty", std::to_string(1.0)}});
   });
 
+  server.register_method("getpooltemplate", [mempoolp, poolp, aggp, chainp, network, checkpoint_resync_error](const RpcRequest& req) {
+    if (auto blocked = checkpoint_resync_error(req)) return *blocked;
+    auto tip = chainp->tip();
+    const bool has_tip = tip.ok() && tip.value().has_value();
+    const std::uint32_t next_h = has_tip ? tip.value()->height + 1 : 0;
+    const Hash256Bytes prev = has_tip ? tip.value()->hash : Hash256Bytes{};
+    const std::uint64_t subsidy = phantomx::rewards::block_subsidy_atoms(next_h, network);
+    const std::uint64_t verifier_share = phantomx::rewards::bps_share(subsidy, phantomx::rewards::kVerifierShareBps);
+    const std::uint64_t contributor_share = subsidy - verifier_share;
+    const std::uint64_t bootstrap_end = (network == Network::kRegtest) ? 80ull : 8000ull;
+
+    phantomx::consensus::PoolRegistryState st;
+    auto regm = chainp->get_metadata("pool_registry_v1");
+    if (regm.ok() && regm.value().has_value()) {
+      const std::string& js = *regm.value();
+      auto pos = js.find("\"registry\":");
+      if (pos != std::string::npos) {
+        auto sub = js.substr(pos + 11);
+        if (!sub.empty() && sub.back() == '}') sub.pop_back();
+        auto pr = phantomx::consensus::pool_registry_from_json(sub);
+        if (pr.ok()) st = pr.value();
+      } else {
+        auto pr = phantomx::consensus::pool_registry_from_json(js);
+        if (pr.ok()) st = pr.value();
+      }
+    }
+    const auto params = phantomx::consensus::pool_only_params(network);
+    const auto vt = phantomx::consensus::resolve_verifier_payout_target(st, params, next_h, bootstrap_end, phantomx::address_hrp(network));
+    const auto committee = phantomx::consensus::select_verifier_committee(st, next_h, 0);
+    const auto turn = phantomx::consensus::select_verifier_turn(st, next_h);
+
+    std::uint64_t inc_prev = 0;
+    auto incm = chainp->get_metadata("incentive_pool_balance_atoms");
+    if (incm.ok() && incm.value().has_value()) { try { inc_prev = std::stoull(*incm.value()); } catch (...) {} }
+    std::uint64_t inc_rate_ppm = (network == Network::kRegtest) ? 10000ull : ((network == Network::kTestnet) ? 1ull : 6ull);
+    std::uint64_t inc_release = 0;
+    if (next_h >= bootstrap_end) {
+      inc_release = (inc_prev / 1000000ull) * inc_rate_ppm + ((inc_prev % 1000000ull) * inc_rate_ppm) / 1000000ull;
+      if (inc_release > inc_prev) inc_release = inc_prev;
+    }
+    if (vt.address.empty()) inc_release = 0; // credited only when verifier recipient exists
+
+    json_t* obj = json_object();
+    json_object_set_new(obj, "height", json_integer(static_cast<json_int_t>(next_h)));
+    json_object_set_new(obj, "previousblockhash", json_string(to_hex_local(prev).c_str()));
+    json_object_set_new(obj, "bits", json_string("207fffff"));
+    json_object_set_new(obj, "bits_u32", json_integer(static_cast<json_int_t>(phantomx::consensus::kPoolOnlyBits)));
+    json_object_set_new(obj, "timestamp_min", json_integer(static_cast<json_int_t>(std::time(nullptr))));
+    json_object_set_new(obj, "merkle_noncoinbase_root", json_string(std::string(64,'0').c_str()));
+    json_object_set_new(obj, "coinbasevalue", json_integer(static_cast<json_int_t>(subsidy)));
+    json_object_set_new(obj, "verifier_reward_atoms", json_integer(static_cast<json_int_t>(verifier_share)));
+    json_object_set_new(obj, "contributor_reward_atoms", json_integer(static_cast<json_int_t>(contributor_share)));
+    json_object_set_new(obj, "incentive_pool_release_atoms", json_integer(static_cast<json_int_t>(inc_release)));
+    json_object_set_new(obj, "verifier_payout_address", json_string(vt.address.c_str()));
+    json_object_set_new(obj, "verifier_payout_pool_id", json_string(turn.pool_id.c_str()));
+    json_object_set_new(obj, "verifier_payout_to_incentive_pool", json_boolean(vt.to_incentive_pool));
+    json_object_set_new(obj, "slot_pool_id", json_string(""));
+    json_object_set_new(obj, "slot_backup_pool_ids", json_string(""));
+    json_t* carr = json_array();
+    for (size_t i=0;i<committee.seat_pool_ids.size();++i) {
+      json_t* mo = json_object();
+      json_object_set_new(mo, "pool_id", json_string(committee.seat_pool_ids[i].c_str()));
+      json_object_set_new(mo, "reward_address", json_string(i<committee.seat_reward_addresses.size()?committee.seat_reward_addresses[i].c_str():""));
+      json_object_set_new(mo, "is_backup", json_boolean(false));
+      json_array_append_new(carr, mo);
+    }
+    for (size_t i=0;i<committee.backup_pool_ids.size();++i) {
+      json_t* mo = json_object();
+      json_object_set_new(mo, "pool_id", json_string(committee.backup_pool_ids[i].c_str()));
+      json_object_set_new(mo, "reward_address", json_string(i<committee.backup_reward_addresses.size()?committee.backup_reward_addresses[i].c_str():""));
+      json_object_set_new(mo, "is_backup", json_boolean(true));
+      json_array_append_new(carr, mo);
+    }
+    json_object_set_new(obj, "committee", carr);
+    json_object_set_new(obj, "committee_quorum", json_integer(static_cast<json_int_t>(committee.quorum)));
+    json_object_set_new(obj, "activation_active", json_boolean(phantomx::consensus::pool_only_active(network, next_h)));
+    json_object_set_new(obj, "self_registration_allowed", json_boolean(true));
+    json_t* txs = json_array();
+    json_object_set_new(obj, "transactions", txs); // mempool selection omitted for minimal E2E
+    char* text = json_dumps(obj, JSON_COMPACT);
+    std::string out = text != nullptr ? text : "{}";
+    if (text != nullptr) free(text);
+    json_decref(obj);
+    return ok(req.id, {{"template_json", out},
+                       {"height", std::to_string(next_h)},
+                       {"previousblockhash", to_hex_local(prev)},
+                       {"bits", "207fffff"},
+                       {"coinbasevalue", std::to_string(subsidy)}});
+  });
+
   server.register_method("submitblock", [poolp, aggp, chainp, mempoolp, network,
                                           verify_session_certificate,
                                           select_attested_allocation,
                                           checkpoint_resync_error](const RpcRequest& req) {
     if (auto blocked = checkpoint_resync_error(req)) return *blocked;
-    if (g_poi_master.requireActivePoolSession && !poi_session_authorized(
-            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count()))) {
-      return err(req.id, RpcErrorCode::kForbidden, "submitblock requires an active pool session");
+    // Simple rate limit (owner decision 2026-12-06).
+    {
+      static std::mutex g_submitblock_rl_mu;
+      static std::uint64_t g_submitblock_rl_window_ms = 0;
+      static std::uint32_t g_submitblock_rl_count = 0;
+      const auto now_ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::system_clock::now().time_since_epoch()).count());
+      std::scoped_lock lk(g_submitblock_rl_mu);
+      if (now_ms - g_submitblock_rl_window_ms > 1000) { g_submitblock_rl_window_ms = now_ms; g_submitblock_rl_count = 0; }
+      if (++g_submitblock_rl_count > 500) {
+        return err(req.id, RpcErrorCode::kForbidden, "submitblock rate limit exceeded");
+      }
     }
     const auto it = req.params.find("hex");
     if (it == req.params.end()) return err(req.id, RpcErrorCode::kInvalidParams, "missing param hex");
     std::vector<std::uint8_t> raw;
     if (!from_hex(it->second, raw)) return err(req.id, RpcErrorCode::kInvalidParams, "invalid hex");
     auto blk = phantomx::deserialize_block(raw);
-    if (!blk.ok()) return err(req.id, RpcErrorCode::kInvalidParams, blk.error().to_string());
+    if (!blk.ok()) {
+      // preserve pre-activation fail-closed behavior for malformed submissions
+      if (g_poi_master.requireActivePoolSession && !poi_session_authorized(
+              static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::system_clock::now().time_since_epoch()).count()))) {
+        return err(req.id, RpcErrorCode::kForbidden, "submitblock requires an active pool session");
+      }
+      return err(req.id, RpcErrorCode::kInvalidParams, blk.error().to_string());
+    }
     const auto submitted_hash = to_hex_local(phantomx::block_hash(blk.value().header));
-    if (g_poi_master.requireActivePoolSession && poi_certificate_required()) {
-      std::string poolReward;
-      std::string certificate;
-      std::string evidence;
-      std::uint64_t epoch = 0;
-      {
-        std::scoped_lock lk(g_poi_session_mu);
-        poolReward = g_poi_session_pool_reward_address;
-        certificate = g_poi_session_certificate_hash;
-        evidence = g_poi_session_evidence_hash;
-        epoch = g_poi_session_epoch.load();
+    const bool post_activation = phantomx::consensus::pool_only_active(network, blk.value().header.height);
+    if (!post_activation) {
+      if (g_poi_master.requireActivePoolSession && !poi_session_authorized(
+              static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::system_clock::now().time_since_epoch()).count()))) {
+        return err(req.id, RpcErrorCode::kForbidden, "submitblock requires an active pool session");
       }
-      if (poolReward.empty() || certificate.empty() || evidence.empty()) {
-        return err(req.id, RpcErrorCode::kForbidden, "submitblock requires a live attested pool session");
-      }
-      std::string verificationReason;
-      if (!verify_session_certificate(certificate, epoch, evidence, poolReward, verificationReason)) {
-        clear_poi_session();
-        return err(req.id, RpcErrorCode::kForbidden, verificationReason);
-      }
-      std::string selectionReason;
-      const auto selection = select_attested_allocation(
-          epoch, poi_next_height(*chainp), certificate, selectionReason);
-      if (!selection.has_value() || selection->reward_address != poolReward) {
-        return err(req.id, RpcErrorCode::kForbidden,
-                   selectionReason.empty()
-                       ? "submitted block certificate is not the canonical I5 allocation for this slot"
-                       : selectionReason);
-      }
-      if (blk.value().transactions.empty() || blk.value().transactions.front().outputs.empty()) {
-        return err(req.id, RpcErrorCode::kInvalidParams, "submitted block has no coinbase output");
-      }
-      auto expected = phantomx::script_pubkey_for_address(
-          poolReward, phantomx::address_hrp(network));
-      if (!expected.ok() ||
-          blk.value().transactions.front().outputs.front().script_pubkey != expected.value()) {
-        return err(req.id, RpcErrorCode::kForbidden,
-                   "submitblock coinbase does not pay the verifier-attested pool address");
+      if (g_poi_master.requireActivePoolSession && poi_certificate_required()) {
+        std::string poolReward;
+        std::string certificate;
+        std::string evidence;
+        std::uint64_t epoch = 0;
+        {
+          std::scoped_lock lk(g_poi_session_mu);
+          poolReward = g_poi_session_pool_reward_address;
+          certificate = g_poi_session_certificate_hash;
+          evidence = g_poi_session_evidence_hash;
+          epoch = g_poi_session_epoch.load();
+        }
+        if (poolReward.empty() || certificate.empty() || evidence.empty()) {
+          return err(req.id, RpcErrorCode::kForbidden, "submitblock requires a live attested pool session");
+        }
+        std::string verificationReason;
+        if (!verify_session_certificate(certificate, epoch, evidence, poolReward, verificationReason)) {
+          clear_poi_session();
+          return err(req.id, RpcErrorCode::kForbidden, verificationReason);
+        }
+        std::string selectionReason;
+        const auto selection = select_attested_allocation(
+            epoch, poi_next_height(*chainp), certificate, selectionReason);
+        if (!selection.has_value() || selection->reward_address != poolReward) {
+          return err(req.id, RpcErrorCode::kForbidden,
+                     selectionReason.empty()
+                         ? "submitted block certificate is not the canonical I5 allocation for this slot"
+                         : selectionReason);
+        }
+        if (blk.value().transactions.empty() || blk.value().transactions.front().outputs.empty()) {
+          return err(req.id, RpcErrorCode::kInvalidParams, "submitted block has no coinbase output");
+        }
+        auto expected = phantomx::script_pubkey_for_address(
+            poolReward, phantomx::address_hrp(network));
+        if (!expected.ok() ||
+            blk.value().transactions.front().outputs.front().script_pubkey != expected.value()) {
+          return err(req.id, RpcErrorCode::kForbidden,
+                     "submitblock coinbase does not pay the verifier-attested pool address");
+        }
       }
     }
     const auto finalized = chainp->get_metadata("finalized_height");

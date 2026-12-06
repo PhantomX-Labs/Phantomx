@@ -838,11 +838,30 @@ Result<void> ChainDatabase::validate_block_structure(const Block& block) const {
         }
       }
     }
+    // Decision 2026-12-06: self-registration - allow PoolRegister in same block to satisfy registry checks.
+    consensus::PoolRegistryState reg_st_for_block = reg_st;
+    for (const auto& tx : block.transactions) {
+      for (const auto& out : tx.outputs) {
+        auto payload = extract_pool_payload_from_script(out.script_pubkey);
+        if (!payload.has_value()) continue;
+        auto dec = consensus::decode_pool_tx_payload(*payload);
+        if (!dec.ok()) continue;
+        if (dec.value().op == "register" && dec.value().pool_id == c.pool_id) {
+          const auto existing = consensus::pool_registry_find(reg_st_for_block, dec.value().pool_id);
+          const bool already_active = existing.has_value() && existing->status == "active";
+          if (!already_active) {
+            std::string aerr;
+            (void)consensus::apply_pool_tx_payload(reg_st_for_block, dec.value(), block.header.height, bootstrap_end_v,
+                                                  (network_==Network::kRegtest?50000000000ull:5000000000000ull), 1000, &aerr);
+          }
+        }
+      }
+    }
     if (block.header.height >= bootstrap_end_v) {
-      auto committee = consensus::select_verifier_committee(reg_st, block.header.height, 0);
+      auto committee = consensus::select_verifier_committee(reg_st_for_block, block.header.height, 0);
       const bool committee_pubkeys = committee.ok && committee.leader_pool_id.size() == 64;
       if (committee_pubkeys) {
-        auto sv = consensus::verify_block_attestation_committee(c, reg_st, block.header.bits, committee.leader_pool_id);
+        auto sv = consensus::verify_block_attestation_committee(c, reg_st_for_block, block.header.bits, committee.leader_pool_id);
         if (!sv.ok()) return sv;
       } else {
         auto sv = consensus::verify_block_attestation(c, params, block.header.bits);
@@ -864,7 +883,7 @@ Result<void> ChainDatabase::validate_block_structure(const Block& block) const {
     if (block.transactions[0].outputs[0].amount_atoms < contributor_share) {
       return MakeError(ErrorCode::kInvalidArgument, "coinbase contributor share below minimum");
     }
-    const auto vp_target = consensus::resolve_verifier_payout_target(reg_st, params, block.header.height, bootstrap_end_v, phantomx::address_hrp(network_));
+    const auto vp_target = consensus::resolve_verifier_payout_target(reg_st_for_block, params, block.header.height, bootstrap_end_v, phantomx::address_hrp(network_));
     if (!vp_target.address.empty()) {
       if (block.transactions[0].outputs.size() < 2) {
         return MakeError(ErrorCode::kInvalidArgument, "coinbase missing deterministic verifier payout output");
