@@ -925,9 +925,15 @@ Result<void> ChainDatabase::validate_block(const Block& block) const {
     if (block.header.height != current_tip.value()->height + 1) return MakeError(ErrorCode::kInvalidArgument, "bad_height");
     if (block.header.timestamp <  current_tip.value()->height /* deterministic lower-bound guard */) return MakeError(ErrorCode::kInvalidArgument, "bad_timestamp");
   }
-  auto utxos_r = load_utxo_set();
-  if (!utxos_r.ok()) return utxos_r.error();
-  const auto& utxos = utxos_r.value();
+  // Load only referenced UTXOs (avoid full-set scan per block).
+  UtxoSet utxos;
+  for (std::size_t i = 1; i < block.transactions.size(); ++i) {
+    for (const auto& in : block.transactions[i].inputs) {
+      auto u = get_utxo(in.prevout);
+      if (!u.ok()) return u.error();
+      if (u.value().has_value()) utxos.add(in.prevout, *u.value());
+    }
+  }
   std::uint64_t fees = 0;
   for (std::size_t i = 1; i < block.transactions.size(); ++i) {
     auto v = validate_transaction(block.transactions[i], utxos, true, block.header.height);
@@ -1255,9 +1261,15 @@ Result<void> ChainDatabase::connect_block_in_tx(const Block& block) {
   auto s = validate_block_structure(block);
   if (!s.ok()) return s;
 
-  auto utxos_r = load_utxo_set();
-  if (!utxos_r.ok()) return utxos_r.error();
-  const auto& utxos = utxos_r.value();
+  // Load only referenced UTXOs (avoid full-set scan per block).
+  UtxoSet utxos;
+  for (std::size_t i = 1; i < block.transactions.size(); ++i) {
+    for (const auto& in : block.transactions[i].inputs) {
+      auto u = get_utxo(in.prevout);
+      if (!u.ok()) return u.error();
+      if (u.value().has_value()) utxos.add(in.prevout, *u.value());
+    }
+  }
   std::uint64_t fees = 0;
   for (std::size_t i = 1; i < block.transactions.size(); ++i) {
     auto v = validate_transaction(block.transactions[i], utxos, true, block.header.height);

@@ -41,7 +41,7 @@ struct NetworkConfig {
   std::uint32_t idle_timeout_ms = kIdleTimeoutMs;
   std::uint32_t reconnect_interval_ms = 500;
   std::size_t max_message_size = kMaxMessageSize;
-  std::uint32_t rate_limit_per_sec = 500;
+  std::uint32_t rate_limit_per_sec = 2000;
   std::uint32_t ban_duration_sec = 86400;  // 24h default; temporary ban for misbehaving peers
   std::vector<NetAddress> seed_peers;
   bool discover_peers = true;  // Dial addresses learned via ADDR messages.
