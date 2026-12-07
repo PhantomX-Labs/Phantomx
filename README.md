@@ -86,3 +86,12 @@ All documentation is written in **English**. Keep new and updated docs in Englis
 ## License
 
 This project is licensed under the [MIT License](LICENSE). Forks and redistributions must include the copyright and license notice.
+
+## Local dev (Consensus branch)
+
+This branch is **regtest-only**. Testnet/mainnet are disabled in code.
+
+- Run guides: `docs/RUN_YOUR_OWN_POOL.md`, `docs/RUN_YOUR_OWN_VERIFIER.md`
+- Setup scripts: `scripts/setup_pool_instance.sh`, `scripts/setup_verifier_instance.sh`
+- E2E: `scripts/run-e2e.sh` (includes pool integration + reorg/invalid-block checks)
+- Checklist: `checklist.md`
