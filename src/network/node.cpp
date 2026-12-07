@@ -507,7 +507,15 @@ void P2PNode::handle_message(PeerPtr peer, const Message& msg) {
       if (!chain_) return;
       const bool is_bft_block = msg.type == MessageType::kBftBlock;
       auto blk = deserialize_block(msg.payload);
-      if (!blk.ok()) { score_peer(peer, kScoreInvalidMessage, true, false, false); return; }
+      if (!blk.ok()) {
+        const auto peer_desc = peer->info.host + ":" + std::to_string(peer->info.listen_port != 0 ? peer->info.listen_port : peer->info.port);
+        std::clog << "{\"event\":\"p2p_block_rejected\",\"peer_id\":" << peer->id
+                  << ",\"peer\":\"" << peer_desc << "\""
+                  << ",\"reason\":\"" << blk.error().to_string() << "\"}" << std::endl;
+        score_peer(peer, kScoreInvalidMessage, true, false, false);
+        peer->info.score.score = std::min(peer->info.score.score, kBanScore);
+        return;
+      }
       const auto allowed = chain_->resync_allows_block(blk.value());
       if (!allowed.ok() || !allowed.value()) return;
       {
