@@ -237,57 +237,7 @@ async function main(){
     const merkleNonCoinbase = hx(tmpl.merkle_noncoinbase_root || '0'.repeat(64));
     const tTemplate = now();
 
-    // 3. build commitment request
-    const c={
-      network_tag:network,
-      height,
-      prev_hash:prev,
-      merkle_noncoinbase_root:merkleNonCoinbase,
-      pool_id:pool.id,
-      pool_reward_address:pool.reward,
-      slot_id:height,
-      attested_weight:attestedWeight,
-      active_miners:4,
-      epoch:0,
-      certificate_hash_hex:'0'.repeat(64),
-      evidence_hash_hex:'0'.repeat(64),
-      snapshot_id_hex:'0'.repeat(64),
-      worker_contribution_root:hx(wcrHex),
-      signatures:[]
-    };
-    const msg=signingMessage(c,bits);
-    const req={
-      network:network,
-      height,
-      prev_hash:bh(prev),
-      merkle_noncoinbase_root:bh(merkleNonCoinbase),
-      pool_id:pool.id,
-      pool_reward_address:pool.reward,
-      slot_id:height,
-      attested_weight:attestedWeight,
-      epoch:0,
-      certificate_hash_hex:'0'.repeat(64),
-      evidence_hash_hex:'0'.repeat(64),
-      snapshot_id_hex:'0'.repeat(64),
-      worker_contribution_root:wcrHex,
-      bits
-    };
-
-    // 4. ask committee signers (VPS via tunnel) - parallel for latency
-    const signResults = await Promise.all(signerEndpoints.map((ep,i)=>signViaHttp(ep, req, 6000).then(sr=>({i:i+1,ep,sr}))));
-    const perSigner=[];
-    for(const {i,ep,sr} of signResults){
-      perSigner.push({i,ms:sr.ms,ok:sr.ok,error:sr.error||(sr.r&&sr.r.error)||undefined});
-      if(sr.ok && sr.r && sr.r.signature_hex && sr.r.verifier_pubkey){
-        c.signatures.push({pub:String(sr.r.verifier_pubkey).toLowerCase(), sig:String(sr.r.signature_hex).toLowerCase()});
-      }
-    }
-    const tSigned=now();
-    if(c.signatures.length < threshold){
-      return {ok:false,stage:'sign',height,error:`quorum_not_met ${c.signatures.length}/${threshold}`,perSigner,snapshot:{total_p_live:snap.total_p_live,attested_weight:attestedWeight,wcr:wcrHex,leaves_count:snap.leaves_count}};
-    }
-
-    // 5. build coinbase + optional self-register tx (after coinbase maturity)
+    // 3. build optional self-register tx FIRST (so noncb root is known before signing)
     const COINBASE_MATURITY=100;
     const extraTxs=[];
     if(!pool.registerDone && pool.firstCoinbaseTxid && pool.firstCoinbaseHeight>0 && height >= pool.firstCoinbaseHeight + COINBASE_MATURITY){
@@ -301,30 +251,57 @@ async function main(){
       signInput(regTx,0,pool.rewardSpk,pool.key);
       extraTxs.push(regTx);
     }
-    const noncbRoot=merkleRoot(extraTxs.map(t=>txid(t)));
-    // recompute commitment with actual noncb root (and signatures were over merkleNonCoinbase from template; template gave 0 roots for empty mempool)
-    // Our template gives merkle_noncoinbase_root for mempool txs; extraTxs are pool-created - we must use merkle root of those.
-    // If we added extra tx, we need to re-sign with that root.
-    let finalC=c; let finalPerSigner=perSigner; let finalTSigned=tSigned;
-    const actualNoncb = noncbRoot;
-    if(bh(actualNoncb) !== bh(merkleNonCoinbase)){
-      // re-sign with actual root
-      const c2={...c, merkle_noncoinbase_root:actualNoncb, signatures:[]};
-      const req2={...req, merkle_noncoinbase_root:bh(actualNoncb)};
-      const msg2=signingMessage(c2,bits);
-      const signResults2 = await Promise.all(signerEndpoints.map((ep,i)=>signViaHttp(ep, req2, 6000).then(sr=>({i:i+1,ep,sr}))));
-      const per2=[];
-      for(const {i,ep,sr} of signResults2){
-        per2.push({i,ms:sr.ms,ok:sr.ok,error:sr.error||(sr.r&&sr.r.error)||undefined,resign:true});
-        if(sr.ok && sr.r && sr.r.signature_hex && sr.r.verifier_pubkey){
-          c2.signatures.push({pub:String(sr.r.verifier_pubkey).toLowerCase(), sig:String(sr.r.signature_hex).toLowerCase()});
-        }
-      }
-      finalC=c2; finalPerSigner=perSigner.concat(per2); finalTSigned=now();
-      if(c2.signatures.length < threshold){
-        return {ok:false,stage:'sign_resign',height,error:`quorum_not_met ${c2.signatures.length}/${threshold}`,perSigner:finalPerSigner,snapshot:{total_p_live:snap.total_p_live,attested_weight:attestedWeight,wcr:wcrHex}};
+    const actualNoncb = merkleRoot(extraTxs.map(t=>txid(t)));
+
+    // 4. build commitment request (with actual noncb root)
+    const c={
+      network_tag:network,
+      height,
+      prev_hash:prev,
+      merkle_noncoinbase_root:actualNoncb,
+      pool_id:pool.id,
+      pool_reward_address:pool.reward,
+      slot_id:height,
+      attested_weight:attestedWeight,
+      active_miners:4,
+      epoch:0,
+      certificate_hash_hex:'0'.repeat(64),
+      evidence_hash_hex:'0'.repeat(64),
+      snapshot_id_hex:'0'.repeat(64),
+      worker_contribution_root:hx(wcrHex),
+      signatures:[]
+    };
+    const req={
+      network:network,
+      height,
+      prev_hash:bh(prev),
+      merkle_noncoinbase_root:bh(actualNoncb),
+      pool_id:pool.id,
+      pool_reward_address:pool.reward,
+      slot_id:height,
+      attested_weight:attestedWeight,
+      epoch:0,
+      certificate_hash_hex:'0'.repeat(64),
+      evidence_hash_hex:'0'.repeat(64),
+      snapshot_id_hex:'0'.repeat(64),
+      worker_contribution_root:wcrHex,
+      bits
+    };
+
+    // 5. ask committee signers (VPS via tunnel) - parallel
+    const signResults = await Promise.all(signerEndpoints.map((ep,i)=>signViaHttp(ep, req, 6000).then(sr=>({i:i+1,ep,sr}))));
+    const perSigner=[];
+    for(const {i,ep,sr} of signResults){
+      perSigner.push({i,ms:sr.ms,ok:sr.ok,error:sr.error||(sr.r&&sr.r.error)||undefined});
+      if(sr.ok && sr.r && sr.r.signature_hex && sr.r.verifier_pubkey){
+        c.signatures.push({pub:String(sr.r.verifier_pubkey).toLowerCase(), sig:String(sr.r.signature_hex).toLowerCase()});
       }
     }
+    const tSigned=now();
+    if(c.signatures.length < threshold){
+      return {ok:false,stage:'sign',height,error:`quorum_not_met ${c.signatures.length}/${threshold}`,perSigner,snapshot:{total_p_live:snap.total_p_live,attested_weight:attestedWeight,wcr:wcrHex,leaves_count:snap.leaves_count}};
+    }
+    const finalC=c; const finalPerSigner=perSigner; const finalTSigned=tSigned;
     const commitment=commitmentScriptSig(finalC);
     const coin={version:1,kind:1,inputs:[{prev_txid:Buffer.alloc(32,0),prev_vout:0xFFFFFFFF,script_sig:commitment,sequence:0xFFFFFFFF}],outputs:[],locktime:0};
     const subsidy=BigInt(tmpl.coinbasevalue||0);
