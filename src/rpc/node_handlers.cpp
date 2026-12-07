@@ -4558,7 +4558,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
   server.register_method("submitblock", [poolp, aggp, chainp, mempoolp, network,
                                           verify_session_certificate,
                                           select_attested_allocation,
-                                          checkpoint_resync_error](const RpcRequest& req) {
+                                          checkpoint_resync_error, p2p](const RpcRequest& req) {
     if (auto blocked = checkpoint_resync_error(req)) return *blocked;
     // Simple rate limit (owner decision 2026-12-06).
     {
@@ -4656,6 +4656,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     auto applied = chainp->apply_block(blk.value());
     if (!applied.ok()) return err(req.id, RpcErrorCode::kInvalidParams, applied.error().to_string());
     for (const auto& tx : blk.value().transactions) mempoolp->remove(phantomx::txid(tx));
+    if (p2p) (void)p2p->broadcast_block(blk.value());
     return ok(req.id, {{"status", "accepted"}, {"hash", to_hex_local(phantomx::block_hash(blk.value().header))}});
   });
 
