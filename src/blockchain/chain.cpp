@@ -884,31 +884,42 @@ Result<void> ChainDatabase::validate_block_structure(const Block& block) const {
       return MakeError(ErrorCode::kInvalidArgument, "coinbase contributor share below minimum");
     }
     const auto vp_target = consensus::resolve_verifier_payout_target(reg_st_for_block, params, block.header.height, bootstrap_end_v, phantomx::address_hrp(network_));
+    std::uint64_t inc_release = 0;
+    if (block.header.height >= bootstrap_end_v) {
+      std::uint64_t inc_prev_bal = 0;
+      auto inc_cur = const_cast<ChainDatabase*>(this)->get_metadata("incentive_pool_balance_atoms");
+      if (inc_cur.ok() && inc_cur.value().has_value()) { try { inc_prev_bal = std::stoull(*inc_cur.value()); } catch (...) { inc_prev_bal = 0; } }
+      const std::uint64_t inc_rate_ppm = (network_ == Network::kRegtest) ? 10000ull : ((network_ == Network::kTestnet) ? 1ull : 6ull);
+      inc_release = (inc_prev_bal / 1000000ull) * inc_rate_ppm + ((inc_prev_bal % 1000000ull) * inc_rate_ppm) / 1000000ull;
+      if (inc_release > inc_prev_bal) inc_release = inc_prev_bal;
+    }
+    std::uint64_t max_coinbase_total = 0;
     if (!vp_target.address.empty()) {
       if (block.transactions[0].outputs.size() < 2) {
         return MakeError(ErrorCode::kInvalidArgument, "coinbase missing deterministic verifier payout output");
       }
-      std::uint64_t expected_verifier_amount = verifier_share;
-      if (block.header.height >= bootstrap_end_v) {
-        std::uint64_t inc_prev_bal = 0;
-        auto inc_cur = const_cast<ChainDatabase*>(this)->get_metadata("incentive_pool_balance_atoms");
-        if (inc_cur.ok() && inc_cur.value().has_value()) { try { inc_prev_bal = std::stoull(*inc_cur.value()); } catch (...) { inc_prev_bal = 0; } }
-        const std::uint64_t inc_rate_ppm = (network_ == Network::kRegtest) ? 10000ull : ((network_ == Network::kTestnet) ? 1ull : 6ull);
-        std::uint64_t inc_release = (inc_prev_bal / 1000000ull) * inc_rate_ppm + ((inc_prev_bal % 1000000ull) * inc_rate_ppm) / 1000000ull;
-        if (inc_release > inc_prev_bal) inc_release = inc_prev_bal;
-        expected_verifier_amount += inc_release;
-      }
+      std::uint64_t expected_verifier_amount = verifier_share + inc_release;
       auto vscript = phantomx::script_pubkey_for_address(vp_target.address, phantomx::address_hrp(network_));
       if (!vscript.ok()) return MakeError(ErrorCode::kConfigError, "unable to derive deterministic verifier payout address");
       if (block.transactions[0].outputs[1].amount_atoms != expected_verifier_amount ||
           block.transactions[0].outputs[1].script_pubkey != vscript.value()) {
         return MakeError(ErrorCode::kInvalidArgument, "coinbase verifier payout not deterministic selection");
       }
+      max_coinbase_total = contributor_share + expected_verifier_amount;
     } else if (vp_target.to_incentive_pool) {
       // Incentive-pool fallback: no verifier recipient resolved; 10% credited on connect.
       // Accept coinbase without verifier payout output (contributor share still required).
+      max_coinbase_total = contributor_share;
     } else {
       return MakeError(ErrorCode::kConfigError, "unable to derive deterministic verifier payout address");
+    }
+    std::uint64_t coinbase_total = 0;
+    for (const auto& o : block.transactions[0].outputs) {
+      if (coinbase_total > UINT64_MAX - o.amount_atoms) return MakeError(ErrorCode::kInvalidArgument, "coinbase total overflow");
+      coinbase_total += o.amount_atoms;
+    }
+    if (coinbase_total > max_coinbase_total) {
+      return MakeError(ErrorCode::kInvalidArgument, "coinbase total exceeds allowed subsidy");
     }
   }
   return Result<void>{};
