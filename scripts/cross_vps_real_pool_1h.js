@@ -134,7 +134,7 @@ async function main(){
   const rpcB=(m,p)=>rpc(nodeBRpc,nodeBToken,m,p);
   const getHeight=async(url,token)=>{ const r=await rpcRaw(url,token,'getblockcount',{}); if(r.error) throw r.error; const v=r.result; return Number(typeof v==='object'?(v.block_count??v.height??0):v); };
   const getTip=async(url,token)=>{ const r=await rpcRaw(url,token,'getbestblockhash',{}); if(r.error) throw r.error; const v=r.result; return String(typeof v==='object'?(v.hash??v.bestblockhash??''):v); };
-  const ssh=(cmd)=>{ if(!sshVps) return {ok:false,error:'no ssh_vps'}; const r=spawnSync('bash',['-lc', sshVps+' '+JSON.stringify(cmd)],{encoding:'utf8',timeout:15000}); return {ok:r.status===0,stdout:(r.stdout||'').trim(),stderr:(r.stderr||'').trim(),status:r.status}; };
+  const ssh=(cmd)=>{ const full = (!sshVps || sshVps==='local') ? cmd : (sshVps+' '+JSON.stringify(cmd)); const r=spawnSync('bash',['-lc', full],{encoding:'utf8',timeout:15000}); return {ok:r.status===0,stdout:(r.stdout||'').trim(),stderr:(r.stderr||'').trim(),status:r.status}; };
 
   // initial chain state
   let tipHeight=await getHeight(rpcUrl,rpcToken);
@@ -327,13 +327,8 @@ async function main(){
       return {ok:false,stage:'submit',height,error:err,perSigner:finalPerSigner,snapshot:{total_p_live:snap.total_p_live,attested_weight:attestedWeight,wcr:wcrHex,leaves_count:snap.leaves_count}};
     }
 
-    // 7. wait for B to sync
-    let bSynced=false; let bSyncMs=0; const bWait0=now();
-    for(let i=0;i<50;i++){
-      try{ const bhh=await getHeight(nodeBRpc,nodeBToken); if(bhh>=height){ bSynced=true; bSyncMs=now()-bWait0; break; } }catch(_){ }
-      await sleep(200);
-    }
-    if(!bSynced) bSyncMs=now()-bWait0;
+    // 7. B sync checked by periodic report (avoid tunnel RTT in block critical path)
+    let bSynced=null; let bSyncMs=0;
 
     // update state
     prevHash=blockHash(header);
