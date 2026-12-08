@@ -77,6 +77,12 @@ async function signViaHttp(endpoint, req, timeoutMs){
   }
 }
 
+async function registerEvidence(poolApi, adminToken, payload){
+  const headers={'content-type':'application/json'}; if(adminToken) headers['x-admin-token']=adminToken;
+  const r=await fetch(poolApi.replace(/\/$/,'') + '/api/admin/local/block-evidence',{method:'POST',headers,body:JSON.stringify(payload)});
+  const txt=await r.text(); try{return JSON.parse(txt);}catch(_){return {ok:false,error:'bad json',raw:txt.slice(0,200)};}
+}
+
 async function getSnapshot(poolApi, poolId){
   // real pool path: read P_live snapshot from poi-pool
   try{
@@ -111,11 +117,15 @@ async function main(){
   const sshVps=arg('ssh_vps',''); // e.g. "ssh -i ... root@10.129.215.230"
   const vpsSignerPidFiles=arg('vps_signer_pid_files',''); // comma separated remote pid file paths
   const vpsSignerStartCmds=arg('vps_signer_start_cmds',''); // separated by ;;
+  const adminToken=arg('admin_token','');
+  const adminTokenFile=arg('admin_token_file','');
   const pools=[
     {id:arg('pool1_id','pool-vps-1'), reward:arg('pool1_reward',''), api:arg('pool1_api','http://127.0.0.1:18081'), seed:arg('pool1_seed','a1'), enabled:true, registerDone:false, firstCoinbaseTxid:null, firstCoinbaseAmount:0n, blocks:0},
     {id:arg('pool2_id','pool-vps-2'), reward:arg('pool2_reward',''), api:arg('pool2_api','http://127.0.0.1:18082'), seed:arg('pool2_seed','a2'), enabled:true, registerDone:false, firstCoinbaseTxid:null, firstCoinbaseAmount:0n, blocks:0},
   ];
   for(const p of pools){ if(!p.reward) throw new Error('missing reward for '+p.id); p.rewardSpk=spkForAddr(p.reward,hrp); p.key=keyFromSeed(p.seed); p.keySpk=p2pkScript(p.key.pub); p.firstCoinbaseHeight=0; }
+  let adminTok = adminToken;
+  if(!adminTok && adminTokenFile){ try{ adminTok=fs.readFileSync(adminTokenFile,'utf8').trim(); }catch(_){ } }
 
   fs.mkdirSync(outDir,{recursive:true});
   const logPath=outDir+'/events.log';
@@ -133,7 +143,20 @@ async function main(){
   const rpcA=(m,p)=>rpc(rpcUrl,rpcToken,m,p);
   const rpcB=(m,p)=>rpc(nodeBRpc,nodeBToken,m,p);
   const getHeight=async(url,token)=>{ const r=await rpcRaw(url,token,'getblockcount',{}); if(r.error) throw r.error; const v=r.result; return Number(typeof v==='object'?(v.block_count??v.height??0):v); };
-  const getTip=async(url,token)=>{ const r=await rpcRaw(url,token,'getbestblockhash',{}); if(r.error) throw r.error; const v=r.result; return String(typeof v==='object'?(v.hash??v.bestblockhash??''):v); };
+  const getTip=async(url,token)=>{
+    const r=await rpcRaw(url,token,'getbestblockhash',{});
+    if(!r.error){
+      const v=r.result;
+      const h=String(typeof v==='object'&&v!==null?(v.hash??v.bestblockhash??v.blockhash??''): (v??''));
+      if(h && h!=='undefined' && h!=='null') return h;
+    }
+    // fallback: getblockhash at height
+    const h=await getHeight(url,token);
+    const r2=await rpcRaw(url,token,'getblockhash',{height:h});
+    if(r2.error) throw r2.error;
+    const v2=r2.result;
+    return String(typeof v2==='object'&&v2!==null?(v2.blockhash??v2.hash??''):(v2??''));
+  };
   const ssh=(cmd)=>{ const full = (!sshVps || sshVps==='local') ? cmd : (sshVps+' '+JSON.stringify(cmd)); const r=spawnSync('bash',['-lc', full],{encoding:'utf8',timeout:15000}); return {ok:r.status===0,stdout:(r.stdout||'').trim(),stderr:(r.stderr||'').trim(),status:r.status}; };
 
   // initial chain state
@@ -169,10 +192,10 @@ async function main(){
     const base='/root/phx-vps-regtest';
     const port=19090+signerIdx;
     const key=`${base}/signer${signerIdx}/key.seed.hex`;
-    const st=`${dir}/signer${signerIdx}.state.json`;
+    const st=`${dir}/signer${signerIdx}.state.jsonl`;
     const log=`${dir}/signer${signerIdx}.log`;
     const pidf=`${dir}/signer${signerIdx}.pid`;
-    return `nohup env PORT=${port} HOST=127.0.0.1 PHX_VERIFIER_KEY_FILE=${key} PHX_VERIFIER_SIGNER_STATE=${st} SIGNER_SCRIPT=${base}/verifier-signer.js node ${base}/signer-http.js ${port} >> ${log} 2>&1 & echo $! > ${pidf}`;
+    return `nohup env PORT=${port} HOST=127.0.0.1 PHX_VERIFIER_KEY_FILE=${key} PHX_VERIFIER_SIGNER_STATE=${st} PHX_SIGNER_BATCH_MS=20 node ${base}/signer-http.js ${port} >> ${log} 2>&1 & echo $! > ${pidf}`;
   }
   function stopRemoteSigner(i){
     const pf=vpsPidPath(i); if(!pf) return {ok:false,error:'no pid path'};
@@ -204,16 +227,16 @@ async function main(){
         p.active=true; p.started_at=iso(); state.perturbations.push({name:p.name,action:'start',at_sec:elapsedSec,ts:iso()});
         if(p.name==='signer1_down_5m'){ stopRemoteSigner(1); }
         if(p.name==='signer2_down_2m'){ stopRemoteSigner(1); stopRemoteSigner(2); }
-        if(p.name==='pool2_down_5m'){ pools[1].enabled=false; log({event:'pool_disabled',pool:pools[1].id}); }
-        if(p.name==='tunnel_down_30s'){ stopTunnel(); }
+        if(p.name==='pool2_down_5m'){ pools[1].enabled=false; log({event:'pool_disabled',pool:pools[1].id}); const cmd=arg('pool2_stop_cmd',''); if(cmd){ const r=spawnSync('bash',['-lc',cmd],{encoding:'utf8',timeout:15000}); log({event:'pool2_stop_cmd',status:r.status,stdout:(r.stdout||'').trim().slice(0,200)}); } }
+        if(p.name==='tunnel_down_30s'){ const cmd=arg('tunnel_stop_cmd',''); if(cmd){ const r=spawnSync('bash',['-lc',cmd],{encoding:'utf8',timeout:15000}); log({event:'tunnel_stop_cmd',status:r.status,stdout:(r.stdout||'').trim().slice(0,200)}); } else { stopTunnel(); } }
         log({event:'perturbation_start',name:p.name,elapsed_sec:elapsedSec});
       }
       if(p.active && elapsedSec >= p.endSec){
         p.active=false; p.done=true; p.ended_at=iso(); state.perturbations.push({name:p.name,action:'end',at_sec:elapsedSec,ts:iso()});
         if(p.name==='signer1_down_5m'){ startRemoteSigner(1); }
         if(p.name==='signer2_down_2m'){ startRemoteSigner(1); startRemoteSigner(2); }
-        if(p.name==='pool2_down_5m'){ pools[1].enabled=true; log({event:'pool_enabled',pool:pools[1].id}); }
-        if(p.name==='tunnel_down_30s'){ startTunnel(); await sleep(2000); }
+        if(p.name==='pool2_down_5m'){ const cmd=arg('pool2_start_cmd',''); if(cmd){ const r=spawnSync('bash',['-lc',cmd],{encoding:'utf8',timeout:20000}); log({event:'pool2_start_cmd',status:r.status,stdout:(r.stdout||'').trim().slice(0,200)}); } pools[1].enabled=true; log({event:'pool_enabled',pool:pools[1].id}); }
+        if(p.name==='tunnel_down_30s'){ const cmd=arg('tunnel_start_cmd',''); if(cmd){ const r=spawnSync('bash',['-lc',cmd],{encoding:'utf8',timeout:20000}); log({event:'tunnel_start_cmd',status:r.status,stdout:(r.stdout||'').trim().slice(0,200)}); } else { startTunnel(); } await sleep(2000); }
         log({event:'perturbation_end',name:p.name,elapsed_sec:elapsedSec});
       }
     }
@@ -338,7 +361,8 @@ async function main(){
     if(!pool.firstCoinbaseTxid){ pool.firstCoinbaseTxid=txid(coin); pool.firstCoinbaseAmount=minerShare; pool.firstCoinbaseHeight=height; }
     if(extraTxs.length>0) pool.registerDone=true;
 
-    return {ok:true,height,hash:bh(blockHash(header)),pool:pool.id,perSigner:finalPerSigner,template_ms:tTemplate-t0,sign_ms:finalTSigned-tTemplate,assemble_ms:tAssembled-finalTSigned,submit_a_ms:tSubmitA-tAssembled,b_sync_ms:bSyncMs,b_synced:bSynced,snapshot:{total_p_live:snap.total_p_live,attested_weight:attestedWeight,wcr:wcrHex,leaves_count:snap.leaves_count,worker_count:(snap.leaves||snap.workers||[]).length},register_included:extraTxs.length>0};
+    const leavesArr = snap.worker_contribution_leaves || snap.leaves || [];
+    return {ok:true,height,hash:bh(blockHash(header)),pool:pool.id,perSigner:finalPerSigner,template_ms:tTemplate-t0,sign_ms:finalTSigned-tTemplate,assemble_ms:tAssembled-finalTSigned,submit_a_ms:tSubmitA-tAssembled,b_sync_ms:bSyncMs,b_synced:bSynced,snapshot:{total_p_live:snap.total_p_live,attested_weight:attestedWeight,wcr:wcrHex,leaves_count:snap.leaves_count||leavesArr.length,worker_count:leavesArr.length,leaves:leavesArr},register_included:extraTxs.length>0};
   }
 
   async function writeSummary(extra={}){
@@ -429,7 +453,13 @@ async function main(){
         intervals.push(interval);
         lastAcceptedMs=acceptedAt;
         state.blocks_accepted++;
-        log({event:'block_accepted',height:rec.height,hash:rec.hash,pool:rec.pool,interval_ms:interval,template_ms:rec.template_ms,sign_ms:rec.sign_ms,submit_a_ms:rec.submit_a_ms,b_sync_ms:rec.b_sync_ms,b_synced:rec.b_synced,attested_weight:rec.snapshot?.attested_weight,total_p_live:rec.snapshot?.total_p_live,wcr:rec.snapshot?.wcr,leaves_count:rec.snapshot?.leaves_count,register_included:rec.register_included,perSigner:rec.perSigner});
+        // register evidence to pool (best-effort) so /api/poi/block/<hash>/contributions works
+        let evidenceRes=null;
+        try{
+          evidenceRes = await registerEvidence(pool.api, adminTok, {height:rec.height, hash:rec.hash, coin_id:0, workers:(rec.snapshot?.leaves||[]), pool_reward_address:pool.reward, signer_count:(rec.perSigner||[]).filter(x=>x.ok).length, commitment_raw:null});
+        }catch(e){ evidenceRes={ok:false,error:String(e.message||e)}; }
+        if(evidenceRes && evidenceRes.ok){ /* good */ } else { state.errors.push({ts:iso(),pool:pool.id,stage:'evidence',error:String(evidenceRes&&(evidenceRes.error||evidenceRes.raw)||'unknown').slice(0,200)}); if(state.errors.length>200) state.errors=state.errors.slice(-200); }
+        log({event:'block_accepted',height:rec.height,hash:rec.hash,pool:rec.pool,interval_ms:interval,template_ms:rec.template_ms,sign_ms:rec.sign_ms,submit_a_ms:rec.submit_a_ms,b_sync_ms:rec.b_sync_ms,b_synced:rec.b_synced,attested_weight:rec.snapshot?.attested_weight,total_p_live:rec.snapshot?.total_p_live,wcr:rec.snapshot?.wcr,leaves_count:rec.snapshot?.leaves_count,register_included:rec.register_included,perSigner:rec.perSigner,evidence_ok:!!(evidenceRes&&evidenceRes.ok),evidence_root:(evidenceRes&&evidenceRes.worker_contribution_root)||null});
       } else {
         state.blocks_rejected++;
         state.errors.push({ts:iso(),pool:pool.id,stage:rec.stage,error:String(rec.error||'').slice(0,300)});
