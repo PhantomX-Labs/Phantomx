@@ -430,9 +430,11 @@ async function main(){
 
       // pick pool (alternate; if disabled pick other; if both disabled skip)
       let pool=null;
+      let pickedIdx=-1;
       for(let k=0;k<pools.length;k++){
-        const cand=pools[(poolIdx+k)%pools.length];
-        if(cand.enabled){ pool=cand; poolIdx=(poolIdx+k+1)%pools.length; break; }
+        const idx=(poolIdx+k)%pools.length;
+        const cand=pools[idx];
+        if(cand.enabled){ pool=cand; pickedIdx=idx; break; }
       }
       if(!pool){
         log({event:'no_pool_enabled',elapsed_sec:Math.floor(elapsedSec)});
@@ -453,6 +455,7 @@ async function main(){
         intervals.push(interval);
         lastAcceptedMs=acceptedAt;
         state.blocks_accepted++;
+        poolIdx = (pickedIdx+1)%pools.length; // alternate only after accepted
         // register evidence to pool (best-effort) so /api/poi/block/<hash>/contributions works
         let evidenceRes=null;
         try{
