@@ -1533,6 +1533,83 @@ QVariantMap WalletService::submitPoolShare() {
       authErr = QStringLiteral("Pool session certificate missing fields");
     }
 
+    // Best-effort CPU boost challenge (PoI verify flow) so P_display/P_live include boost.
+    // Runs in this background thread; never affects share submission result.
+    try {
+      QNetworkAccessManager nam2;
+      auto postJson = [&](const QString& path, const QJsonObject& obj) -> QJsonObject {
+        QUrl u(base + path);
+        QNetworkRequest req(u);
+        req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        QNetworkReply* rep = nam2.post(req, QJsonDocument(obj).toJson(QJsonDocument::Compact));
+        QEventLoop loop2; QTimer to2; to2.setSingleShot(true);
+        QObject::connect(rep, &QNetworkReply::finished, &loop2, &QEventLoop::quit);
+        QObject::connect(&to2, &QTimer::timeout, &loop2, [&]() { rep->abort(); loop2.quit(); });
+        to2.start(30000);
+        loop2.exec();
+        const QByteArray raw = rep->readAll();
+        rep->deleteLater();
+        const auto doc = QJsonDocument::fromJson(raw);
+        return doc.isObject() ? doc.object() : QJsonObject{};
+      };
+      QJsonObject startBody;
+      startBody[QStringLiteral("worker_id")] = workerId;
+      startBody[QStringLiteral("address")] = rewardAddr;
+      startBody[QStringLiteral("coin_id")] = QStringLiteral("PHX");
+      startBody[QStringLiteral("max_bytes_hint")] = 1048576;
+      const QJsonObject started = postJson(QStringLiteral("/api/poi/verify/start"), startBody);
+      if (started.value(QStringLiteral("ok")).toBool()) {
+        const QString vid = started.value(QStringLiteral("verification_id")).toString();
+        const QJsonObject chal = started.value(QStringLiteral("cpu_challenge")).toObject();
+        const QJsonArray subs = chal.value(QStringLiteral("subchallenges")).toArray();
+        const qint64 t0 = QDateTime::currentMSecsSinceEpoch();
+        QJsonArray solutions;
+        for (const auto& sv : subs) {
+          const QJsonObject so = sv.toObject();
+          const QString seed = so.value(QStringLiteral("seed")).toString();
+          const int rounds = so.value(QStringLiteral("rounds")).toInt(20000);
+          QByteArray x = seed.toUtf8();
+          for (int r = 0; r < rounds; ++r) x = QCryptographicHash::hash(x, QCryptographicHash::Sha256);
+          solutions.append(QString::fromLatin1(x.toHex()));
+        }
+        const qint64 elapsed = std::max<qint64>(1, QDateTime::currentMSecsSinceEpoch() - t0);
+        QJsonObject probeBody;
+        probeBody[QStringLiteral("verification_id")] = vid;
+        // Use pool-observed measured values for this worker (real probe), not declared config.
+        double dl = 0.0, ul = 0.0, rtt = 0.0;
+        try {
+          QUrl wu(base + QStringLiteral("/api/poi/worker?worker_id=") + QString::fromUtf8(QUrl::toPercentEncoding(workerId)));
+          QNetworkRequest wreq(wu);
+          QNetworkReply* wrep = nam2.get(wreq);
+          QEventLoop wloop; QTimer wto; wto.setSingleShot(true);
+          QObject::connect(wrep, &QNetworkReply::finished, &wloop, &QEventLoop::quit);
+          QObject::connect(&wto, &QTimer::timeout, &wloop, [&]() { wrep->abort(); wloop.quit(); });
+          wto.start(15000);
+          wloop.exec();
+          const auto wdoc = QJsonDocument::fromJson(wrep->readAll());
+          wrep->deleteLater();
+          const QJsonObject wj = wdoc.object().value(QStringLiteral("worker")).toObject();
+          dl = wj.value(QStringLiteral("measured_download_mbps")).toDouble();
+          ul = wj.value(QStringLiteral("measured_upload_mbps")).toDouble();
+          rtt = wj.value(QStringLiteral("measured_rtt_ms")).toDouble();
+        } catch (...) {}
+        probeBody[QStringLiteral("download_mbps")] = dl;
+        probeBody[QStringLiteral("upload_mbps")] = ul;
+        probeBody[QStringLiteral("latency_ms")] = rtt > 0 ? rtt : 50.0;
+        postJson(QStringLiteral("/api/poi/verify/probe"), probeBody);
+        QJsonObject subBody;
+        subBody[QStringLiteral("verification_id")] = vid;
+        subBody[QStringLiteral("solutions")] = solutions;
+        subBody[QStringLiteral("elapsed_ms")] = static_cast<double>(elapsed);
+        const QJsonObject vr = postJson(QStringLiteral("/api/poi/verify/submit"), subBody);
+        if (vr.value(QStringLiteral("ok")).toBool()) {
+          // Store boost result for UI visibility via pool_status/last_error not needed; verification DB is the source.
+        }
+      }
+    } catch (...) {
+      // non-fatal: boost challenge is best-effort
+    }
+
     finish([=](WalletService& s) mutable {
       if (s.mining_generation_ != generation) return;
       s.pool_last_seen_ms_ = stamp;
