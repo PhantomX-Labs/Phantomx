@@ -2057,10 +2057,32 @@ void WalletService::refreshPoolStatus() {
           self->pool_shares_ = totals.value(QStringLiteral("shares")).toInt();
           self->pool_units_ = totals.value(QStringLiteral("units")).toULongLong();
         }
-        self->pool_poi_rate_ = body.value(QStringLiteral("poi_rate")).toDouble();
-        self->pool_share_rate_ = body.value(QStringLiteral("share_rate")).toDouble();
-        self->pool_network_poi_rate_ = body.value(QStringLiteral("network_poi_rate")).toDouble();
-        self->pool_network_poi_target_ = body.value(QStringLiteral("network_poi_target")).toDouble();
+        // Rates/cumulative: prefer worker-specific fields from /api/poi/worker, then totals/body.
+        const QVariantMap rateSrc = !worker.isEmpty() ? worker : body;
+        const auto pickNum = [&](const QString& k) -> double {
+          if (rateSrc.contains(k)) return rateSrc.value(k).toDouble();
+          if (totals.contains(k)) return totals.value(k).toDouble();
+          return body.value(k).toDouble();
+        };
+        const auto pickU64 = [&](const QString& k) -> qulonglong {
+          if (rateSrc.contains(k)) return rateSrc.value(k).toULongLong();
+          if (totals.contains(k)) return totals.value(k).toULongLong();
+          return body.value(k).toULongLong();
+        };
+        if (miningEnabled) {
+          const double poiRate = pickNum(QStringLiteral("poi_rate"));
+          const double shareRate = pickNum(QStringLiteral("share_rate"));
+          if (poiRate > 0.0 || shareRate > 0.0 || self->pool_poi_rate_ <= 0.0) self->pool_poi_rate_ = poiRate;
+          if (poiRate > 0.0 || shareRate > 0.0 || self->pool_share_rate_ <= 0.0) self->pool_share_rate_ = shareRate;
+          const qulonglong cumUnits = pickU64(QStringLiteral("cumulative_units"));
+          const qulonglong cumShares = pickU64(QStringLiteral("cumulative_shares"));
+          if (cumShares > 0) self->local_cumulative_shares_ = cumShares;
+          if (cumUnits > 0) self->local_cumulative_units_ = cumUnits;
+        }
+        const double netRate = pickNum(QStringLiteral("network_poi_rate"));
+        const double netTarget = pickNum(QStringLiteral("network_poi_target"));
+        if (netRate > 0.0) self->pool_network_poi_rate_ = netRate;
+        if (netTarget > 0.0) self->pool_network_poi_target_ = netTarget;
         emit self->miningChanged();
       }, Qt::QueuedConnection);
     } catch (...) {
