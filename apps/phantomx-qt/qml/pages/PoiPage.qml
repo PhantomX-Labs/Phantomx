@@ -162,7 +162,7 @@ Item {
                 Text { text: qsTr("Verified PoI (Core measurement)"); color: Theme.textMuted; font.pixelSize: Theme.fontCaption; font.weight: Theme.weightDemi }
                 Text {
                     Layout.fillWidth: true
-                    text: qsTr('Live values are pool-verified by the node. Before the first verified sample they show "Awaiting verified measurement"; after Stop they show "Not Available".')
+                    text: qsTr('Live values are pool-verified by the node. Before the first verified sample they show "Measuring..."; after Stop they show "Not Available".')
                     color: Theme.textMuted
                     font.pixelSize: Theme.fontCaption
                     wrapMode: Text.WordWrap

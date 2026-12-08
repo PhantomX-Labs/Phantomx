@@ -193,7 +193,7 @@ QVariantList WalletBridge::poiStatusRows() const {
   const bool verified = running && enabled && measurementStatus == QStringLiteral("pool_verified");
   // Before the first verified sample say so explicitly. After Stop the same
   // rows show "Not Available" so no stale value can survive.
-  const QString awaiting = running && enabled ? QStringLiteral("Awaiting verified measurement")
+  const QString awaiting = running && enabled ? QStringLiteral("Measuring...")
                                               : QStringLiteral("Not Available");
   const auto verifiedValue = [&s, &unavailable, &verified, &awaiting](const char* key) {
     if (!verified) return awaiting;

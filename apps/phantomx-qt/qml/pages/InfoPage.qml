@@ -13,6 +13,20 @@ Item {
     property bool peerLoading: false
     property double lastPeerRefreshMs: 0
 
+    function verifierStatusText() { return qsTr("Not available") }
+    function verifierActive() { return false }
+    function poiRowValue(section, key) { return qsTr("Not available") }
+    function refreshPeers() {
+        peerLoading = true
+        peerError = ""
+        try {
+            if (typeof bridge !== "undefined" && bridge && bridge.refreshPeers) bridge.refreshPeers()
+            if (typeof walletBridge !== "undefined" && walletBridge && walletBridge.refreshPeers) walletBridge.refreshPeers()
+        } catch (e) { peerError = String(e) }
+        peerLoading = false
+        lastPeerRefreshMs = Date.now()
+    }
+
 
     // RPC console state
     property var consoleLines: []
