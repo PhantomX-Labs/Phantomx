@@ -1378,6 +1378,7 @@ QVariantMap WalletService::submitPoolShare() {
         emit self->miningChanged();
       }, Qt::QueuedConnection);
     };
+    try {
     auto fail = [&](const QString& status, const QString& err, bool unauth = false) {
       finish([status, err, unauth](WalletService& s) {
         // Keep last known good status on transient failures to avoid UI flicker/reset.
@@ -1555,10 +1556,22 @@ QVariantMap WalletService::submitPoolShare() {
         s.pool_status_ = QStringLiteral("Session authorized");
         s.pool_last_error_.clear();
       } else {
-        s.pool_status_ = QStringLiteral("Session unauthorized");
+        // Pool accepted the share; keep status honest if node heartbeat did not confirm.
+        s.pool_status_ = QStringLiteral("Share accepted");
         s.pool_last_error_ = authErr;
       }
     });
+    } catch (const std::exception& e) {
+      finish([msg = QString::fromStdString(e.what())](WalletService& s) {
+        s.pool_status_ = QStringLiteral("Share submit error");
+        s.pool_last_error_ = msg;
+      });
+    } catch (...) {
+      finish([](WalletService& s) {
+        s.pool_status_ = QStringLiteral("Share submit error");
+        s.pool_last_error_ = QStringLiteral("unknown error");
+      });
+    }
   }).detach();
 
   out["ok"] = true;
