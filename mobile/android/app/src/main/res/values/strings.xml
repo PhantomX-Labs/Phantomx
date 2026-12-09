@@ -1,4 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">PhantomX Wallet</string>
+    <string name="foundation_subtitle">Light-client foundation</string>
+    <string name="status_rpc_disconnected">RPC: not connected</string>
+    <string name="status_no_wallet">No wallet</string>
+    <string name="status_network">Network: %1$s</string>
+
+    <string name="onboarding_title">Welcome to PhantomX Wallet</string>
+    <string name="onboarding_subtitle">Create a new wallet or import an existing backup. Your keys stay on this device.</string>
+    <string name="onboarding_create">Create new wallet</string>
+    <string name="onboarding_import">Import from hex backup</string>
+    <string name="onboarding_backup_title">Your backup</string>
+    <string name="onboarding_backup_warning">Write down this 64-byte secret hex and keep it offline. Anyone with it can spend your funds. It will not be shown again.</string>
+    <string name="onboarding_copy">Copy</string>
+    <string name="onboarding_copied">Backup copied</string>
+    <string name="onboarding_saved">I have saved my backup somewhere safe</string>
+    <string name="onboarding_continue">Continue</string>
+    <string name="onboarding_import_hint">64-byte secret hex (128 characters)</string>
+    <string name="onboarding_import_action">Import wallet</string>
+    <string name="onboarding_import_failed">Import failed</string>
 </resources>
