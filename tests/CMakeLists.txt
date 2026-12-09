@@ -40,6 +40,8 @@ if(PHX_NODE_EXECUTABLE AND PHX_PYTHON_EXECUTABLE)
     COMMAND bash ${CMAKE_SOURCE_DIR}/tests/test_verifier_signer_double_sign.sh)
   add_test(NAME phantomx.anti_sybil.audit_backup
     COMMAND bash ${CMAKE_SOURCE_DIR}/tests/test_audit_backup.sh)
+  add_test(NAME phantomx.anti_sybil.vps_profile
+    COMMAND bash ${CMAKE_SOURCE_DIR}/tests/test_vps_profile.sh)
 endif()
 if(PHX_OPENSSL_EXECUTABLE)
   add_test(NAME phantomx.anti_sybil.security_ca

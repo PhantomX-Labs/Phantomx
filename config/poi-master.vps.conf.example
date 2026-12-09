@@ -1,0 +1,81 @@
+# PhantomX VPS-only PoI master profile (regtest/local validation).
+# Every runtime, key, audit file, ASN CSV, and CA lives on the same VPS.
+# No cloud storage, KMS, managed CA, HSM, or paid ASN API is used.
+#
+# Values marked <...> are operator-provided and must be filled on the VPS.
+
+# --- Pool-authorized production (fail closed) ---
+production.require_active_pool_session=true
+production.pool_authorized_production=true
+production.fail_closed=true
+production.allow_local_autoproduce=false
+production.allow_daemon_state_production=false
+rpc.disable_block_generation=true
+bft.block_creation_enabled=false
+bft.finalize_pool_candidates_only=true
+
+# --- Verifier-attested certificates ---
+verification.enabled=true
+verification.require_verifier_attestation=true
+verification.require_aggregator_certificate=true
+verification.require_bft_qc=false
+verification.certificate_required=true
+# Bootstrap quorum on regtest; raise to 2 after the verifier activation height.
+verification.min_quorum=1
+
+# --- Pool session ---
+pool.session_shared_secret=<shared-secret>
+pool.measurement_shared_secret=<shared-secret>
+pool.session_heartbeat_seconds=120
+pool.api_url=http://127.0.0.1:<pool-port>
+reward.pool_poi_address=<pool-reward-address>
+
+# --- Metrics ---
+metrics.target_block_interval_seconds=2
+metrics.poi_rate_window_seconds=300
+metrics.measurement_ttl_seconds=180
+
+# --- Verifier eligibility (bond verified from the node UTXO set) ---
+verifier.eligibility_enforcement=true
+
+# --- Anti-sybil (strict) ---
+anti_sybil.require_verified_identity_remote=true
+anti_sybil.require_full_signed_identity_remote=true
+anti_sybil.require_operator_wallet_proof=false
+anti_sybil.require_challenge_response=false
+anti_sybil.require_operator_policy=false
+anti_sybil.require_bond_or_stake=false
+anti_sybil.require_stake_ownership_binding=false
+anti_sybil.stake_verifier_mode=rpc
+anti_sybil.stake_bind_chain_id=regtest
+anti_sybil.stake_bind_network=regtest
+anti_sybil.enforce_operator_cap=true
+anti_sybil.enforce_endpoint_cap=true
+anti_sybil.enforce_wallet_cap=true
+anti_sybil.enforce_endpoint_window_cap=true
+anti_sybil.enforce_contribution_caps=true
+anti_sybil.enforce_contribution_window=true
+anti_sybil.enforce_collusion_signals=true
+anti_sybil.max_nodes_per_operator=3
+anti_sybil.max_nodes_per_endpoint_prefix=5
+anti_sybil.max_nodes_per_wallet=2
+anti_sybil.max_registrations_per_endpoint_prefix_window=5
+anti_sybil.max_contribution_per_node=1000000
+anti_sybil.max_contribution_per_operator=5000000
+anti_sybil.max_contribution_per_wallet=2000000
+anti_sybil.max_contribution_per_window=5000000
+anti_sybil.max_audit_events=1000
+anti_sybil.collusion_operator_cluster_max=3
+anti_sybil.collusion_endpoint_cluster_max=5
+anti_sybil.collusion_wallet_reuse_max=1
+
+# --- Local audit chain + encrypted daily backup (VPS filesystem only) ---
+anti_sybil.local_audit_required=true
+anti_sybil.local_audit_path=/var/lib/phantomx/anti_sybil_audit_chain.jsonl
+anti_sybil.audit_sink_enabled=false
+anti_sybil.require_audit_sink=false
+
+# --- Offline ASN CSV (default off; no network API) ---
+anti_sybil.asn_enabled=false
+anti_sybil.asn_db_path=/var/lib/phantomx/asn.csv
+anti_sybil.max_nodes_per_asn=0
