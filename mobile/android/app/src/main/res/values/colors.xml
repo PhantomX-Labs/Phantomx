@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- PhantomX palette, aligned with apps/phantomx-qt/qml/Theme.qml -->
+    <color name="phx_bg">#0E0D12</color>
+    <color name="phx_surface">#17151E</color>
+    <color name="phx_surface_raised">#1F1C29</color>
+    <color name="phx_input_bg">#14121A</color>
+    <color name="phx_border">#2A2635</color>
+    <color name="phx_border_strong">#3A3448</color>
+    <color name="phx_text">#EDEBF2</color>
+    <color name="phx_text_muted">#9A95A8</color>
+    <color name="phx_text_subtle">#7E798B</color>
+    <color name="phx_accent">#8B5CF6</color>
+    <color name="phx_accent_hover">#A78BFA</color>
+    <color name="phx_accent_pressed">#7C4FE0</color>
+    <color name="phx_deep_purple">#2D1F4A</color>
+    <color name="phx_success">#22C55E</color>
+    <color name="phx_warning">#F59E0B</color>
+    <color name="phx_error">#EF4444</color>
+    <color name="phx_info">#8B78FF</color>
+    <color name="phx_on_accent">#FFFFFF</color>
+    <color name="phx_qr_bg">#FFFFFF</color>
+    <color name="phx_transparent">#00000000</color>
+</resources>

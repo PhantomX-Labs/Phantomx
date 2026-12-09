@@ -1,13 +1,18 @@
 package org.phantomx.wallet.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.Bundle
 import android.view.View
-import android.widget.Button
-import android.widget.EditText
 import android.widget.TextView
-import androidx.appcompat.app.AlertDialog
+import android.widget.Toast
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.snackbar.Snackbar
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.Dispatchers
@@ -30,11 +35,13 @@ import org.phantomx.wallet.tx.WalletTxBuilder
 class SendFragment : Fragment(R.layout.fragment_send) {
     private lateinit var repository: WalletRepository
     private lateinit var config: AppConfig
-    private lateinit var destinationInput: EditText
-    private lateinit var amountInput: EditText
-    private lateinit var feeInput: EditText
-    private lateinit var sendButton: Button
-    private lateinit var status: TextView
+    private lateinit var destinationLayout: TextInputLayout
+    private lateinit var destinationInput: TextInputEditText
+    private lateinit var amountLayout: TextInputLayout
+    private lateinit var amountInput: TextInputEditText
+    private lateinit var feeLayout: TextInputLayout
+    private lateinit var feeInput: TextInputEditText
+    private lateinit var sendButton: com.google.android.material.button.MaterialButton
 
     private val scanLauncher = registerForActivityResult(ScanContract()) { result ->
         if (result.contents != null && ::destinationInput.isInitialized) {
@@ -46,50 +53,79 @@ class SendFragment : Fragment(R.layout.fragment_send) {
         super.onViewCreated(view, savedInstanceState)
         config = AppConfig(requireContext())
         repository = WalletRepository(SecureWalletStore(requireContext()), config)
+        destinationLayout = view.findViewById(R.id.destinationLayout)
         destinationInput = view.findViewById(R.id.destinationInput)
+        amountLayout = view.findViewById(R.id.amountLayout)
         amountInput = view.findViewById(R.id.amountInput)
+        feeLayout = view.findViewById(R.id.feeLayout)
         feeInput = view.findViewById(R.id.feeInput)
         sendButton = view.findViewById(R.id.sendButton)
-        status = view.findViewById(R.id.sendStatus)
 
-        view.findViewById<Button>(R.id.scanButton).setOnClickListener {
-            scanLauncher.launch(
-                ScanOptions().apply {
-                    setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                    setPrompt(getString(R.string.send_scan_prompt))
-                    setBeepEnabled(false)
-                    setOrientationLocked(true)
+        destinationLayout.setEndIconOnClickListener { launchScanner() }
+        view.findViewById<com.google.android.material.button.MaterialButton>(R.id.maxButton)
+            .setOnClickListener { fillMax() }
+        sendButton.setOnClickListener { review() }
+    }
+
+    private fun launchScanner() {
+        scanLauncher.launch(
+            ScanOptions().apply {
+                setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                setPrompt(getString(R.string.send_scan_prompt))
+                setBeepEnabled(false)
+                setOrientationLocked(true)
+            }
+        )
+    }
+
+    private fun fillMax() {
+        val publicKey = repository.publicKey() ?: return
+        viewLifecycleOwner.lifecycleScope.launch {
+            val max = withContext(Dispatchers.IO) {
+                runCatching {
+                    val rpc = PhantomXRpc({ config.nodeUrl }, { config.rpcToken })
+                    WalletRpc(rpc).balance(Hex.encode(publicKey)).spendableAtoms
                 }
-            )
+            }
+            max.onSuccess { spendable ->
+                val fee = parsePhxToAtoms(feeInput.text.toString()) ?: 0L
+                val value = spendable - fee
+                if (value > 0) amountInput.setText(formatPhx(value))
+            }.onFailure { error ->
+                Snackbar.make(requireView(), error.message ?: getString(R.string.send_failed), Snackbar.LENGTH_LONG).show()
+            }
         }
-        sendButton.setOnClickListener { prepareSend() }
     }
 
-    private fun showError(message: String) {
-        status.text = message
-    }
+    private fun review() {
+        destinationLayout.error = null
+        amountLayout.error = null
+        feeLayout.error = null
 
-    private fun prepareSend() {
         val destination = destinationInput.text.toString().trim()
         val amount = parsePhxToAtoms(amountInput.text.toString())
-            ?: return showError(getString(R.string.send_invalid_amount))
+        if (amount == null || amount <= 0) {
+            amountLayout.error = getString(R.string.send_invalid_amount)
+            return
+        }
         val fee = parsePhxToAtoms(feeInput.text.toString())
-            ?: return showError(getString(R.string.send_invalid_fee))
-        if (amount <= 0) return showError(getString(R.string.send_invalid_amount))
-        if (fee <= 0) return showError(getString(R.string.send_invalid_fee))
-
+        if (fee == null || fee <= 0) {
+            feeLayout.error = getString(R.string.send_invalid_fee)
+            return
+        }
         val destinationScript = try {
             Address.scriptPubkey(config.network, destination)
         } catch (e: Exception) {
-            return showError(getString(R.string.send_invalid_address))
+            destinationLayout.error = getString(R.string.send_invalid_address)
+            return
         }
-        val secretHex = repository.secretHex() ?: return showError(getString(R.string.send_no_wallet))
-        val secretKey = Hex.decode(secretHex) ?: return showError(getString(R.string.send_no_wallet))
+        val secretHex = repository.secretHex() ?: return
+        val secretKey = Hex.decode(secretHex) ?: return
         val publicKey = Ed25519.publicKeyFromSecretKey(secretKey)
         val ownScript = Address.scriptPubkey(publicKey)
 
         sendButton.isEnabled = false
-        status.text = getString(R.string.send_preparing)
+        sendButton.text = getString(R.string.send_preparing)
         viewLifecycleOwner.lifecycleScope.launch {
             val prepared = withContext(Dispatchers.IO) {
                 runCatching {
@@ -98,36 +134,34 @@ class SendFragment : Fragment(R.layout.fragment_send) {
                     WalletTxBuilder.build(utxos, destinationScript, amount, fee, ownScript, secretKey)
                 }
             }
-            prepared.onSuccess { built ->
-                status.text = getString(
-                    R.string.send_summary,
-                    formatPhx(amount),
-                    formatPhx(fee),
-                    destination.take(20)
-                )
-                AlertDialog.Builder(requireContext())
-                    .setTitle(R.string.send_confirm_title)
-                    .setMessage(
-                        getString(
-                            R.string.send_confirm_message,
-                            formatPhx(amount),
-                            formatPhx(fee),
-                            destination
-                        )
-                    )
-                    .setPositiveButton(R.string.send_confirm_action) { _, _ -> submit(built.rawHex) }
-                    .setNegativeButton(R.string.send_cancel, null)
-                    .setOnDismissListener { sendButton.isEnabled = true }
-                    .show()
-            }.onFailure { error ->
-                sendButton.isEnabled = true
-                showError(error.message ?: getString(R.string.send_failed))
-            }
+            sendButton.isEnabled = true
+            sendButton.text = getString(R.string.send_review)
+            prepared.onSuccess { built -> showReview(built, destination, amount, fee) }
+                .onFailure { error ->
+                    Snackbar.make(requireView(), error.message ?: getString(R.string.send_failed), Snackbar.LENGTH_LONG).show()
+                }
         }
     }
 
+    private fun showReview(built: WalletTxBuilder.BuiltTx, destination: String, amount: Long, fee: Long) {
+        val sheet = BottomSheetDialog(requireContext())
+        val content = layoutInflater.inflate(R.layout.sheet_review, null)
+        content.findViewById<TextView>(R.id.reviewTo).text = destination
+        content.findViewById<TextView>(R.id.reviewAmount).text = "${formatPhx(amount)} PHX"
+        content.findViewById<TextView>(R.id.reviewFee).text = "${formatPhx(fee)} PHX"
+        content.findViewById<TextView>(R.id.reviewTotal).text = "${formatPhx(amount + fee)} PHX"
+        content.findViewById<View>(R.id.cancelButton).setOnClickListener { sheet.dismiss() }
+        content.findViewById<View>(R.id.confirmButton).setOnClickListener {
+            sheet.dismiss()
+            submit(built.rawHex)
+        }
+        sheet.setContentView(content)
+        sheet.show()
+    }
+
     private fun submit(rawHex: String) {
-        status.text = getString(R.string.send_submitting)
+        sendButton.isEnabled = false
+        sendButton.text = getString(R.string.send_submitting)
         viewLifecycleOwner.lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -137,12 +171,20 @@ class SendFragment : Fragment(R.layout.fragment_send) {
                 }
             }
             sendButton.isEnabled = true
+            sendButton.text = getString(R.string.send_review)
             result.onSuccess { txid ->
-                status.text = getString(R.string.send_submitted, txid)
-                destinationInput.text.clear()
-                amountInput.text.clear()
+                val view = view ?: return@onSuccess
+                view.findViewById<View>(R.id.resultCard).visibility = View.VISIBLE
+                view.findViewById<TextView>(R.id.resultTxid).text = txid
+                view.findViewById<View>(R.id.copyTxidButton).setOnClickListener {
+                    val clipboard = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("PhantomX txid", txid))
+                    Toast.makeText(requireContext(), R.string.common_copied, Toast.LENGTH_SHORT).show()
+                }
+                destinationInput.text?.clear()
+                amountInput.text?.clear()
             }.onFailure { error ->
-                showError(error.message ?: getString(R.string.send_failed))
+                Snackbar.make(requireView(), error.message ?: getString(R.string.send_failed), Snackbar.LENGTH_LONG).show()
             }
         }
     }

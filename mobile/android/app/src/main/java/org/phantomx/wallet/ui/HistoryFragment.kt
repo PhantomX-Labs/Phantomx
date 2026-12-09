@@ -2,12 +2,12 @@ package org.phantomx.wallet.ui
 
 import android.os.Bundle
 import android.view.View
-import android.widget.Button
-import android.widget.TextView
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -33,7 +33,7 @@ class HistoryFragment : Fragment(R.layout.fragment_history) {
             layoutManager = LinearLayoutManager(requireContext())
             adapter = this@HistoryFragment.adapter
         }
-        view.findViewById<Button>(R.id.refreshButton).setOnClickListener { refresh() }
+        view.findViewById<SwipeRefreshLayout>(R.id.swipeRefresh).setOnRefreshListener { refresh() }
     }
 
     override fun onResume() {
@@ -43,9 +43,9 @@ class HistoryFragment : Fragment(R.layout.fragment_history) {
 
     private fun refresh() {
         val publicKey = repository.publicKey() ?: return
-        val status = view?.findViewById<TextView>(R.id.historyStatus) ?: return
-        val empty = view?.findViewById<TextView>(R.id.emptyText) ?: return
-        status.text = getString(R.string.status_connecting)
+        val view = view ?: return
+        val swipe = view.findViewById<SwipeRefreshLayout>(R.id.swipeRefresh)
+        swipe.isRefreshing = true
         viewLifecycleOwner.lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -53,12 +53,13 @@ class HistoryFragment : Fragment(R.layout.fragment_history) {
                     WalletRpc(rpc).history(Hex.encode(publicKey))
                 }
             }
+            swipe.isRefreshing = false
             result.onSuccess { entries ->
                 adapter.submit(entries)
-                empty.visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
-                status.text = getString(R.string.history_count, entries.size)
+                view.findViewById<View>(R.id.emptyState).visibility =
+                    if (entries.isEmpty()) View.VISIBLE else View.GONE
             }.onFailure { error ->
-                status.text = getString(R.string.status_rpc_error, error.message ?: "")
+                Snackbar.make(view, error.message ?: getString(R.string.status_rpc_error, ""), Snackbar.LENGTH_LONG).show()
             }
         }
     }

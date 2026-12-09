@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:fillViewport="true">
@@ -7,40 +8,54 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:gravity="center_horizontal"
         android:orientation="vertical"
         android:padding="24dp">
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/onboarding_title"
-            android:textSize="24sp"
-            android:textStyle="bold" />
+        <ImageView
+            android:layout_width="@dimen/hero_icon_size"
+            android:layout_height="@dimen/hero_icon_size"
+            android:layout_marginTop="32dp"
+            android:contentDescription="@string/app_name"
+            android:src="@drawable/ic_wallet"
+            android:tint="@color/phx_accent" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="@string/onboarding_title"
+            android:textColor="@color/phx_text"
+            android:textSize="26sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:gravity="center"
             android:text="@string/onboarding_subtitle"
+            android:textColor="@color/phx_text_muted"
             android:textSize="15sp" />
 
         <LinearLayout
             android:id="@+id/choiceContainer"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
+            android:layout_marginTop="32dp"
             android:orientation="vertical">
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/createButton"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="52dp"
                 android:text="@string/onboarding_create" />
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/importModeButton"
+                style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="52dp"
                 android:layout_marginTop="12dp"
                 android:text="@string/onboarding_import" />
         </LinearLayout>
@@ -49,40 +64,79 @@
             android:id="@+id/backupContainer"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
+            android:layout_marginTop="28dp"
             android:orientation="vertical"
             android:visibility="gone">
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/onboarding_backup_title"
-                android:textSize="18sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="@string/onboarding_backup_warning"
-                android:textSize="14sp" />
-
-            <TextView
-                android:id="@+id/backupHex"
+            <com.google.android.material.card.MaterialCardView
+                style="@style/PhxCard"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:fontFamily="monospace"
-                android:padding="12dp"
-                android:textIsSelectable="true"
-                android:textSize="14sp" />
+                app:strokeColor="@color/phx_warning">
 
-            <Button
-                android:id="@+id/copyButton"
-                android:layout_width="wrap_content"
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:padding="16dp">
+
+                    <ImageView
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:contentDescription="@string/onboarding_backup_title"
+                        android:src="@drawable/ic_warning"
+                        android:tint="@color/phx_warning" />
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="12dp"
+                        android:layout_weight="1"
+                        android:text="@string/onboarding_backup_warning"
+                        android:textColor="@color/phx_text_muted"
+                        android:textSize="13sp" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <com.google.android.material.card.MaterialCardView
+                style="@style/PhxCard"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="@string/onboarding_copy" />
+                android:layout_marginTop="12dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/onboarding_backup_title"
+                        android:textAppearance="@style/PhxCaption" />
+
+                    <TextView
+                        android:id="@+id/backupHex"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:fontFamily="monospace"
+                        android:textColor="@color/phx_text"
+                        android:textIsSelectable="true"
+                        android:textSize="14sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/copyButton"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="@string/onboarding_copy"
+                        app:icon="@drawable/ic_copy" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
 
             <CheckBox
                 android:id="@+id/savedCheckbox"
@@ -91,10 +145,11 @@
                 android:layout_marginTop="16dp"
                 android:text="@string/onboarding_saved" />
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/continueButton"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="52dp"
+                android:layout_marginTop="8dp"
                 android:enabled="false"
                 android:text="@string/onboarding_continue" />
         </LinearLayout>
@@ -103,26 +158,34 @@
             android:id="@+id/importContainer"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
+            android:layout_marginTop="28dp"
             android:orientation="vertical"
             android:visibility="gone">
 
-            <EditText
-                android:id="@+id/importHex"
+            <com.google.android.material.textfield.TextInputLayout
+                android:id="@+id/importLayout"
+                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:hint="@string/onboarding_import_hint"
-                android:inputType="textMultiLine|textNoSuggestions"
-                android:minLines="3"
-                android:fontFamily="monospace" />
+                android:hint="@string/onboarding_import_hint">
 
-            <Button
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/importHex"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:gravity="top"
+                    android:inputType="textMultiLine|textNoSuggestions"
+                    android:minLines="3"
+                    android:textSize="13sp" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/importButton"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="52dp"
                 android:layout_marginTop="12dp"
                 android:text="@string/onboarding_import_action" />
         </LinearLayout>
-
     </LinearLayout>
 </ScrollView>

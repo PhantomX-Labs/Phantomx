@@ -6,13 +6,14 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
-import android.widget.Button
 import android.widget.CheckBox
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
 import org.phantomx.wallet.MainActivity
 import org.phantomx.wallet.R
 import org.phantomx.wallet.config.AppConfig
@@ -44,12 +45,14 @@ class OnboardingActivity : AppCompatActivity() {
         val importContainer = findViewById<LinearLayout>(R.id.importContainer)
         val backupHex = findViewById<TextView>(R.id.backupHex)
         val savedCheckbox = findViewById<CheckBox>(R.id.savedCheckbox)
-        val continueButton = findViewById<Button>(R.id.continueButton)
-        val importHex = findViewById<EditText>(R.id.importHex)
+        val continueButton = findViewById<MaterialButton>(R.id.continueButton)
+        val importLayout = findViewById<TextInputLayout>(R.id.importLayout)
+        val importHex = findViewById<TextInputEditText>(R.id.importHex)
 
         fun showBackup(secret: String) {
             backupHex.text = secret
             choiceContainer.visibility = View.GONE
+            importContainer.visibility = View.GONE
             backupContainer.visibility = View.VISIBLE
         }
 
@@ -57,11 +60,11 @@ class OnboardingActivity : AppCompatActivity() {
         val existing = repository.secretHex()
         if (repository.hasWallet() && existing != null) showBackup(existing)
 
-        findViewById<Button>(R.id.createButton).setOnClickListener {
+        findViewById<MaterialButton>(R.id.createButton).setOnClickListener {
             showBackup(repository.create())
         }
 
-        findViewById<Button>(R.id.copyButton).setOnClickListener {
+        findViewById<MaterialButton>(R.id.copyButton).setOnClickListener {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText("PhantomX backup", backupHex.text))
             Toast.makeText(this, R.string.onboarding_copied, Toast.LENGTH_SHORT).show()
@@ -73,16 +76,18 @@ class OnboardingActivity : AppCompatActivity() {
 
         continueButton.setOnClickListener { openMain() }
 
-        findViewById<Button>(R.id.importModeButton).setOnClickListener {
+        findViewById<MaterialButton>(R.id.importModeButton).setOnClickListener {
             choiceContainer.visibility = View.GONE
+            backupContainer.visibility = View.GONE
             importContainer.visibility = View.VISIBLE
         }
 
-        findViewById<Button>(R.id.importButton).setOnClickListener {
+        findViewById<MaterialButton>(R.id.importButton).setOnClickListener {
+            importLayout.error = null
             repository.importSecretHex(importHex.text.toString())
                 .onSuccess { openMain() }
                 .onFailure { error ->
-                    importHex.error = error.message ?: getString(R.string.onboarding_import_failed)
+                    importLayout.error = error.message ?: getString(R.string.onboarding_import_failed)
                 }
         }
     }

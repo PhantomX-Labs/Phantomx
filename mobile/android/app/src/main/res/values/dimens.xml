@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="page_margin">16dp</dimen>
+    <dimen name="card_radius">16dp</dimen>
+    <dimen name="card_padding">20dp</dimen>
+    <dimen name="qr_size">240dp</dimen>
+    <dimen name="balance_text_size">34sp</dimen>
+    <dimen name="hero_icon_size">56dp</dimen>
+</resources>

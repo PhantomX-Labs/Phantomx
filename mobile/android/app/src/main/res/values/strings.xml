@@ -2,24 +2,35 @@
 <resources>
     <string name="app_name">PhantomX Wallet</string>
 
-    <string name="status_rpc_disconnected">RPC: not connected</string>
-    <string name="status_connecting">RPC: connecting…</string>
-    <string name="status_connected">RPC: connected — height %1$d, peers %2$d</string>
     <string name="status_rpc_error">RPC: %1$s</string>
 
     <string name="nav_overview">Overview</string>
     <string name="nav_receive">Receive</string>
     <string name="nav_send">Send</string>
     <string name="nav_history">History</string>
+
     <string name="common_refresh">Refresh</string>
     <string name="common_copy_address">Copy address</string>
     <string name="common_copied">Copied</string>
+    <string name="common_share">Share</string>
 
+    <string name="overview_balance_label">Balance</string>
     <string name="overview_balance">%1$s PHX</string>
     <string name="overview_balance_placeholder">0 PHX</string>
     <string name="overview_balance_detail">Spendable %1$s PHX · Immature %2$s PHX</string>
+    <string name="overview_address_label">Address</string>
+    <string name="overview_wallet_status">Wallet status</string>
+    <string name="overview_node">Node</string>
+    <string name="overview_node_online">Online</string>
+    <string name="overview_node_offline">Offline</string>
+    <string name="overview_height">Block height</string>
+    <string name="overview_peers">Peers</string>
+    <string name="overview_network">Network</string>
+    <string name="overview_dash">—</string>
+    <string name="overview_recent_activity">Recent activity</string>
+    <string name="overview_view_all">View all</string>
 
-    <string name="receive_title">Receive</string>
+    <string name="receive_scan_hint">Scan to receive</string>
     <string name="receive_qr_description">Address QR code</string>
 
     <string name="history_empty">No transactions yet</string>
@@ -27,30 +38,43 @@
     <string name="history_received">Received</string>
     <string name="history_pending">Pending</string>
     <string name="history_confirmed">%1$d confirmations</string>
-    <string name="history_meta">%1$s · %2$s…</string>
-    <string name="history_count">%1$d transactions</string>
+    <string name="history_direction">Transaction direction</string>
 
-    <string name="send_title">Send</string>
-    <string name="send_destination_hint">Destination address</string>
+    <string name="send_destination_hint">Recipient address</string>
     <string name="send_scan">Scan QR code</string>
     <string name="send_scan_prompt">Scan a PhantomX address</string>
     <string name="send_amount_hint">Amount (PHX)</string>
+    <string name="send_max">MAX</string>
     <string name="send_fee_hint">Fee (PHX)</string>
     <string name="send_fee_default">0.001</string>
-    <string name="send_action">Send</string>
+    <string name="send_review">Review &amp; send</string>
     <string name="send_invalid_address">Invalid destination address for this network</string>
     <string name="send_invalid_amount">Invalid amount</string>
     <string name="send_invalid_fee">Invalid fee</string>
-    <string name="send_no_wallet">No wallet available</string>
-    <string name="send_preparing">Preparing transaction…</string>
-    <string name="send_summary">%1$s PHX + %2$s PHX fee to %3$s…</string>
-    <string name="send_confirm_title">Confirm send</string>
-    <string name="send_confirm_message">Send %1$s PHX (fee %2$s PHX) to\n%3$s?</string>
-    <string name="send_confirm_action">Confirm</string>
-    <string name="send_cancel">Cancel</string>
+    <string name="send_preparing">Preparing…</string>
     <string name="send_submitting">Submitting…</string>
-    <string name="send_submitted">Submitted: %1$s</string>
     <string name="send_failed">Send failed</string>
+    <string name="send_review_title">Review transaction</string>
+    <string name="send_review_to">To</string>
+    <string name="send_review_amount">Amount</string>
+    <string name="send_review_fee">Fee</string>
+    <string name="send_review_total">Total</string>
+    <string name="send_confirm_send">Confirm &amp; send</string>
+    <string name="send_cancel">Cancel</string>
+    <string name="send_submitted_title">Transaction submitted</string>
+    <string name="send_copy_txid">Copy txid</string>
+
+    <string name="settings_title">Settings</string>
+    <string name="settings_node_section">Node</string>
+    <string name="settings_wallet_section">Wallet</string>
+    <string name="settings_about_section">About</string>
+    <string name="settings_node_url">Node RPC URL</string>
+    <string name="settings_rpc_token">RPC token</string>
+    <string name="settings_network">Network</string>
+    <string name="settings_save">Save</string>
+    <string name="settings_saved">Settings saved</string>
+    <string name="settings_invalid_url">URL must start with http:// or https://</string>
+    <string name="settings_version">Version</string>
 
     <string name="onboarding_title">Welcome to PhantomX Wallet</string>
     <string name="onboarding_subtitle">Create a new wallet or import an existing backup. Your keys stay on this device.</string>
@@ -65,12 +89,4 @@
     <string name="onboarding_import_hint">64-byte secret hex (128 characters)</string>
     <string name="onboarding_import_action">Import wallet</string>
     <string name="onboarding_import_failed">Import failed</string>
-
-    <string name="settings_title">Settings</string>
-    <string name="settings_node_url">Node RPC URL</string>
-    <string name="settings_rpc_token">RPC token</string>
-    <string name="settings_network">Network</string>
-    <string name="settings_save">Save</string>
-    <string name="settings_saved">Settings saved</string>
-    <string name="settings_invalid_url">URL must start with http:// or https://</string>
 </resources>

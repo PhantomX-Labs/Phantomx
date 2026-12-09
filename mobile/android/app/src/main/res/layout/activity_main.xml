@@ -5,6 +5,14 @@
     android:layout_height="match_parent"
     android:orientation="vertical">
 
+    <com.google.android.material.appbar.MaterialToolbar
+        android:id="@+id/toolbar"
+        android:layout_width="match_parent"
+        android:layout_height="?attr/actionBarSize"
+        android:background="@color/phx_bg"
+        app:title="@string/app_name"
+        app:titleTextColor="@color/phx_text" />
+
     <androidx.fragment.app.FragmentContainerView
         android:id="@+id/fragmentContainer"
         android:layout_width="match_parent"
@@ -15,5 +23,9 @@
         android:id="@+id/bottomNav"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:background="@color/phx_surface"
+        app:itemIconTint="@color/phx_nav_item"
+        app:itemTextColor="@color/phx_nav_item"
+        app:labelVisibilityMode="labeled"
         app:menu="@menu/main_nav" />
 </LinearLayout>

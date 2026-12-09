@@ -2,6 +2,18 @@
 
 Light-client architecture. This directory contains a foundation skeleton; production app must connect to trusted/configured PhantomX RPC and storage APIs, validate responses, and use Android Keystore for key material.
 
+## Screens
+
+- **Onboarding** - create a wallet (one-time 64-byte hex backup) or import an existing secret hex.
+- **Overview** - balance card, address, quick actions, node status, and recent activity.
+- **Receive** - bech32m address with QR code, copy and share.
+- **Send** - QR scan or paste destination, amount, fee, review sheet, signed submit.
+- **History** - node-reported sent/received rows with confirmation state.
+- **Settings** - node RPC URL, token, network, wallet address, and version.
+
+UI uses the PhantomX dark palette from `apps/phantomx-qt/qml/Theme.qml`
+(`#0E0D12` background, `#8B5CF6` accent) with Material 3 components.
+
 ## Security
 - Keys/seeds stored via Android Keystore-backed encryption; no plaintext seed storage.
 - No private key/seed transmission.
