@@ -356,9 +356,25 @@ echo "$HB" | grep -q '"status":"authorized"' || fail "session heartbeat failed: 
 log "pool session authorized on node A"
 
 # --- Pool-authorized block production + finalization on A ---
-PRODUCED="$(rpc "http://127.0.0.1:$A_RPC" "$TA" produce_attested_block)"
+# PHX_E2E_PRODUCE_BLOCKS=500 crosses the regtest CPU mining activation height.
+PRODUCE_BLOCKS="${PHX_E2E_PRODUCE_BLOCKS:-1}"
+PRODUCED=""
+for _i in $(seq 1 "$PRODUCE_BLOCKS"); do
+  if [ $((_i % 50)) -eq 0 ]; then
+    rpc "http://127.0.0.1:$A_RPC" "$TA" poi_session_heartbeat "{\"worker_id\":\"$WORKER_ID\",\"reward_address\":\"$WORKER_REWARD\",\"epoch\":\"1\",\"units\":\"50\",\"evidence_hash_hex\":\"$EVIDENCE\",\"certificate_hash\":\"$CERT\",\"pool_reward_address\":\"$POOL_REWARD\",\"session_token\":\"$SESSION_TOKEN\"}" | grep -q '"status":"authorized"' || fail "session refresh failed at block $_i"
+  fi
+  PRODUCED="$(rpc "http://127.0.0.1:$A_RPC" "$TA" produce_attested_block)"
+  echo "$PRODUCED" | grep -q '"hash"' || fail "produce failed at block $_i: $PRODUCED"
+done
 HEIGHT="$(echo "$PRODUCED" | jget height)"
 BLOCK_HASH="$(echo "$PRODUCED" | jget hash)"
+# At/after the regtest activation height the node must report CPU mode and
+# PoI must be demoted to boost automatically.
+if [ "$HEIGHT" -ge 500 ]; then
+  MODE="$(rpc "http://127.0.0.1:$A_RPC" "$TA" getpoiinfo)"
+  echo "$MODE" | grep -q '"cpu_mining_active":"true"' || fail "CPU mining not active at height $HEIGHT"
+  echo "$MODE" | grep -q '"poi_role":"boost"' || fail "PoI role is not boost at height $HEIGHT"
+fi
 [ -n "$HEIGHT" ] && [ -n "$BLOCK_HASH" ] || fail "produce_attested_block failed: $PRODUCED"
 log "produced block height=$HEIGHT hash=$BLOCK_HASH"
 

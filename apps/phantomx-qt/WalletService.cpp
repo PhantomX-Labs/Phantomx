@@ -2422,8 +2422,17 @@ QVariantMap WalletService::mineCpuBlock() {
   return out;
 }
 
+void WalletService::refreshCpuMiningMode() {
+  auto info = nodeCall("getpoiinfo", {});
+  if (!info.ok()) return;
+  const auto& r = info.value().result;
+  const auto it = r.find("cpu_mining_active");
+  cpu_mining_active_ = (it != r.end() && it->second == "true");
+}
+
 QVariantMap WalletService::miningStatus() {
   const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+  if (mining_status_cache_ms_ == 0 || nowMs - mining_status_cache_ms_ >= 8000) refreshCpuMiningMode();
   if (mining_status_cache_ms_ > 0 && nowMs - mining_status_cache_ms_ < 8000 && !mining_status_cache_.isEmpty()) {
     return mining_status_cache_;
   }

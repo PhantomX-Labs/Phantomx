@@ -142,6 +142,7 @@ QString WalletBridge::dataSourceNote() const { return service_ ? service_->dataS
 
 bool WalletBridge::poiEnabled() const { return service_ && service_->miningSettings().enabled; }
 bool WalletBridge::poiRunning() const { return service_ && service_->poiRunning(); }
+bool WalletBridge::cpuMiningActive() const { return service_ && service_->cpuMiningActive(); }
 int WalletBridge::poiBandwidthValue() const { return service_ ? static_cast<int>(service_->miningSettings().bandwidthValue) : 100; }
 QString WalletBridge::poiBandwidthUnit() const { return service_ ? service_->miningSettings().bandwidthUnit.toUpper() : QStringLiteral("MB"); }
 QString WalletBridge::poiDomain() const { return service_ ? service_->miningSettings().domain : QString(); }

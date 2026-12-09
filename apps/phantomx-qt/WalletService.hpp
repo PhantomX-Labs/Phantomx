@@ -73,6 +73,7 @@ class WalletService final : public QObject {
   [[nodiscard]] bool walletScanSyncing() const { return wallet_scan_syncing_; }
   [[nodiscard]] bool autoCreatedWallet() const { return auto_created_wallet_; }
   [[nodiscard]] bool poiRunning() const { return poi_running_; }
+  [[nodiscard]] bool cpuMiningActive() const { return cpu_mining_active_; }
   [[nodiscard]] bool usingLocalData() const { return using_local_data_; }
   [[nodiscard]] QString dataSourceNote() const { return data_source_note_; }
   [[nodiscard]] bool resyncRequired() const { return resync_required_; }
@@ -106,6 +107,7 @@ class WalletService final : public QObject {
   [[nodiscard]] MiningSettings miningSettings() const { return mining_; }
   void setMiningSettings(const MiningSettings& settings);
   QVariantMap miningStatus();
+  void refreshCpuMiningMode();
   QVariantMap startPoi();
   QVariantMap stopPoi();
   QVariantMap mineCpuBlock();
@@ -233,6 +235,7 @@ class WalletService final : public QObject {
   bool syncing_ = false;
   bool auto_created_wallet_ = false;
   bool poi_running_ = false;
+  bool cpu_mining_active_ = false;
   bool auto_sweep_treasury_ = false;
   bool using_local_data_ = false;
   QString data_source_note_;

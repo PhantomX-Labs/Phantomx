@@ -53,6 +53,7 @@ class WalletBridge final : public QObject {
 
   Q_PROPERTY(bool poiEnabled READ poiEnabled NOTIFY poiChanged)
   Q_PROPERTY(bool poiRunning READ poiRunning NOTIFY poiChanged)
+  Q_PROPERTY(bool cpuMiningActive READ cpuMiningActive NOTIFY poiChanged)
   Q_PROPERTY(int poiBandwidthValue READ poiBandwidthValue NOTIFY poiChanged)
   Q_PROPERTY(QString poiBandwidthUnit READ poiBandwidthUnit NOTIFY poiChanged)
   Q_PROPERTY(QString poiDomain READ poiDomain NOTIFY poiChanged)
@@ -125,6 +126,7 @@ class WalletBridge final : public QObject {
 
   bool poiEnabled() const;
   bool poiRunning() const;
+  bool cpuMiningActive() const;
   int poiBandwidthValue() const;
   QString poiBandwidthUnit() const;
   QString poiDomain() const;
