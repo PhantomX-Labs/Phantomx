@@ -666,6 +666,7 @@ int main(int argc, char* argv[]) {
   phantomx::network::NetworkConfig p2p_network;
   p2p_network.listen_host = p2p_host;
   p2p_network.listen_port = static_cast<std::uint16_t>(std::stoul(p2p_port_s));
+  p2p_network.ban_file = (datadir / "p2p_bans.txt").string();
   p2p_network.discover_peers = cfg_or("p2p.discover", "true") == "true";
   // Built-in chain-parameter seeds make every mainnet node discover peers
   // without manual addnode. Local config and explicit CLI flags can override

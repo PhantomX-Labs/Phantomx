@@ -43,6 +43,9 @@ struct NetworkConfig {
   std::size_t max_message_size = kMaxMessageSize;
   std::uint32_t rate_limit_per_sec = 2000;
   std::uint32_t ban_duration_sec = 86400;  // 24h default; temporary ban for misbehaving peers
+  // Optional durable ban list. When set, active bans are loaded at start and
+  // saved whenever a peer is banned, so a restart cannot lift them.
+  std::string ban_file;
   std::vector<NetAddress> seed_peers;
   bool discover_peers = true;  // Dial addresses learned via ADDR messages.
   std::size_t max_discovery_dials_per_tick = 4;
@@ -126,6 +129,8 @@ class P2PNode {
   void remove_peer(std::uint64_t id, std::string_view reason);
   void score_peer(PeerPtr peer, int delta, bool invalid = false, bool timeout = false, bool spam = false);
   void maybe_ban(PeerPtr peer, std::string_view reason);
+  void load_bans();
+  void save_bans();
   bool check_rate_limit(PeerPtr peer);
   bool seen_or_mark(const Hash256Bytes& hash);
   [[nodiscard]] std::vector<NetAddress> known_addresses() const;

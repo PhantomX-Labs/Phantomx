@@ -304,4 +304,77 @@ PHX_TEST(p2p_network_identity_zero_genesis_rejected) {
   n2.stop();
 }
 
+PHX_TEST(p2p_ban_list_persists_across_restart) {
+  auto db1p = tmp_db("ban1");
+  auto db2p = tmp_db("ban2");
+  auto c1 = phantomx::blockchain::ChainDatabase::open(db1p);
+  auto c2 = phantomx::blockchain::ChainDatabase::open(db2p);
+  PHX_EXPECT(c1.ok() && c2.ok());
+  if (!c1.ok() || !c2.ok()) return;
+  phantomx::Mempool mp1, mp2;
+
+  auto genesis = phantomx::genesis_block(phantomx::Network::kTestnet);
+  auto gh = phantomx::block_hash(genesis.header);
+
+  const auto stamp = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+  const auto ban_file = (std::filesystem::temp_directory_path() / ("phantomx-net-bans-" + stamp + ".txt")).string();
+  const auto other_ban_file = ban_file + ".other";
+  std::error_code ec;
+  std::filesystem::remove(ban_file, ec);
+  std::filesystem::remove(other_ban_file, ec);
+
+  phantomx::network::NetworkConfig cfg1;
+  cfg1.network_magic = phantomx::network_magic(phantomx::Network::kTestnet);
+  cfg1.genesis_hash = gh;
+  cfg1.listen_host = "127.0.0.1";
+  cfg1.listen_port = 0;
+  cfg1.reconnect_interval_ms = 200;
+  cfg1.ban_file = ban_file;
+
+  phantomx::network::NetworkConfig cfg2 = cfg1;
+  cfg2.ban_file = other_ban_file;
+  cfg2.genesis_hash = phantomx::Hash256Bytes{}; // rejected by n1
+
+  std::string banned_host;
+  std::uint16_t banned_port = 0;
+  {
+    phantomx::network::P2PNode n1(cfg1, &c1.value(), &mp1);
+    phantomx::network::P2PNode n2(cfg2, &c2.value(), &mp2);
+    PHX_EXPECT(n1.start().ok());
+    PHX_EXPECT(n2.start().ok());
+    (void)n2.connect("127.0.0.1", n1.listen_port());
+    PHX_EXPECT(wait_until([&]() {
+      const auto bans = n1.list_banned();
+      if (bans.empty()) return false;
+      const auto colon = bans.front().address.rfind(':');
+      if (colon == std::string::npos) return false;
+      banned_host = bans.front().address.substr(0, colon);
+      banned_port = static_cast<std::uint16_t>(std::stoul(bans.front().address.substr(colon + 1)));
+      return true;
+    }, 5000));
+    n1.stop();
+    n2.stop();
+  }
+  PHX_EXPECT(std::filesystem::exists(ban_file));
+
+  // Same ban file: the ban survives a restart.
+  {
+    phantomx::network::P2PNode n3(cfg1, &c1.value(), &mp1);
+    PHX_EXPECT(n3.start().ok());
+    PHX_EXPECT(n3.is_banned(banned_host, banned_port));
+    n3.stop();
+  }
+  // Different ban file: nothing is inherited.
+  {
+    phantomx::network::NetworkConfig cfg3 = cfg1;
+    cfg3.ban_file = other_ban_file;
+    phantomx::network::P2PNode n4(cfg3, &c1.value(), &mp1);
+    PHX_EXPECT(n4.start().ok());
+    PHX_EXPECT(!n4.is_banned(banned_host, banned_port));
+    n4.stop();
+  }
+  std::filesystem::remove(ban_file, ec);
+  std::filesystem::remove(other_ban_file, ec);
+}
+
 int main() { return phantomx::test::run_all(); }

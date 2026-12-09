@@ -4,6 +4,8 @@
 #include <array>
 #include <chrono>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <random>
 #include <sstream>
@@ -117,6 +119,7 @@ P2PNode::~P2PNode() { stop(); }
 
 Result<void> P2PNode::start() {
   if (running_.exchange(true)) return Result<void>{};
+  load_bans();
   auto s = setup_listener();
   if (!s.ok()) { running_ = false; return s; }
   std::clog << "{\"event\":\"p2p_listener_ready\",\"port\":" << bound_port_ << ",\"reconnect_interval_ms\":" << config_.reconnect_interval_ms << ",\"seed_peers\":" << config_.seed_peers.size() << "}" << std::endl;
@@ -1018,22 +1021,81 @@ void P2PNode::score_peer(PeerPtr peer, int delta, bool invalid, bool timeout, bo
 
 void P2PNode::maybe_ban(PeerPtr peer, std::string_view reason) {
   peer->info.state = PeerState::kBanned;
+  {
+    std::scoped_lock lock(mu_);
+    // Never ban by host alone: all regtest validators share 127.0.0.1. Ban the
+    // authenticated listen port (learned from hello) so a new inbound ephemeral
+    // source port cannot evade the ban.
+    const auto key_port = peer->info.listen_port != 0 ? peer->info.listen_port : peer->info.port;
+    const auto dur = std::chrono::seconds(config_.ban_duration_sec);
+    BanInfo bi;
+    bi.until = std::chrono::steady_clock::now() + dur;
+    bi.until_wall = std::chrono::system_clock::now() + dur;
+    bi.reason = std::string(reason);
+    const auto key = addr_key(peer->info.host, key_port);
+    banned_[key] = bi;
+    std::clog << "{\"event\":\"p2p_peer_banned\",\"peer\":" << peer->id
+              << ",\"addr\":\"" << key << "\""
+              << ",\"reason\":\"" << bi.reason << "\""
+              << ",\"duration_sec\":" << config_.ban_duration_sec << "}" << std::endl;
+  }
+  save_bans();
+}
+
+void P2PNode::load_bans() {
+  if (config_.ban_file.empty()) return;
+  std::ifstream in(config_.ban_file);
+  if (!in) return;
+  const auto now_wall = std::chrono::system_clock::now();
+  const auto now_steady = std::chrono::steady_clock::now();
   std::scoped_lock lock(mu_);
-  // Never ban by host alone: all regtest validators share 127.0.0.1. Ban the
-  // authenticated listen port (learned from hello) so a new inbound ephemeral
-  // source port cannot evade the ban.
-  const auto key_port = peer->info.listen_port != 0 ? peer->info.listen_port : peer->info.port;
-  const auto dur = std::chrono::seconds(config_.ban_duration_sec);
-  BanInfo bi;
-  bi.until = std::chrono::steady_clock::now() + dur;
-  bi.until_wall = std::chrono::system_clock::now() + dur;
-  bi.reason = std::string(reason);
-  const auto key = addr_key(peer->info.host, key_port);
-  banned_[key] = bi;
-  std::clog << "{\"event\":\"p2p_peer_banned\",\"peer\":" << peer->id
-            << ",\"addr\":\"" << key << "\""
-            << ",\"reason\":\"" << bi.reason << "\""
-            << ",\"duration_sec\":" << config_.ban_duration_sec << "}" << std::endl;
+  std::string line;
+  while (std::getline(in, line)) {
+    if (line.empty()) continue;
+    std::istringstream ls(line);
+    std::string address;
+    std::string until_s;
+    std::string reason;
+    if (!std::getline(ls, address, '\t')) continue;
+    if (!std::getline(ls, until_s, '\t')) continue;
+    std::getline(ls, reason);
+    std::int64_t until_unix = 0;
+    try { until_unix = std::stoll(until_s); } catch (...) { continue; }
+    const auto until_wall = std::chrono::system_clock::from_time_t(static_cast<std::time_t>(until_unix));
+    if (until_wall <= now_wall) continue;
+    BanInfo bi;
+    bi.until_wall = until_wall;
+    bi.until = now_steady + std::chrono::duration_cast<std::chrono::seconds>(until_wall - now_wall);
+    bi.reason = reason;
+    banned_[address] = bi;
+  }
+}
+
+void P2PNode::save_bans() {
+  if (config_.ban_file.empty()) return;
+  std::vector<std::pair<std::string, BanInfo>> entries;
+  {
+    std::scoped_lock lock(mu_);
+    const auto now = std::chrono::steady_clock::now();
+    for (const auto& [k, v] : banned_) {
+      if (now <= v.until) entries.emplace_back(k, v);
+    }
+  }
+  const std::string tmp = config_.ban_file + ".tmp";
+  {
+    std::ofstream out(tmp, std::ios::trunc);
+    if (!out) return;
+    for (const auto& [k, v] : entries) {
+      out << k << '\t'
+          << std::chrono::duration_cast<std::chrono::seconds>(v.until_wall.time_since_epoch()).count()
+          << '\t' << v.reason << '\n';
+    }
+    out.flush();
+    if (!out) return;
+  }
+  std::error_code ec;
+  std::filesystem::rename(tmp, config_.ban_file, ec);
+  if (ec) std::filesystem::remove(tmp, ec);
 }
 
 bool P2PNode::check_rate_limit(PeerPtr peer) {
