@@ -6119,6 +6119,12 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     r["bft_finalized_hash"] = effective_finalized.second;
     r["epoch_formula"] = "max(1,ceil(active_miners/K)); K=10, window=600s";
     r["score_formula"] = "100*(0.30*bw+0.20*lat+0.25*uptime+0.15*relay+0.10*network); bw=B/(B+500Mbps), lat=1/(1+L/100ms), uptime=verified_online/window, missing components reweighted and never treated as perfect";
+    {
+      const bool cpu_on = phantomx::consensus::cpu_mining_active(network, poi_next_height(*chainp));
+      r["cpu_mining_active"] = cpu_on ? "true" : "false";
+      r["cpu_mining_activation_height"] = std::to_string(phantomx::consensus::cpu_mining_activation_height(network));
+      r["poi_role"] = cpu_on ? "boost" : "consensus";
+    }
     return ok(req.id, std::move(r));
   });
   server.register_method("poi_session_heartbeat", [chainp, mempoolp, poolp, aggp, verify_session_certificate, anti_sybil, anti_sybil_mu, save_anti_sybil, anti_sybil_reject, anti_sybil_mutation_reject, anti_sybil_challenge_ok, save_poi_state](const RpcRequest& req) {
@@ -7185,7 +7191,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       {"finality_quorum",std::to_string(g_poi_finality_quorum.load())}
     });
   });
-  server.register_method("getfinalityinfo", [mempoolp, poolp, aggp, chainp, poi_binding_string](const RpcRequest& req) {
+  server.register_method("getfinalityinfo", [mempoolp, poolp, aggp, chainp, poi_binding_string, network](const RpcRequest& req) {
     auto tip = chainp->tip();
     const auto tip_h = tip.ok()&&tip.value().has_value()?tip.value()->height:0;
 
@@ -7214,6 +7220,12 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     std::unordered_map<std::string,std::string> r{{"chain_height", std::to_string(tip_h)}};
     r["status"]="ok";
     r["consensus_mode"]= bft_ahead ? "bft" : "poi";
+    {
+      const bool cpu_on = phantomx::consensus::cpu_mining_active(network, poi_next_height(*chainp));
+      r["cpu_mining_active"] = cpu_on ? "true" : "false";
+      r["cpu_mining_activation_height"] = std::to_string(phantomx::consensus::cpu_mining_activation_height(network));
+      r["poi_role"] = cpu_on ? "boost" : "consensus";
+    }
     r["finalized_height"]= std::to_string(fh);
     r["finalized_hash"]= fhash;
     if (!bft_ahead) {

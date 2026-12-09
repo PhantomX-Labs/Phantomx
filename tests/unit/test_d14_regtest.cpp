@@ -32,6 +32,7 @@ static inline int unsetenv(const char* name) { return _putenv_s(name, ""); }
 #include "phantomx/blockchain/genesis.hpp"
 #include "phantomx/common/crypto.hpp"
 #include "phantomx/consensus/bft.hpp"
+#include "phantomx/consensus/cpu_mining.hpp"
 #include "phantomx/consensus/slot_allocation.hpp"
 #include "phantomx/pool/pool.hpp"
 #include "phantomx/primitives/bech32m.hpp"
@@ -470,6 +471,47 @@ PHX_TEST(d14_bootstrap_verifier_auto_online_without_registration) {
   std::cout << "D14 EVIDENCE bootstrap verifier auto-online pubkey=" << bootstrap_pk << std::endl;
 }
 
+
+PHX_TEST(d14_cpu_mining_mode_fields_in_rpc) {
+  namespace fs = std::filesystem;
+  if (PHANTOMX_TEST_POI_D14_CONF[0] == '\0') return;
+  auto tmp = fs::temp_directory_path() / "phx_d14_cpu_mode_fields";
+  { std::error_code ec; fs::remove_all(tmp, ec); }
+  fs::create_directories(tmp);
+  setenv("PHANTOMX_POI_MASTER_CONF", PHANTOMX_TEST_POI_D14_CONF, 1);
+  rpc::g_rpc_remote_ip.clear();
+  auto chain = blockchain::ChainDatabase::open(tmp / "chain.db");
+  PHX_EXPECT(chain.ok());
+  if (!chain.ok()) return;
+  Mempool mempool;
+  pool::PoolLedger ledger;
+  aggregator::AggregationEngine agg;
+  rpc::RpcServer server;
+  rpc::register_default_methods(server);
+  server.add_user({"u", "t", {}});
+  PHX_EXPECT(rpc::register_node_rpc_handlers(
+      server, chain.value(), mempool, ledger, agg, "", "", nullptr, nullptr, nullptr, nullptr, nullptr,
+      Network::kRegtest).ok());
+
+  auto info = call_rpc(server, "getpoiinfo");
+  PHX_EXPECT(info.ok);
+  PHX_EXPECT(info.result.at("cpu_mining_active") == "false");
+  PHX_EXPECT(info.result.at("cpu_mining_activation_height") == "500");
+  PHX_EXPECT(info.result.at("poi_role") == "consensus");
+
+  phantomx::consensus::CpuMiningParams cp;
+  cp.network = Network::kRegtest;
+  cp.activation_height = 1;
+  cp.initial_bits = phantomx::consensus::kRegtestCpuBits;
+  cp.retarget_window = 0;
+  phantomx::consensus::set_cpu_mining_params_for_test(cp);
+  auto fin = call_rpc(server, "getfinalityinfo");
+  PHX_EXPECT(fin.ok);
+  PHX_EXPECT(fin.result.at("cpu_mining_active") == "true");
+  PHX_EXPECT(fin.result.at("poi_role") == "boost");
+  phantomx::consensus::clear_cpu_mining_params_for_test();
+  { std::error_code ec; fs::remove_all(tmp, ec); }
+}
 
 PHX_TEST(d14_bootstrap_quorum_one_certificate_is_valid) {
   PHX_EXPECT(crypto::init().ok());
