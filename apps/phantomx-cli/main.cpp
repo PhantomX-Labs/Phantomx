@@ -151,13 +151,8 @@ int main(int argc, char* argv[]) {
       cfg_chain = boot_cfg.value().get("chain");
     }
   }
-  auto network_r = phantomx::resolve_network(cli_testnet, cli_regtest, cfg_testnet, cfg_regtest, cfg_chain);
-  if (!network_r.ok()) {
-    std::cerr << network_r.error().to_string() << "\n";
-    return 2;
-  }
-  const auto network = network_r.value();
-
+  // --help/--version do not need a resolvable network: mainnet may be
+  // administratively disabled while the CLI still answers these flags.
   if (has_flag("--help")) {
     std::cout << parser.help_text();
     std::cout << "\nRPC methods are dispatched to the running phantomxd daemon.\n"
@@ -166,9 +161,19 @@ int main(int argc, char* argv[]) {
     return 0;
   }
   if (has_flag("--version")) {
-    std::cout << kName << " " << kVersion << " (" << phantomx::network_name(network) << ")\n";
+    auto nr = phantomx::resolve_network(cli_testnet, cli_regtest, cfg_testnet, cfg_regtest, cfg_chain);
+    std::cout << kName << " " << kVersion;
+    if (nr.ok()) std::cout << " (" << phantomx::network_name(nr.value()) << ")";
+    std::cout << "\n";
     return 0;
   }
+
+  auto network_r = phantomx::resolve_network(cli_testnet, cli_regtest, cfg_testnet, cfg_regtest, cfg_chain);
+  if (!network_r.ok()) {
+    std::cerr << network_r.error().to_string() << "\n";
+    return 2;
+  }
+  const auto network = network_r.value();
 
   const std::filesystem::path datadir = opt("--datadir").has_value()
       ? std::filesystem::path(*opt("--datadir"))

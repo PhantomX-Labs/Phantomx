@@ -123,14 +123,19 @@ int main(int argc, char* argv[]) {
       cfg_chain = boot_cfg.value().get("chain");
     }
   }
+  // --version/--help must work even when the default network (mainnet) is
+  // administratively disabled; they do not start a node.
+  if (has_flag("--version")) {
+    auto nr = phantomx::resolve_network(cli_testnet, cli_regtest, cfg_testnet, cfg_regtest, cfg_chain);
+    std::cout << kName << " " << kVersion;
+    if (nr.ok()) std::cout << " (" << phantomx::network_name(nr.value()) << ")";
+    std::cout << "\n";
+    return 0;
+  }
+
   auto network_r = phantomx::resolve_network(cli_testnet, cli_regtest, cfg_testnet, cfg_regtest, cfg_chain);
   if (!network_r.ok()) { std::cerr << network_r.error().to_string() << "\n"; return 2; }
   const auto network = network_r.value();
-
-  if (has_flag("--version")) {
-    std::cout << kName << " " << kVersion << " (" << phantomx::network_name(network) << ")\n";
-    return 0;
-  }
 
   const std::filesystem::path datadir = opt("--datadir").has_value() ? std::filesystem::path(*opt("--datadir")) : phantomx::default_datadir(network);
   std::filesystem::create_directories(datadir);

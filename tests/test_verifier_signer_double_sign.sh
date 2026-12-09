@@ -11,14 +11,14 @@ python3 - <<'PY' > "$TMP/req1.json"
 import json
 req={"network":"regtest","height":7,"prev_hash":"11"*32,"merkle_noncoinbase_root":"22"*32,
 "pool_reward_address":"PHX1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpq5krw5s",
-"slot_id":7,"attested_weight":9,"epoch":0,"certificate_hash_hex":"00"*32,"evidence_hash_hex":"00"*32,"snapshot_id_hex":"00"*32,"bits":545259519}
+"slot_id":7,"attested_weight":0,"epoch":0,"certificate_hash_hex":"00"*32,"evidence_hash_hex":"00"*32,"snapshot_id_hex":"00"*32,"bits":545259519}
 print(json.dumps(req))
 PY
 python3 - <<'PY' > "$TMP/req2.json"
 import json
 req={"network":"regtest","height":7,"prev_hash":"33"*32,"merkle_noncoinbase_root":"22"*32,
 "pool_reward_address":"PHX1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpq5krw5s",
-"slot_id":7,"attested_weight":9,"epoch":0,"certificate_hash_hex":"00"*32,"evidence_hash_hex":"00"*32,"snapshot_id_hex":"00"*32,"bits":545259519}
+"slot_id":7,"attested_weight":0,"epoch":0,"certificate_hash_hex":"00"*32,"evidence_hash_hex":"00"*32,"snapshot_id_hex":"00"*32,"bits":545259519}
 print(json.dumps(req))
 PY
 
