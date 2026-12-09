@@ -1423,6 +1423,22 @@ PHX_TEST(poi_master_fail_closed_pool_authorization) {
   auto submit = call("submitblock", {{"hex", "00"}});
   PHX_EXPECT(!submit.ok);
   PHX_EXPECT(submit.error_message.find("active pool session") != std::string::npos);
+  // Post-activation must not bypass the pool: a well-formed block submitted
+  // directly while pool-only consensus is active is rejected for the same
+  // missing verifier-attested session (previously this branch was skipped).
+  {
+    setenv("PHX_POOL_ONLY_REGTEST_ENABLED", "1", 1);
+    setenv("PHX_POOL_ONLY_REGTEST_ACTIVATION_HEIGHT", "1", 1);
+    auto forged = phantomx::genesis_block(phantomx::Network::kRegtest);
+    forged.header.height = 1;
+    const auto raw = phantomx::serialize_block(forged);
+    const auto hex = phantomx::to_hex(std::span<const std::uint8_t>(raw.data(), raw.size()));
+    auto direct = call("submitblock", {{"hex", hex}});
+    PHX_EXPECT(!direct.ok);
+    PHX_EXPECT(direct.error_message.find("active pool session") != std::string::npos);
+    unsetenv("PHX_POOL_ONLY_REGTEST_ENABLED");
+    unsetenv("PHX_POOL_ONLY_REGTEST_ACTIVATION_HEIGHT");
+  }
   auto bft = call("bft_propose");
   PHX_EXPECT(!bft.ok);
   PHX_EXPECT(bft.error_message.find("finalization_only") != std::string::npos ||
