@@ -20,8 +20,8 @@ is an accelerated fixture with its own emission curve:
 
 | Network | Target block time | Halving interval | Maximum theoretical supply | Verifier eligibility threshold | Eligibility activation |
 |---|---:|---:|---:|---:|---:|
-| Mainnet | 60 seconds | 2,100,000 blocks | 105,000,000 PHX | 20,000 PHX | height 8000 |
-| Testnet | 10 seconds | 2,100,000 blocks | 105,000,000 PHX | 20,000 PHX | height 8000 |
+| Mainnet | 60 seconds | 2,100,000 blocks | 105,000,000 PHX | 12,500 PHX | height 8000 |
+| Testnet | 10 seconds | 2,100,000 blocks | 105,000,000 PHX | 12,500 PHX | height 8000 |
 | Regtest | 2 seconds | 40 blocks | 2,000 PHX | 20 PHX | height 8 |
 
 Regtest genesis was regenerated with the owner-requested current epoch timestamp

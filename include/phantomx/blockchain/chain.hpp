@@ -99,7 +99,7 @@ class ChainDatabase {
   [[nodiscard]] Result<std::vector<std::vector<std::uint8_t>>> spent_output_scripts() const;
 
   // Isolated regtest fixture only. Credits a UTXO without a subsidy-bearing
-  // block so eligibility tests can create a deterministic 20,000 PHX output.
+  // block so eligibility tests can create a deterministic 12,500 PHX output.
   // This is never exposed on the public/production RPC surface.
   [[nodiscard]] Result<void> credit_regtest_utxo(const Hash256Bytes& txid, std::uint32_t vout,
                                                  std::uint64_t amount_atoms,

@@ -336,8 +336,8 @@ Eligibility policy constants (from `include/phantomx/poi/verifier_eligibility.hp
 
 | Network | Activation height | Eligibility threshold |
 |---|---:|---:|
-| Mainnet | 8000 | 20,000 PHX (`2000000000000` atoms) |
-| Testnet | 8000 | 20,000 PHX (`2000000000000` atoms) |
+| Mainnet | 8000 | 12,500 PHX (`1250000000000` atoms) |
+| Testnet | 8000 | 12,500 PHX (`1250000000000` atoms) |
 | Regtest | 8 | 20 PHX (`2000000000` atoms) |
 
 Before activation height, the bootstrap verifier policy applies. The eligibility threshold is an eligibility condition, not a fee: no PHX is transferred, burned, or spent to attest.

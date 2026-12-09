@@ -23,7 +23,7 @@ Finalized blocks must not be replaced by a chain that only has a higher PoI scor
 - Voting power is integer, policy-assigned, auditable, and **not** based on account count, PoI score, or storage.
 - Operator and validator caps may limit concentration: `max_operator_voting_power` and `max_validator_voting_power`.
 - Verifier eligibility follows protocol policy: verified identity, active/not banned/suspended, no conflict of interest, and liveness/response requirements.
-- Mainnet verifier eligibility requires **20,000 PHX** from height **8000**; before that height, one bootstrap verifier is used without a threshold. The threshold is eligibility, not a fee.
+- Mainnet verifier eligibility requires **12,500 PHX** from height **8000**; before that height, one bootstrap verifier is used without a threshold. The threshold is eligibility, not a fee.
 
 ## Candidate Authorization
 

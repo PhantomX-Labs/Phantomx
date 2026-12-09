@@ -14,19 +14,21 @@ The protocol separates contribution measurement, verification, aggregation, fina
 
 Block subsidy is split **90% to PoI contributors** and **10% to verifier operators**. There is no operator subsidy category in the block subsidy. Rewards are defined at the protocol level as coinbase outputs and deterministic epoch settlement commitments.
 
-On mainnet, verifier eligibility requires a **20,000 PHX** threshold from block height **8000**. Before that height, exactly one bootstrap verifier address is used and needs no threshold. The 20,000 PHX is an **eligibility condition, not a verification fee**: no PHX is transferred, burned, or spent to attest, aggregate, or finalize. Any outgoing PHX from a verifier eligibility address revokes eligibility.
+On mainnet, verifier eligibility requires a **12,500 PHX** threshold from block height **8000**. Before that height, exactly one bootstrap verifier address is used and needs no threshold. The 12,500 PHX is an **eligibility condition, not a verification fee**: no PHX is transferred, burned, or spent to attest, aggregate, or finalize. Any outgoing PHX from a verifier eligibility address revokes eligibility.
 
-All natural-language documentation and UI text are English-only. The owner-confirmed testnet deployment is **READY**; mainnet remains **NO-GO**. See `docs/CURRENT_STATUS.md`.
+All natural-language documentation and UI text are English-only. On this branch the node runs **regtest only**: testnet and mainnet are disabled in code, and mainnet remains **NO-GO**. The owner's testnet deployment decision is tracked in `docs/CURRENT_STATUS.md`.
 
 ## Core Features
 
 - Independent Layer 1 blockchain with transparent UTXO accounting
 - Fail-closed block production from PoI evidence and verifier attestations
+- Pool-authorized block candidates: no timer, RPC call, or BFT self-proposal can create a block
+- Verifier-signed pool allocation commitment (certificate, evidence, attested weight)
 - Proof of Internet (PoI) contribution scoring and participation eligibility
 - Independent verifier attestation and aggregator certificate protocol
 - BFT finalization-only stamp over attested blocks (strictly more than 2/3 voting power)
 - Deterministic 90/10 contribution-weighted reward settlement
-- Mainnet verifier eligibility threshold: **20,000 PHX from height 8000** (not a fee)
+- Mainnet verifier eligibility threshold: **12,500 PHX from height 8000** (not a fee)
 - Zero premine; 105,000,000 PHX maximum theoretical supply; 8 decimals
 - Initial block reward 25 PHX; halving interval 2,100,000 blocks
 - Bech32m address format
@@ -47,7 +49,7 @@ Reward distribution (block subsidy):
 Mainnet verifier eligibility:
 
 - Activation height: `8000`.
-- Threshold: `20,000 PHX` per verifier identity.
+- Threshold: `12,500 PHX` per verifier identity.
 - Before height `8000`: one bootstrap verifier address, no PHX threshold, and zero outgoing PHX from that address.
 - From height `8000`: the open verifier registry requires the threshold and one node identity per verifier.
 - The threshold is not spent for verification; it only gates eligibility. Aggregators and BFT operators have no PHX requirement.
@@ -68,7 +70,7 @@ See `docs/BUILDING.md` for platform-specific instructions.
 
 ## Project Status
 
-Active development. Owner statement, "Testnet is already GO; the VPS is no longer frozen and is already READY." TESTNET **GO / READY**, VPS **UNFROZEN**, deployment **READY**; mainnet remains **NO-GO**. Local Core builds/tests and end-to-end checks are green in the current working tree. Public production/mainnet deployment is not complete: the target host still needs proxy repair, public Core endpoints, production secrets and independent verifier keys, plus completed audits and adversarial testing before any security claim. Public exposure is a separate deployment gate. See `docs/CURRENT_STATUS.md`.
+Active development on the **Consensus** branch. The consensus path is pool-authorized and BFT-finalized, and the branch is **regtest-only**: testnet and mainnet are disabled in code, and mainnet remains **NO-GO**. The owner's testnet deployment decision is tracked in `docs/CURRENT_STATUS.md`. Local Core builds/tests and end-to-end checks are green in the current working tree. Public production/mainnet deployment is not complete: the target host still needs proxy repair, public Core endpoints, production secrets and independent verifier keys, plus completed audits and adversarial testing before any security claim. Public exposure is a separate deployment gate.
 
 ## Documentation
 
@@ -87,9 +89,33 @@ All documentation is written in **English**. Keep new and updated docs in Englis
 
 This project is licensed under the [MIT License](LICENSE). Forks and redistributions must include the copyright and license notice.
 
-## Local dev (Consensus branch)
+## Consensus (current branch)
 
-This branch is **regtest-only**. Testnet/mainnet are disabled in code.
+This branch implements the pool-authorized consensus path (`src/consensus/pool_only.cpp`) with a BFT finalization stamp (`src/consensus/bft.cpp`). The node is **regtest-only**: testnet and mainnet are disabled in code (`src/common/paths.cpp`). See `docs/CONSENSUS.md` for the design.
+
+Block production:
+
+- A block candidate is valid only when authorized by a live, attested PoI pool session. No daemon timer, RPC generation call, persisted local PoI state, or BFT self-proposal can create a block.
+- `submitblock` is gated on the pool session at every height.
+- Pool-only blocks require a verifier-signed pool allocation commitment (certificate, evidence, and attested weight); the pool id is derived from the attested allocation.
+- The bootstrap verifier identity is provisioned automatically at node startup.
+- Independent verifiers attest to measured PoI evidence; an aggregator certificate collects the attestations.
+
+Finalization:
+
+- BFT is a **finalization stamp only**, never a block producer or reward-address chooser.
+- Quorum requires strictly more than 2/3 of total active voting power: `signed_power * 3 > total_voting_power * 2`.
+- A finality certificate contains a valid Precommit QC for `(height, block_hash)`. Finalized state is persisted before finality is acknowledged externally.
+- Equivocating votes are detected and rejected; finalized, lock, and view state are reloaded on restart.
+
+Activation:
+
+- Pool-only consensus is **disabled by default** on all networks.
+- Regtest verifier eligibility uses **20 PHX from height 8** (mainnet/testnet: 12,500 PHX from height 8000).
+- Regtest testing enables pool-only consensus with environment overrides: `PHX_POOL_ONLY_REGTEST_ENABLED=1`, `PHX_POOL_ONLY_REGTEST_ACTIVATION_HEIGHT=<height>`, and `PHX_POOL_ONLY_REGTEST_VERIFIER_PUBKEYS=<hex,...>` (4 Ed25519 verifier keys, 3-of-4 threshold).
+- Testnet and mainnet activation remain disabled in code until the owner approves deployment.
+
+## Local dev (Consensus branch)
 
 - Run guides: `docs/RUN_YOUR_OWN_POOL.md`, `docs/RUN_YOUR_OWN_VERIFIER.md`
 - Setup scripts: `scripts/setup_pool_instance.sh`, `scripts/setup_verifier_instance.sh`

@@ -15,7 +15,7 @@ namespace phantomx::poi {
 
 // I6: consensus-visible verifier parameters. No PHX is spent, transferred,
 // burned, or paid to obtain or keep eligibility; these are UTXO checks only.
-inline constexpr std::uint64_t kVerifierEligibilityThresholdAtoms = 2000000000000ULL;
+inline constexpr std::uint64_t kVerifierEligibilityThresholdAtoms = 1250000000000ULL;
 inline constexpr std::uint64_t kVerifierEligibilityActivationHeight = 8000ULL;
 inline constexpr std::uint64_t kRegtestVerifierEligibilityThresholdAtoms = 2000000000ULL; // 20 PHX
 inline constexpr std::uint64_t kRegtestVerifierEligibilityActivationHeight = 8ULL;

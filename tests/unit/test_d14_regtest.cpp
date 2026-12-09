@@ -51,7 +51,7 @@ namespace {
 using namespace phantomx;
 
 constexpr std::uint64_t kActivationHeight = 8000;
-constexpr std::uint64_t kEligibilityAtoms = 2000000000000ULL;
+constexpr std::uint64_t kEligibilityAtoms = 1250000000000ULL;
 constexpr std::uint64_t kSnapshotVersion = 2;
 
 Hash256Bytes h_byte(std::uint8_t b) {
@@ -1002,7 +1002,7 @@ PHX_TEST(regtest_verifier_bond_and_activation_parameters) {
   using phantomx::Network;
   PHX_EXPECT(phantomx::poi::verifier_eligibility_threshold_atoms(Network::kRegtest) == 2000000000ULL);
   PHX_EXPECT(phantomx::poi::verifier_eligibility_activation_height(Network::kRegtest) == 8ULL);
-  PHX_EXPECT(phantomx::poi::verifier_eligibility_threshold_atoms(Network::kMainnet) == 2000000000000ULL);
+  PHX_EXPECT(phantomx::poi::verifier_eligibility_threshold_atoms(Network::kMainnet) == 1250000000000ULL);
   PHX_EXPECT(phantomx::poi::verifier_eligibility_activation_height(Network::kMainnet) == 8000ULL);
   PHX_EXPECT(phantomx::poi::verifier_quorum_at_height(7, Network::kRegtest) == 1ULL);
   PHX_EXPECT(phantomx::poi::verifier_quorum_at_height(8, Network::kRegtest) == 2ULL);

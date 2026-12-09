@@ -214,7 +214,7 @@ verifier.interval_seconds=10
 
 ## Phase 7 — Verifier Network
 - [x] Verifier registry/assignment/service foundation exists; verifier tests pass.
-- [x] D14 evidence covers PoP-verified registration, signed attestation, 20,000 PHX eligibility from height 8000 with one bootstrap verifier before activation, one-node identity binding, and quorum derivation.
+- [x] D14 evidence covers PoP-verified registration, signed attestation, 12,500 PHX eligibility from height 8000 with one bootstrap verifier before activation, one-node identity binding, and quorum derivation.
 - [ ] Authenticated worker delivery, production dispute/slashing governance, and full rotation/failure-recovery operations remain outside the local harness.
 
 ## Phase 8 — Aggregator Engine

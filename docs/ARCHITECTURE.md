@@ -141,7 +141,7 @@ For each block subsidy `S`:
 
 There is no pool operator subsidy category; pool fees are a separate off-chain arrangement paid out of the PoI contributor share.
 
-Mainnet verifier eligibility requires **20,000 PHX** from height **8000**. Before that height, exactly one bootstrap verifier address is used and needs no threshold. The threshold is an **eligibility condition, not a verification fee**: no PHX is transferred, burned, or spent to attest, aggregate, or finalize. Any outgoing PHX from a verifier eligibility address revokes eligibility.
+Mainnet verifier eligibility requires **12,500 PHX** from height **8000**. Before that height, exactly one bootstrap verifier address is used and needs no threshold. The threshold is an **eligibility condition, not a verification fee**: no PHX is transferred, burned, or spent to attest, aggregate, or finalize. Any outgoing PHX from a verifier eligibility address revokes eligibility.
 
 **Rounding rule:** integer division in phx_atom via overflow-safe `bps_share()`; the verifier share is floored and the remainder goes to PoI contributors. This keeps the total exact. Consensus tests must cover remainder cases and large epoch totals above the 64-bit multiplication overflow threshold.
 
