@@ -4662,17 +4662,16 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       return err(req.id, RpcErrorCode::kInvalidParams, blk.error().to_string());
     }
     const auto submitted_hash = to_hex_local(phantomx::block_hash(blk.value().header));
-    // Pool ingress authorization applies at every height. Previously the
-    // checks below ran only before pool-only activation, which let a direct
-    // submitblock bypass the pool (B8) after activation. A block is accepted
-    // here only while the node holds a live verifier-attested pool session;
-    // pool-authorized production uses produce_attested_block instead.
-    if (g_poi_master.requireActivePoolSession && !poi_session_authorized(
+    // After CPU mining activation the PoW rules replace the PoI pool-session
+    // ingress. Before activation the node still requires a live
+    // verifier-attested pool session, at every height (no bypass).
+    const bool cpu_active = phantomx::consensus::cpu_mining_active(network, blk.value().header.height);
+    if (!cpu_active && g_poi_master.requireActivePoolSession && !poi_session_authorized(
             static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count()))) {
       return err(req.id, RpcErrorCode::kForbidden, "submitblock requires an active pool session");
     }
-    if (g_poi_master.requireActivePoolSession && poi_certificate_required()) {
+    if (!cpu_active && g_poi_master.requireActivePoolSession && poi_certificate_required()) {
       std::string poolReward;
       std::string certificate;
       std::string evidence;

@@ -508,6 +508,99 @@ PHX_TEST(cpu_mining_chain_accepts_phr_pow_and_rejects_bad_bits) {
   phantomx::consensus::clear_cpu_mining_params_for_test();
 }
 
+#ifndef PHANTOMX_TEST_POI_PROD_CONF
+#define PHANTOMX_TEST_POI_PROD_CONF ""
+#endif
+
+PHX_TEST(cpu_mining_submitblock_does_not_require_poi_session) {
+  if (PHANTOMX_TEST_POI_PROD_CONF[0] == '\0') return;
+  setenv("PHANTOMX_POI_MASTER_CONF", PHANTOMX_TEST_POI_PROD_CONF, 1);
+
+  phantomx::consensus::CpuMiningParams cp;
+  cp.network = phantomx::Network::kRegtest;
+  cp.activation_height = 1;
+  cp.initial_bits = phantomx::consensus::kRegtestCpuBits;
+  cp.retarget_window = 0;
+  phantomx::consensus::set_cpu_mining_params_for_test(cp);
+
+  auto dbpath = std::filesystem::temp_directory_path() / "phantomx_cpu_submitblock.db";
+  std::error_code ec; std::filesystem::remove(dbpath, ec);
+  auto db = phantomx::blockchain::ChainDatabase::open(dbpath);
+  PHX_EXPECT(db.ok());
+  if (!db.ok()) { phantomx::consensus::clear_cpu_mining_params_for_test(); return; }
+  db.value().set_network(phantomx::Network::kRegtest);
+  auto tip = db.value().tip();
+  PHX_EXPECT(tip.ok() && tip.value().has_value());
+  if (!tip.ok() || !tip.value().has_value()) { phantomx::consensus::clear_cpu_mining_params_for_test(); return; }
+
+  auto make_cpu_block = [&](std::uint32_t bits) {
+    phantomx::Block b;
+    b.header.version = phantomx::kBlockVersionV1;
+    b.header.prev_hash = tip.value()->hash;
+    b.header.timestamp = 1800000001ULL;
+    b.header.height = 1;
+    b.header.nonce = 0;
+    b.header.bits = bits;
+    phantomx::Transaction tx;
+    tx.version = phantomx::kTxVersionV1; tx.kind = phantomx::kTxKindCoinbase;
+    phantomx::TxIn in; in.prevout.txid = phantomx::Hash256Bytes{}; in.prevout.vout = 0xFFFFFFFFu;
+    std::string cb = "cpu-submit"; in.script_sig.assign(cb.begin(), cb.end()); in.sequence = 0xFFFFFFFFu; tx.inputs.push_back(in);
+    phantomx::TxOut out; out.amount_atoms = phantomx::rewards::block_subsidy_atoms(1, phantomx::Network::kRegtest); out.script_pubkey = {0x51}; tx.outputs.push_back(out); tx.locktime = 0;
+    b.transactions.push_back(tx);
+    std::vector<phantomx::Hash256Bytes> ids; for (const auto& t : b.transactions) ids.push_back(phantomx::txid(t));
+    b.header.merkle_root = phantomx::merkle_root(std::move(ids));
+    return b;
+  };
+  auto hex_of = [](const phantomx::Block& b) {
+    const auto raw = phantomx::serialize_block(b);
+    return phantomx::to_hex(std::span<const std::uint8_t>(raw.data(), raw.size()));
+  };
+
+  phantomx::Mempool mempool;
+  phantomx::pool::PoolLedger ledger;
+  phantomx::aggregator::AggregationEngine agg;
+  phantomx::rpc::RpcServer server;
+  phantomx::rpc::register_default_methods(server);
+  server.add_user({"u", "t", {}});
+  PHX_EXPECT(phantomx::rpc::register_node_rpc_handlers(
+      server, db.value(), mempool, ledger, agg, "", "", nullptr, nullptr, nullptr,
+      nullptr, nullptr, phantomx::Network::kRegtest).ok());
+  auto call = [&](const std::string& method, std::unordered_map<std::string, std::string> params) {
+    phantomx::rpc::RpcRequest r; r.id = "1"; r.method = method; r.auth_token = "t"; r.params = std::move(params);
+    return server.call(r, 1);
+  };
+
+  // Bad bits are rejected by consensus before PoW.
+  auto bad_bits = make_cpu_block(0x1d00ffffu);
+  auto rb = call("submitblock", {{"hex", hex_of(bad_bits)}});
+  PHX_EXPECT(!rb.ok);
+
+  // Correct bits but failing PoW is rejected.
+  auto b = make_cpu_block(phantomx::consensus::kRegtestCpuBits);
+  bool found_fail = false;
+  for (std::uint32_t nonce = 0; nonce < 1000; ++nonce) {
+    b.header.nonce = nonce;
+    if (!phantomx::consensus::cpu_pow_meets_target(b.header, phantomx::Network::kRegtest, 1)) { found_fail = true; break; }
+  }
+  PHX_EXPECT(found_fail);
+  if (found_fail) PHX_EXPECT(!call("submitblock", {{"hex", hex_of(b)}}).ok);
+
+  // Valid CPU PoW is accepted without any PoI pool session.
+  bool mined = false;
+  for (std::uint32_t nonce = 0; nonce < 1000; ++nonce) {
+    b.header.nonce = nonce;
+    if (phantomx::consensus::cpu_pow_meets_target(b.header, phantomx::Network::kRegtest, 1)) { mined = true; break; }
+  }
+  PHX_EXPECT(mined);
+  auto ok_submit = call("submitblock", {{"hex", hex_of(b)}});
+  PHX_EXPECT(ok_submit.ok);
+
+  (void)db.value().close();
+  std::filesystem::remove(dbpath, ec);
+  phantomx::consensus::clear_cpu_mining_params_for_test();
+  setenv("PHANTOMX_POI_MASTER_CONF", "", 1);
+}
+
 PHX_TEST(pool_only_reorg_tiebreak_attested_weight_then_hash) {
   auto vs = make_verifiers();
   auto p = make_params(vs, 1); // active from height 1
