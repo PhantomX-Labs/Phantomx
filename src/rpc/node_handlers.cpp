@@ -2659,31 +2659,45 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     const auto bootstrap_pubkey_hex = to_hex_local(g_poi_master.bootstrapVerifierNodePubkey);
     if (bootstrap_pubkey_hex != std::string(64, '0')) {
       json_t* arr = load_verifiers();
-      bool present = false;
+      json_t* found = nullptr;
       size_t i; json_t* v;
       json_array_foreach(arr, i, v) {
         const char* pk = json_string_value(json_object_get(v, "pubkey"));
-        if (pk != nullptr && bootstrap_pubkey_hex == pk) { present = true; break; }
+        if (pk != nullptr && bootstrap_pubkey_hex == pk) { found = v; break; }
       }
-      if (!present) {
-        const auto now_ts = static_cast<json_int_t>(std::time(nullptr));
-        json_t* entry = json_object();
-        json_object_set_new(entry, "id", json_string("bootstrap-verifier"));
-        json_object_set_new(entry, "address", json_string(g_poi_master.bootstrapVerifierAddress.c_str()));
-        json_object_set_new(entry, "owner", json_string(g_poi_master.bootstrapVerifierAddress.c_str()));
-        json_object_set_new(entry, "endpoint", json_string(""));
-        json_object_set_new(entry, "pubkey", json_string(bootstrap_pubkey_hex.c_str()));
-        json_object_set_new(entry, "node_pubkey", json_string(bootstrap_pubkey_hex.c_str()));
-        json_object_set_new(entry, "status", json_string("ACTIVE"));
-        json_object_set_new(entry, "pop_verified", json_true());
-        json_object_set_new(entry, "pop_challenge_id", json_string("genesis-bootstrap"));
-        json_object_set_new(entry, "pop_verified_at", json_integer(now_ts));
-        json_object_set_new(entry, "network", json_string(std::string(phantomx::network_name(network)).c_str()));
-        json_object_set_new(entry, "name", json_string("bootstrap-verifier"));
-        json_object_set_new(entry, "registered_at", json_integer(now_ts));
-        json_object_set_new(entry, "updated_at", json_integer(now_ts));
-        json_object_set_new(entry, "last_heartbeat", json_integer(now_ts));
-        json_array_append_new(arr, entry);
+      const auto now_ts = static_cast<json_int_t>(std::time(nullptr));
+      bool changed = false;
+      if (found == nullptr) {
+        found = json_object();
+        json_object_set_new(found, "id", json_string("bootstrap-verifier"));
+        json_object_set_new(found, "pubkey", json_string(bootstrap_pubkey_hex.c_str()));
+        json_object_set_new(found, "pop_challenge_id", json_string("genesis-bootstrap"));
+        json_object_set_new(found, "registered_at", json_integer(now_ts));
+        json_array_append_new(arr, found);
+        changed = true;
+      }
+      // The identity fields are consensus data: never keep a stale operator
+      // address or node binding that would make the bootstrap verifier
+      // ineligible. Extra fields (id, endpoint, name) are preserved.
+      auto set_consensus_string = [&changed](json_t* obj, const char* key, const std::string& value) {
+        const char* cur = json_string_value(json_object_get(obj, key));
+        if (cur == nullptr || value != cur) {
+          json_object_set_new(obj, key, json_string(value.c_str()));
+          changed = true;
+        }
+      };
+      set_consensus_string(found, "address", g_poi_master.bootstrapVerifierAddress);
+      set_consensus_string(found, "owner", g_poi_master.bootstrapVerifierAddress);
+      set_consensus_string(found, "node_pubkey", bootstrap_pubkey_hex);
+      set_consensus_string(found, "status", "ACTIVE");
+      set_consensus_string(found, "network", std::string(phantomx::network_name(network)));
+      if (!json_is_true(json_object_get(found, "pop_verified"))) {
+        json_object_set_new(found, "pop_verified", json_true());
+        json_object_set_new(found, "pop_verified_at", json_integer(now_ts));
+        changed = true;
+      }
+      if (changed) {
+        json_object_set_new(found, "updated_at", json_integer(now_ts));
         if (save_verifiers(arr)) {
           std::clog << "{\"event\":\"bootstrap_verifier_provisioned\",\"pubkey\":\""
                     << bootstrap_pubkey_hex << "\"}" << std::endl;
@@ -3545,7 +3559,9 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       c.height = next_height;
       c.prev_hash = prev;
       c.merkle_noncoinbase_root = phantomx::consensus::merkle_root_noncoinbase(noncoinbase);
-      c.pool_id = std::getenv("PHX_POOL_ID") ? std::string(std::getenv("PHX_POOL_ID")) : std::string("");
+      c.pool_id = (allocation != nullptr && allocation->valid && !allocation->pool_id.empty())
+          ? allocation->pool_id
+          : (std::getenv("PHX_POOL_ID") ? std::string(std::getenv("PHX_POOL_ID")) : std::string(""));
       c.pool_reward_address = reward_address;
       c.slot_id = (allocation != nullptr && allocation->valid) ? allocation->slot : static_cast<std::uint64_t>(next_height);
       c.attested_weight = (allocation != nullptr && allocation->valid) ? allocation->shares : 0;

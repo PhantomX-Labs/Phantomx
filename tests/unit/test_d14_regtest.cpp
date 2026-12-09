@@ -412,6 +412,15 @@ PHX_TEST(d14_bootstrap_verifier_auto_online_without_registration) {
   Mempool mempool;
   pool::PoolLedger ledger;
   aggregator::AggregationEngine agg;
+  // Pre-existing decoy registry entry with the right pubkey but a stale
+  // operator address: consensus provisioning must normalize it, not add a
+  // duplicate and not keep the ineligible address.
+  const std::string bootstrap_pk = hex32(phantomx::bootstrap_verifier_node_pubkey());
+  const std::string bootstrap_addr = phantomx::bootstrap_verifier_address(phantomx::Network::kRegtest);
+  PHX_EXPECT(chain.value().set_metadata(
+      "verifier_registry_json",
+      "[{\"id\":\"decoy\",\"pubkey\":\"" + bootstrap_pk + "\",\"node_pubkey\":\"" + bootstrap_pk +
+          "\",\"address\":\"rphx1wrong\",\"owner\":\"rphx1wrong\",\"status\":\"ACTIVE\",\"last_heartbeat\":1}]").ok());
   rpc::RpcServer server;
   rpc::register_default_methods(server);
   server.add_user({"u", "t", {}});
@@ -421,11 +430,12 @@ PHX_TEST(d14_bootstrap_verifier_auto_online_without_registration) {
 
   // The bootstrap verifier is consensus identity, not operator registration:
   // it is ACTIVE/online as soon as the node runs.
-  const std::string bootstrap_pk = hex32(phantomx::bootstrap_verifier_node_pubkey());
   auto list = call_rpc(server, "verifier_list");
   PHX_EXPECT(list.ok);
   PHX_EXPECT(list.result.at("count") == "1");
   PHX_EXPECT(list.result.at("verifiers_json").find(bootstrap_pk) != std::string::npos);
+  PHX_EXPECT(list.result.at("verifiers_json").find(bootstrap_addr) != std::string::npos);
+  PHX_EXPECT(list.result.at("verifiers_json").find("rphx1wrong") == std::string::npos);
   PHX_EXPECT(list.result.at("verifiers_json").find("\"status\":\"online\"") != std::string::npos);
   auto fin = call_rpc(server, "getfinalityinfo");
   PHX_EXPECT(fin.ok);
