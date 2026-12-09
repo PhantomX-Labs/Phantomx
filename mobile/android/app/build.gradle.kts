@@ -70,5 +70,5 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
-    // Production: add QR scanner, secure storage, networking, and PhantomX RPC/storage clients.
+    // Production: add secure storage, networking, and PhantomX RPC/storage clients.
 }

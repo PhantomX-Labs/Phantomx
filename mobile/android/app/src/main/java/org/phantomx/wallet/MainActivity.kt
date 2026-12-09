@@ -27,19 +27,23 @@ class MainActivity : AppCompatActivity() {
             return
         }
         setContentView(R.layout.activity_main)
-        findViewById<BottomNavigationView>(R.id.bottomNav).setOnItemSelectedListener { item ->
-            val fragment: Fragment = when (item.itemId) {
-                R.id.nav_overview -> OverviewFragment()
-                R.id.nav_receive -> ReceiveFragment()
-                R.id.nav_send -> SendFragment()
-                R.id.nav_history -> HistoryFragment()
-                else -> return@setOnItemSelectedListener false
-            }
-            supportFragmentManager.beginTransaction()
-                .replace(R.id.fragmentContainer, fragment)
-                .commit()
-            true
+        val bottomNav = findViewById<BottomNavigationView>(R.id.bottomNav)
+        bottomNav.setOnItemSelectedListener { item -> showTab(item.itemId) }
+        if (savedInstanceState == null) showTab(R.id.nav_overview)
+    }
+
+    private fun showTab(itemId: Int): Boolean {
+        val fragment: Fragment = when (itemId) {
+            R.id.nav_overview -> OverviewFragment()
+            R.id.nav_receive -> ReceiveFragment()
+            R.id.nav_send -> SendFragment()
+            R.id.nav_history -> HistoryFragment()
+            else -> return false
         }
+        supportFragmentManager.beginTransaction()
+            .replace(R.id.fragmentContainer, fragment)
+            .commit()
+        return true
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {

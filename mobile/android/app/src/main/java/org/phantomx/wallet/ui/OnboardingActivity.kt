@@ -22,6 +22,10 @@ import org.phantomx.wallet.data.WalletRepository
 /**
  * First-run flow: create a wallet (one-time hex backup) or import an
  * existing 64-byte secret hex. The secret is stored encrypted only.
+ *
+ * If the activity is recreated after the wallet was written (for example on
+ * rotation), the backup screen is shown again instead of skipping the
+ * one-time backup. Only a fresh launch goes straight to the main screen.
  */
 class OnboardingActivity : AppCompatActivity() {
     private lateinit var repository: WalletRepository
@@ -29,7 +33,7 @@ class OnboardingActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         repository = WalletRepository(SecureWalletStore(this), AppConfig(this))
-        if (repository.hasWallet()) {
+        if (repository.hasWallet() && savedInstanceState == null) {
             openMain()
             return
         }
@@ -43,11 +47,18 @@ class OnboardingActivity : AppCompatActivity() {
         val continueButton = findViewById<Button>(R.id.continueButton)
         val importHex = findViewById<EditText>(R.id.importHex)
 
-        findViewById<Button>(R.id.createButton).setOnClickListener {
-            val secret = repository.create()
+        fun showBackup(secret: String) {
             backupHex.text = secret
             choiceContainer.visibility = View.GONE
             backupContainer.visibility = View.VISIBLE
+        }
+
+        // Recreated while the backup was on screen: show the stored secret again.
+        val existing = repository.secretHex()
+        if (repository.hasWallet() && existing != null) showBackup(existing)
+
+        findViewById<Button>(R.id.createButton).setOnClickListener {
+            showBackup(repository.create())
         }
 
         findViewById<Button>(R.id.copyButton).setOnClickListener {
