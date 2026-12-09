@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <ctime>
+#include <fstream>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -11,11 +12,39 @@
 
 #include <jansson.h>
 
+#include <fcntl.h>
+#include <sys/stat.h>
+
+#ifdef _WIN32
+#include <io.h>
+#ifndef fsync
+#define fsync _commit
+#endif
+#else
+#include <unistd.h>
+#endif
+
 #include "phantomx/common/crypto.hpp"
 #include "phantomx/primitives/hash.hpp"
 
 namespace phantomx::poi {
 namespace {
+// Canonical material for the anti-sybil audit hash chain. The same formula is
+// used when recording an event, verifying the registry snapshot, and
+// verifying the local append-only audit file.
+std::string audit_event_material(const AntiSybilAuditEvent& e) {
+  return std::to_string(e.seq) + "|" + std::to_string(e.ts) + "|" + e.context + "|" +
+         e.node_key + "|" + e.operator_key + "|" + e.endpoint + "|" +
+         std::to_string(e.risk_score) + "|" + e.signals + "|" + e.decision + "|" +
+         (e.prev_hash.empty() ? std::string(64, '0') : e.prev_hash);
+}
+
+std::string audit_event_hash(const AntiSybilAuditEvent& e) {
+  const std::string material = audit_event_material(e);
+  const auto h = sha256d(std::span<const std::uint8_t>(
+      reinterpret_cast<const std::uint8_t*>(material.data()), material.size()));
+  return to_hex(std::span<const std::uint8_t>(h.data(), h.size()));
+}
 std::string hex_key(const std::array<std::uint8_t, 32>& pk) {
   return to_hex(std::span<const std::uint8_t>(pk.data(), pk.size()));
 }
@@ -873,19 +902,156 @@ void AntiSybilRegistry::flush_external_audit_sink() {
   if (external_audit_sink_) external_audit_sink_->flush();
 }
 
+Result<void> AntiSybilRegistry::configure_local_audit() {
+  local_audit_configured_ = false;
+  local_audit_last_seq_ = 0;
+  local_audit_last_hash_.clear();
+  if (!cfg_.local_audit_required) return Result<void>{};
+  if (cfg_.local_audit_path.empty()) {
+    return MakeError(ErrorCode::kInvalidArgument,
+                     "anti_sybil.local_audit_path is required when local audit is enabled");
+  }
+  std::string content;
+  {
+    std::ifstream in(cfg_.local_audit_path, std::ios::binary);
+    if (in.good()) {
+      content.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    }
+  }
+  if (!content.empty() && content.back() != '\n') {
+    return MakeError(ErrorCode::kInvalidArgument,
+                     "local anti-sybil audit chain has a truncated trailing record");
+  }
+  std::uint64_t expected_seq = 1;
+  std::string expected_prev(64, '0');
+  std::uint64_t last_seq = 0;
+  std::string last_hash;
+  std::istringstream lines(content);
+  std::string line;
+  while (std::getline(lines, line)) {
+    if (line.empty()) continue;
+    json_error_t je{};
+    json_t* obj = json_loads(line.c_str(), 0, &je);
+    if (obj == nullptr || !json_is_object(obj)) {
+      if (obj) json_decref(obj);
+      return MakeError(ErrorCode::kInvalidArgument,
+                       "local anti-sybil audit chain contains an invalid record");
+    }
+    auto get_str = [obj](const char* k) -> std::string {
+      const char* v = json_string_value(json_object_get(obj, k));
+      return v != nullptr ? v : std::string{};
+    };
+    auto get_u64 = [obj](const char* k) -> std::uint64_t {
+      json_t* v = json_object_get(obj, k);
+      return json_is_integer(v) ? static_cast<std::uint64_t>(json_integer_value(v)) : 0;
+    };
+    AntiSybilAuditEvent e;
+    e.seq = get_u64("seq");
+    e.ts = get_u64("ts");
+    e.context = get_str("context");
+    e.node_key = get_str("node_key");
+    e.operator_key = get_str("operator_key");
+    e.endpoint = get_str("endpoint");
+    e.risk_score = static_cast<std::uint32_t>(get_u64("risk_score"));
+    e.signals = get_str("signals");
+    e.decision = get_str("decision");
+    e.prev_hash = get_str("prev_hash");
+    e.event_hash = get_str("event_hash");
+    json_decref(obj);
+    if (e.seq != expected_seq || e.prev_hash != expected_prev || e.event_hash.empty() ||
+        e.event_hash != audit_event_hash(e)) {
+      return MakeError(ErrorCode::kInvalidArgument,
+                       "local anti-sybil audit chain integrity check failed at seq " +
+                           std::to_string(e.seq));
+    }
+    expected_seq = e.seq + 1;
+    expected_prev = e.event_hash;
+    last_seq = e.seq;
+    last_hash = e.event_hash;
+  }
+  // The registry snapshot and the append-only file must agree on the head.
+  if (!last_hash.empty()) {
+    if (audit_.empty() || audit_.back().event_hash != last_hash) {
+      return MakeError(ErrorCode::kInvalidArgument,
+                       "local anti-sybil audit chain diverges from the registry snapshot");
+    }
+  }
+  local_audit_last_seq_ = last_seq;
+  local_audit_last_hash_ = last_hash;
+  local_audit_configured_ = true;
+  return Result<void>{};
+}
+
 Result<void> AntiSybilRegistry::record_audit(const AntiSybilAuditEvent& ev) {
   AntiSybilAuditEvent e = ev;
   e.seq = audit_.empty() ? 1 : (audit_.back().seq + 1);
   e.prev_hash = audit_.empty() ? std::string(64, '0') : audit_.back().event_hash;
-  const std::string material = std::to_string(e.seq) + "|" + std::to_string(e.ts) + "|" + e.context + "|" + e.node_key + "|" + e.operator_key + "|" + e.endpoint + "|" + std::to_string(e.risk_score) + "|" + e.signals + "|" + e.decision + "|" + e.prev_hash;
-  const auto h = sha256d(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(material.data()), material.size()));
-  e.event_hash = to_hex(std::span<const std::uint8_t>(h.data(), h.size()));
+  e.event_hash = audit_event_hash(e);
 
   if (external_audit_sink_ && cfg_.audit_sink_enabled) {
     auto enq = external_audit_sink_->enqueue(e);
     if (!enq.ok() && cfg_.require_audit_sink) {
       return enq;
     }
+  }
+
+  if (cfg_.local_audit_required) {
+    if (!local_audit_configured_) {
+      return MakeError(ErrorCode::kInvalidArgument,
+                       "local anti-sybil audit chain is required but not configured");
+    }
+    if (local_audit_last_seq_ != 0 &&
+        (e.seq != local_audit_last_seq_ + 1 || e.prev_hash != local_audit_last_hash_)) {
+      return MakeError(ErrorCode::kInternalError,
+                       "local anti-sybil audit chain diverged from registry");
+    }
+    json_t* obj = json_object();
+    json_object_set_new(obj, "seq", json_integer(static_cast<json_int_t>(e.seq)));
+    json_object_set_new(obj, "ts", json_integer(static_cast<json_int_t>(e.ts)));
+    json_object_set_new(obj, "context", json_string(e.context.c_str()));
+    json_object_set_new(obj, "node_key", json_string(e.node_key.c_str()));
+    json_object_set_new(obj, "operator_key", json_string(e.operator_key.c_str()));
+    json_object_set_new(obj, "endpoint", json_string(e.endpoint.c_str()));
+    json_object_set_new(obj, "risk_score", json_integer(static_cast<json_int_t>(e.risk_score)));
+    json_object_set_new(obj, "signals", json_string(e.signals.c_str()));
+    json_object_set_new(obj, "decision", json_string(e.decision.c_str()));
+    json_object_set_new(obj, "prev_hash", json_string(e.prev_hash.c_str()));
+    json_object_set_new(obj, "event_hash", json_string(e.event_hash.c_str()));
+    char* text = json_dumps(obj, JSON_COMPACT);
+    json_decref(obj);
+    if (text == nullptr) {
+      return MakeError(ErrorCode::kInternalError, "failed to serialize local audit event");
+    }
+    std::string line(text);
+    free(text);
+    line.push_back('\n');
+    const int fd = ::open(cfg_.local_audit_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+    if (fd < 0) {
+      return MakeError(ErrorCode::kInternalError,
+                       "failed to open local anti-sybil audit chain: " + cfg_.local_audit_path);
+    }
+    std::size_t written = 0;
+    bool write_ok = true;
+    while (written < line.size()) {
+#ifdef _WIN32
+      const int n = ::_write(fd, line.data() + written, static_cast<unsigned int>(line.size() - written));
+#else
+      const ssize_t n = ::write(fd, line.data() + written, line.size() - written);
+#endif
+      if (n <= 0) { write_ok = false; break; }
+      written += static_cast<std::size_t>(n);
+    }
+    if (write_ok && ::fsync(fd) != 0) write_ok = false;
+#ifdef _WIN32
+    ::_close(fd);
+#else
+    ::close(fd);
+#endif
+    if (!write_ok) {
+      return MakeError(ErrorCode::kInternalError, "failed to append local anti-sybil audit chain");
+    }
+    local_audit_last_seq_ = e.seq;
+    local_audit_last_hash_ = e.event_hash;
   }
 
   audit_.push_back(std::move(e));

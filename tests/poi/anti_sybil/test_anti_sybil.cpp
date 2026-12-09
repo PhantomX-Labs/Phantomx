@@ -1,4 +1,6 @@
 #include <array>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -343,6 +345,89 @@ PHX_TEST(anti_sybil_audit_hash_chain) {
   PHX_EXPECT(evs[1].seq == 2);
   PHX_EXPECT(evs[2].prev_hash == evs[1].event_hash);
   PHX_EXPECT(!evs[0].event_hash.empty());
+}
+
+PHX_TEST(anti_sybil_local_audit_chain_required_and_tamper_rejected) {
+  namespace fs = std::filesystem;
+  const auto tmp = fs::temp_directory_path() / "phx_anti_sybil_local_audit";
+  { std::error_code ec; fs::remove_all(tmp, ec); }
+  fs::create_directories(tmp);
+  const auto chain_path = (tmp / "audit.jsonl").string();
+
+  phantomx::poi::AntiSybilConfig cfg;
+  cfg.local_audit_required = true;
+  cfg.local_audit_path = chain_path;
+
+  // Required but not configured: recording must fail closed.
+  {
+    phantomx::poi::AntiSybilRegistry bare(cfg);
+    phantomx::poi::AntiSybilAuditEvent ev;
+    ev.ts = 1; ev.context = "ctx"; ev.node_key = "n"; ev.decision = "reject";
+    PHX_EXPECT(!bare.record_audit(ev).ok());
+  }
+  // Empty path is rejected at configuration time.
+  {
+    phantomx::poi::AntiSybilConfig bad = cfg;
+    bad.local_audit_path.clear();
+    phantomx::poi::AntiSybilRegistry reg(bad);
+    PHX_EXPECT(!reg.configure_local_audit().ok());
+  }
+
+  phantomx::poi::AntiSybilRegistry reg(cfg);
+  PHX_EXPECT(reg.configure_local_audit().ok());
+  for (int i = 0; i < 3; ++i) {
+    phantomx::poi::AntiSybilAuditEvent ev;
+    ev.ts = 100 + static_cast<std::uint64_t>(i);
+    ev.context = "ctx"; ev.node_key = "n"; ev.decision = "reject";
+    PHX_EXPECT(reg.record_audit(ev).ok());
+  }
+
+  // A fresh registry restores the snapshot, verifies the file, and continues it.
+  phantomx::poi::AntiSybilRegistry reg2(cfg);
+  PHX_EXPECT(reg2.restore_json(reg.snapshot_json()).ok());
+  PHX_EXPECT(reg2.configure_local_audit().ok());
+  phantomx::poi::AntiSybilAuditEvent ev4;
+  ev4.ts = 200; ev4.context = "ctx2"; ev4.node_key = "n"; ev4.decision = "allow";
+  PHX_EXPECT(reg2.record_audit(ev4).ok());
+
+  auto read_file = [&chain_path]() {
+    std::ifstream in(chain_path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  };
+  auto write_file = [&chain_path](const std::string& content) {
+    std::ofstream out(chain_path, std::ios::binary | std::ios::trunc);
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+  };
+
+  const std::string good = read_file();
+  PHX_EXPECT(!good.empty());
+
+  // Tampered record: hash-chain verification fails.
+  {
+    std::string tampered = good;
+    const std::string needle = "\"decision\":\"reject\"";
+    const auto pos = tampered.find(needle);
+    PHX_EXPECT(pos != std::string::npos);
+    if (pos != std::string::npos) tampered.replace(pos, needle.size(), "\"decision\":\"allow\"");
+    write_file(tampered);
+    phantomx::poi::AntiSybilRegistry reg3(cfg);
+    PHX_EXPECT(reg3.restore_json(reg2.snapshot_json()).ok());
+    PHX_EXPECT(!reg3.configure_local_audit().ok());
+  }
+  // Truncated trailing record: rejected.
+  {
+    write_file(good.substr(0, good.size() - 5));
+    phantomx::poi::AntiSybilRegistry reg4(cfg);
+    PHX_EXPECT(reg4.restore_json(reg2.snapshot_json()).ok());
+    PHX_EXPECT(!reg4.configure_local_audit().ok());
+  }
+  // Chain file that is valid but diverges from the registry snapshot: rejected.
+  {
+    write_file(good);
+    phantomx::poi::AntiSybilRegistry reg5(cfg);
+    PHX_EXPECT(!reg5.configure_local_audit().ok());
+  }
+  { std::error_code ec; fs::remove_all(tmp, ec); }
 }
 
 PHX_TEST(anti_sybil_audit_snapshot_tamper_rejected) {

@@ -129,6 +129,13 @@ struct AntiSybilConfig {
   std::uint64_t audit_flush_interval_ms = 1000;
   std::uint64_t audit_max_retry_ms = 60000;
   std::size_t audit_spool_max_events = 100000;
+
+  // Local append-only audit chain (required on VPS deployments). Every audit
+  // event is fsynced to this file before a security-sensitive mutation is
+  // acknowledged. The chain is verified at startup and fails closed on any
+  // tampering, truncation, or divergence from the registry snapshot.
+  bool local_audit_required = false;
+  std::string local_audit_path;
 };
 
 struct SimpleParticipant {
@@ -194,6 +201,9 @@ class AntiSybilRegistry {
   [[nodiscard]] Result<void> configure_external_audit_sink();
   void flush_external_audit_sink();
   [[nodiscard]] bool external_audit_sink_required() const noexcept { return cfg_.audit_sink_enabled && cfg_.require_audit_sink; }
+  // Verifies the local audit chain (if any) and prepares it for appends.
+  // Must be called after restore_json and before serving RPC.
+  [[nodiscard]] Result<void> configure_local_audit();
 
   [[nodiscard]] std::size_t size() const noexcept { return records_.size() + simple_records_.size(); }
   [[nodiscard]] const AntiSybilConfig& config() const noexcept { return cfg_; }
@@ -223,6 +233,9 @@ class AntiSybilRegistry {
   std::unordered_map<std::string, StakeVerificationRecord> stake_records_; // key = node_key
   std::deque<AntiSybilAuditEvent> audit_;
   std::unique_ptr<ExternalAuditSink> external_audit_sink_;
+  bool local_audit_configured_ = false;
+  std::uint64_t local_audit_last_seq_ = 0;
+  std::string local_audit_last_hash_;
 };
 
 [[nodiscard]] bool evidence_fresh(std::uint64_t evidence_timestamp, std::uint64_t now, std::uint64_t max_age_seconds);

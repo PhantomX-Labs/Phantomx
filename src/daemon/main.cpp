@@ -416,6 +416,8 @@ int main(int argc, char* argv[]) {
   anti_sybil_cfg.audit_sink_key_file = cfg_or("anti_sybil.audit_sink_key_file", "");
   anti_sybil_cfg.audit_spool_path = cfg_or("anti_sybil.audit_spool_path", (datadir / "anti_sybil_audit_spool.jsonl").string());
   anti_sybil_cfg.audit_state_path = cfg_or("anti_sybil.audit_state_path", (datadir / "anti_sybil_audit_state.json").string());
+  anti_sybil_cfg.local_audit_required = cfg_bool("anti_sybil.local_audit_required", false);
+  anti_sybil_cfg.local_audit_path = cfg_or("anti_sybil.local_audit_path", (datadir / "anti_sybil_audit_chain.jsonl").string());
   try { anti_sybil_cfg.audit_flush_interval_ms = std::max<std::uint64_t>(100, std::stoull(cfg_or("anti_sybil.audit_flush_interval_ms", "1000"))); } catch (...) {}
   try { anti_sybil_cfg.audit_max_retry_ms = std::max<std::uint64_t>(1000, std::stoull(cfg_or("anti_sybil.audit_max_retry_ms", "60000"))); } catch (...) {}
   try { anti_sybil_cfg.audit_spool_max_events = std::max<std::size_t>(100, static_cast<std::size_t>(std::stoull(cfg_or("anti_sybil.audit_spool_max_events", "100000")))); } catch (...) {}
@@ -472,6 +474,16 @@ int main(int argc, char* argv[]) {
       } else {
         logger.info("anti_sybil_loaded", {{"path", anti_sybil_path}});
       }
+    }
+  }
+  {
+    auto lr = anti_sybil_registry.configure_local_audit();
+    if (!lr.ok()) {
+      logger.error("anti_sybil_local_audit_failed", {{"error", lr.error().to_string()}});
+      return 1; // fail closed: a required local audit chain must be valid
+    }
+    if (anti_sybil_cfg.local_audit_required) {
+      logger.info("anti_sybil_local_audit_ready", {{"path", anti_sybil_cfg.local_audit_path}});
     }
   }
   {
