@@ -37,6 +37,8 @@ find_program(PHX_PYTHON_EXECUTABLE python3)
 if(PHX_NODE_EXECUTABLE AND PHX_PYTHON_EXECUTABLE)
   add_test(NAME phantomx.pool_only.signer_double_sign
     COMMAND bash ${CMAKE_SOURCE_DIR}/tests/test_verifier_signer_double_sign.sh)
+  add_test(NAME phantomx.anti_sybil.audit_backup
+    COMMAND bash ${CMAKE_SOURCE_DIR}/tests/test_audit_backup.sh)
 endif()
 
 if(PHANTOMX_BUILD_INTEGRATION_TESTS)

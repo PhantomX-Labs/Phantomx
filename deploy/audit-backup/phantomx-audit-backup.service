@@ -1,0 +1,12 @@
+[Unit]
+Description=PhantomX encrypted anti-sybil audit backup
+After=network.target
+Documentation=file:/opt/phantomx/scripts/audit-backup.sh
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/phantomx/audit-backup.env
+ExecStart=/usr/bin/bash /opt/phantomx/scripts/audit-backup.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
