@@ -5307,6 +5307,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
                  "admin/operator attestation is not authoritative stake proof; configure an authoritative stake verifier and submit a verifier-produced record");
     }
     // Stake ownership binding spent-outpoint check (PHANTOMX-STAKE-BIND-v1).
+    std::optional<phantomx::UtxoEntry> stake_utxo;
     if (!rec.stake_outpoint.empty()) {
       const auto colon = rec.stake_outpoint.rfind(':');
       if (colon == std::string::npos) return err(req.id, RpcErrorCode::kInvalidParams, "invalid stake_outpoint format, expected txid:vout");
@@ -5321,6 +5322,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       if (!utxo.value().has_value()) {
         return err(req.id, RpcErrorCode::kInvalidParams, "stake_bind_revoked: stake_outpoint_spent_or_unknown");
       }
+      stake_utxo = utxo.value();
     }
     // Ensure record source matches configured verifier mode when a mode is active.
     {
@@ -5330,7 +5332,38 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
         return err(req.id, RpcErrorCode::kForbidden,
                    "no authoritative stake verifier configured; set anti_sybil.stake_verifier_mode to a verified authoritative mode");
       }
-      if (rec.source != cfg.stake_verifier_mode) {
+      if (cfg.stake_verifier_mode == "rpc") {
+        // The daemon's own UTXO set is the authority (owner decision: stake
+        // backend = node RPC gettxout/UTXO). Caller-supplied amount/script are
+        // only accepted when they match the on-chain output; they are never
+        // trusted on their own.
+        if (!stake_utxo.has_value()) {
+          return err(req.id, RpcErrorCode::kInvalidParams, "stake_verifier_mode=rpc requires stake_outpoint");
+        }
+        if (rec.amount_atoms != 0 && rec.amount_atoms != stake_utxo->amount_atoms) {
+          return err(req.id, RpcErrorCode::kInvalidParams, "stake amount does not match the on-chain UTXO");
+        }
+        rec.amount_atoms = stake_utxo->amount_atoms;
+        const std::string utxo_script = to_hex_local(stake_utxo->script_pubkey);
+        std::string supplied = rec.script_pubkey_hex;
+        std::transform(supplied.begin(), supplied.end(), supplied.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        if (!supplied.empty() && supplied != utxo_script) {
+          return err(req.id, RpcErrorCode::kInvalidParams, "stake script does not match the on-chain UTXO");
+        }
+        rec.script_pubkey_hex = utxo_script;
+        rec.source = "rpc";
+        if (rec.tx_ref.empty()) rec.tx_ref = rec.stake_outpoint;
+        rec.verified_at = static_cast<std::uint64_t>(std::time(nullptr));
+        std::uint64_t confirmations = 0;
+        auto tip = chainp->tip();
+        if (tip.ok() && tip.value().has_value() && tip.value()->height >= stake_utxo->height) {
+          confirmations = static_cast<std::uint64_t>(tip.value()->height) - stake_utxo->height + 1;
+        }
+        if (confirmations == 0) {
+          return err(req.id, RpcErrorCode::kInvalidParams, "stake UTXO is not confirmed on the active chain");
+        }
+        rec.finality_confirmed = true;
+      } else if (rec.source != cfg.stake_verifier_mode) {
         return err(req.id, RpcErrorCode::kInvalidParams, "stake record source does not match configured stake_verifier_mode");
       }
     }

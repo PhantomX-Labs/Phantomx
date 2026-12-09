@@ -433,6 +433,15 @@ int main(int argc, char* argv[]) {
       logger.error("security_config_rejected", {{"reason", "production requires anti_sybil.require_verified_identity_remote=true and anti_sybil.require_full_signed_identity_remote=true"}});
       return 1;
     }
+    const bool strict_enforcement =
+        anti_sybil_cfg.enforce_operator_cap && anti_sybil_cfg.enforce_endpoint_cap &&
+        anti_sybil_cfg.enforce_wallet_cap && anti_sybil_cfg.enforce_endpoint_window_cap &&
+        anti_sybil_cfg.enforce_contribution_caps && anti_sybil_cfg.enforce_contribution_window &&
+        anti_sybil_cfg.enforce_collusion_signals;
+    if (!strict_enforcement) {
+      logger.error("security_config_rejected", {{"reason", "production requires all anti-sybil cap/collusion enforcement flags enabled"}});
+      return 1;
+    }
     const char* admin_env = std::getenv("PHANTOMX_ADMIN_TOKEN");
     const std::string admin_cfg = cfg_or("rpc.admin_token", "");
     if ((!admin_env || !*admin_env) && admin_cfg.empty()) {

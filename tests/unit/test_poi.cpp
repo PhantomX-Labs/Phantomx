@@ -1630,6 +1630,82 @@ PHX_TEST(poi_anti_sybil_rpc_enforcement_reject_accept) {
   { std::error_code ec; fs::remove_all(tmp, ec); }
 }
 
+PHX_TEST(poi_anti_sybil_stake_verified_from_node_utxo) {
+  namespace fs = std::filesystem;
+  auto tmp = fs::temp_directory_path() / "phx_poi_anti_sybil_stake_rpc";
+  { std::error_code ec; fs::remove_all(tmp, ec); }
+  fs::create_directories(tmp);
+  auto chain = phantomx::blockchain::ChainDatabase::open(tmp / "chain.db");
+  PHX_EXPECT(chain.ok());
+  if (!chain.ok()) return;
+
+  phantomx::Mempool mempool;
+  phantomx::pool::PoolLedger pool;
+  phantomx::aggregator::AggregationEngine agg;
+  phantomx::poi::AntiSybilConfig cfg;
+  cfg.stake_verifier_mode = "rpc";
+  phantomx::poi::AntiSybilRegistry anti_sybil(cfg);
+  std::mutex anti_sybil_mu;
+
+  phantomx::rpc::RpcServer server;
+  phantomx::rpc::register_default_methods(server);
+  server.add_user({"u", "t", {}});
+  PHX_EXPECT(phantomx::rpc::register_node_rpc_handlers(
+      server, chain.value(), mempool, pool, agg, "", "", nullptr, nullptr, nullptr,
+      nullptr, nullptr, phantomx::Network::kRegtest, &anti_sybil, &anti_sybil_mu, "").ok());
+
+  // A real unspent output in the daemon's own UTXO set is the stake authority.
+  phantomx::Hash256Bytes utxo_txid{};
+  utxo_txid[0] = 0x91;
+  const std::vector<std::uint8_t> stake_script{0x51, 0x20, 0x01};
+  PHX_EXPECT(chain.value().credit_regtest_utxo(utxo_txid, 0, 123456, stake_script, 0).ok());
+  const std::string outpoint =
+      phantomx::to_hex(std::span<const std::uint8_t>(utxo_txid.data(), utxo_txid.size())) + ":0";
+  const std::string node_key(64, '7');
+  const std::string owner(64, '8');
+  const auto now = static_cast<std::uint64_t>(std::time(nullptr));
+
+  setenv("PHANTOMX_ADMIN_TOKEN", "adm-stake", 1);
+  auto set_stake = [&](std::unordered_map<std::string, std::string> params) {
+    phantomx::rpc::RpcRequest r;
+    r.id = "1"; r.method = "anti_sybil_set_stake"; r.auth_token = "t"; r.params = std::move(params);
+    r.params["admin_token"] = "adm-stake";
+    return server.call(r, 1);
+  };
+
+  // Caller-supplied amount cannot override the on-chain UTXO amount.
+  auto bad_amount = set_stake({{"node_key", node_key}, {"owner", owner}, {"amount_atoms", "999"},
+                               {"stake_outpoint", outpoint}, {"source", "rpc"},
+                               {"locked_until", std::to_string(now + 1000)},
+                               {"expires_at", std::to_string(now + 2000)}});
+  PHX_EXPECT(!bad_amount.ok);
+
+  // Unknown/spent outpoint is rejected.
+  auto missing = set_stake({{"node_key", node_key}, {"owner", owner},
+                            {"stake_outpoint", std::string(64, '0') + ":0"}, {"source", "rpc"},
+                            {"locked_until", std::to_string(now + 1000)},
+                            {"expires_at", std::to_string(now + 2000)}});
+  PHX_EXPECT(!missing.ok);
+
+  // Matching amount is accepted; amount/script/finality come from the chain.
+  auto good = set_stake({{"node_key", node_key}, {"owner", owner}, {"amount_atoms", "123456"},
+                         {"stake_outpoint", outpoint}, {"source", "rpc"},
+                         {"locked_until", std::to_string(now + 1000)},
+                         {"expires_at", std::to_string(now + 2000)}});
+  PHX_EXPECT(good.ok);
+  if (good.ok) {
+    PHX_EXPECT(good.result.at("source") == "rpc");
+    PHX_EXPECT(good.result.at("finality_confirmed") == "true");
+  }
+  {
+    std::scoped_lock lk(anti_sybil_mu);
+    PHX_EXPECT(anti_sybil.has_valid_stake(node_key, now, 123456));
+    PHX_EXPECT(!anti_sybil.has_valid_stake(node_key, now, 123457));
+  }
+  unsetenv("PHANTOMX_ADMIN_TOKEN");
+  { std::error_code ec; fs::remove_all(tmp, ec); }
+}
+
 PHX_TEST(poi_anti_sybil_ownership_proof_rpc) {
   PHX_EXPECT(phantomx::crypto::init().ok());
   namespace fs = std::filesystem;
