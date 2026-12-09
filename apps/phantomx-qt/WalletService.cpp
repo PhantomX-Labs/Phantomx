@@ -2054,8 +2054,22 @@ void WalletService::refreshPoolStatus() {
         timeout.start(15000);
         loop.exec();
         const QByteArray raw = reply->readAll();
+        const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         if (reply->error() != QNetworkReply::NoError) {
-          err = reply->errorString();
+          // Fresh pool / before first registration: worker not found is a normal state, not a pool outage.
+          if (httpStatus == 404) {
+            QJsonParseError pe2;
+            const auto doc2 = QJsonDocument::fromJson(raw, &pe2);
+            const auto m = (pe2.error == QJsonParseError::NoError && doc2.isObject()) ? doc2.object().toVariantMap() : QVariantMap{};
+            const QString msg = m.value(QStringLiteral("error")).toString();
+            if (msg.contains(QStringLiteral("worker not found"), Qt::CaseInsensitive) || m.contains(QStringLiteral("poi_rate"))) {
+              err = QStringLiteral("__NOT_REGISTERED__");
+            } else {
+              err = reply->errorString();
+            }
+          } else {
+            err = reply->errorString();
+          }
         } else {
           QJsonParseError pe;
           const auto doc = QJsonDocument::fromJson(raw, &pe);
@@ -2069,6 +2083,12 @@ void WalletService::refreshPoolStatus() {
         if (!self) return;
         self->pool_status_refreshing_.store(false);
         if (!err.isEmpty()) {
+          if (err == QStringLiteral("__NOT_REGISTERED__")) {
+            self->pool_status_ = QStringLiteral("Not registered");
+            self->pool_last_error_.clear();
+            // Keep local measured probe values; pool just has no worker record yet.
+            return;
+          }
           const bool transientNet = err.contains(QStringLiteral("Timeout"), Qt::CaseInsensitive) ||
                                     err.contains(QStringLiteral("timed out"), Qt::CaseInsensitive) ||
                                     err.contains(QStringLiteral("Operation canceled"), Qt::CaseInsensitive) ||
