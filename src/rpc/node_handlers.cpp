@@ -7243,7 +7243,41 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
     const auto meta = chainp->get_metadata("poi_block_binding_" + it->second);
     if (!meta.ok() || !meta.value().has_value()) {
-      return err(req.id, RpcErrorCode::kNotFound, "no pool-authorized binding for this block");
+      // The pool-only commitment is verifier-signed block data. A node that
+      // synced the block over P2P (but not the producer's local metadata) can
+      // still expose the same binding fields from the block itself.
+      std::vector<std::uint8_t> hash_bytes;
+      if (!from_hex(it->second, hash_bytes) || hash_bytes.size() != 32) {
+        return err(req.id, RpcErrorCode::kNotFound, "no pool-authorized binding for this block");
+      }
+      Hash256Bytes block_hash{};
+      std::copy(hash_bytes.begin(), hash_bytes.end(), block_hash.begin());
+      auto block = chainp->read_block(block_hash);
+      if (!block.ok() || block.value().transactions.empty() ||
+          block.value().transactions.front().inputs.empty()) {
+        return err(req.id, RpcErrorCode::kNotFound, "no pool-authorized binding for this block");
+      }
+      const auto& sig = block.value().transactions.front().inputs.front().script_sig;
+      const std::string commitment_text(sig.begin(), sig.end());
+      auto commitment = phantomx::consensus::parse_block_attestation_commitment(commitment_text);
+      if (!commitment.ok()) {
+        return err(req.id, RpcErrorCode::kNotFound, "no pool-authorized binding for this block");
+      }
+      const auto& c = commitment.value();
+      return ok(req.id, {
+          {"block_hash", it->second},
+          {"height", std::to_string(c.height)},
+          {"pool_id", c.pool_id},
+          {"reward_address", c.pool_reward_address},
+          {"pool_reward_address", c.pool_reward_address},
+          {"pool_reward_address_source", "block_commitment"},
+          {"aggregator_certificate_hash", c.certificate_hash_hex},
+          {"contribution_evidence_hash", c.evidence_hash_hex},
+          {"attested_shares", std::to_string(c.attested_weight)},
+          {"slot_index", std::to_string(c.slot_id)},
+          {"epoch", std::to_string(c.epoch)},
+          {"allocation_source", "block_commitment"},
+      });
     }
     json_error_t je{};
     json_t* parsed = json_loads(meta.value()->c_str(), 0, &je);

@@ -4,17 +4,22 @@
 #include <vector>
 
 #include "../test_framework.hpp"
+#include "phantomx/aggregator/aggregator.hpp"
 #include "phantomx/blockchain/chain.hpp"
 #include "phantomx/blockchain/genesis.hpp"
 #include "phantomx/common/crypto.hpp"
 #include "phantomx/common/serialization.hpp"
 #include "phantomx/consensus/pool_only.hpp"
+#include "phantomx/pool/pool.hpp"
 #include "phantomx/primitives/block.hpp"
 #include "phantomx/primitives/hash.hpp"
 #include "phantomx/primitives/merkle.hpp"
 #include "phantomx/primitives/transaction.hpp"
 #include "phantomx/rewards/rewards.hpp"
 #include "phantomx/primitives/bech32m.hpp"
+#include "phantomx/rpc/node_handlers.hpp"
+#include "phantomx/rpc/rpc.hpp"
+#include "phantomx/utxo/mempool.hpp"
 #include "phantomx/utxo/validation.hpp"
 
 namespace {
@@ -343,6 +348,57 @@ PHX_TEST(pool_only_requires_verifier_signed_allocation) {
                                      phantomx::consensus::kPoolOnlyBits, 0,
                                      false, false, false, false, true);
   PHX_EXPECT(!db.value().validate_block_structure(no_weight).ok());
+
+  (void)db.value().close();
+  std::filesystem::remove(dbpath, ec);
+  phantomx::consensus::clear_pool_only_params_for_test();
+}
+
+PHX_TEST(pool_only_binding_derived_from_block_commitment) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1);
+  phantomx::consensus::set_pool_only_params_for_test(p);
+
+  auto dbpath = std::filesystem::temp_directory_path() / "phantomx_poolonly_binding.db";
+  std::error_code ec; std::filesystem::remove(dbpath, ec);
+  auto db = phantomx::blockchain::ChainDatabase::open(dbpath);
+  PHX_EXPECT(db.ok());
+  if (!db.ok()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  db.value().set_network(phantomx::Network::kRegtest);
+  auto tip = db.value().tip();
+  PHX_EXPECT(tip.ok() && tip.value().has_value());
+  if (!tip.ok() || !tip.value().has_value()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  const std::string reward = regtest_reward_address();
+  auto good = make_signed_block(tip.value()->hash, 1, reward, vs, {0,1,2},
+                                phantomx::consensus::kPoolOnlyBits, 100,
+                                false, false, false, false, true);
+  PHX_EXPECT(db.value().apply_block(good).ok());
+
+  const auto block_hash = phantomx::block_hash(good.header);
+  const std::string block_hash_hex =
+      phantomx::to_hex(std::span<const std::uint8_t>(block_hash.data(), block_hash.size()));
+
+  phantomx::Mempool mempool;
+  phantomx::pool::PoolLedger ledger;
+  phantomx::aggregator::AggregationEngine agg;
+  phantomx::rpc::RpcServer server;
+  phantomx::rpc::register_default_methods(server);
+  server.add_user({"u", "t", {}});
+  PHX_EXPECT(phantomx::rpc::register_node_rpc_handlers(
+      server, db.value(), mempool, ledger, agg, "", "", nullptr, nullptr, nullptr,
+      nullptr, nullptr, phantomx::Network::kRegtest).ok());
+
+  phantomx::rpc::RpcRequest req;
+  req.id = "1"; req.method = "getpoiblockbinding"; req.auth_token = "t";
+  req.params["block_hash"] = block_hash_hex;
+  auto r = server.call(req, 1);
+  PHX_EXPECT(r.ok);
+  if (r.ok) {
+    PHX_EXPECT(r.result.at("pool_id") == "pool-test-1");
+    PHX_EXPECT(r.result.at("allocation_source") == "block_commitment");
+    PHX_EXPECT(r.result.at("aggregator_certificate_hash") == std::string(64, 'a'));
+    PHX_EXPECT(r.result.at("attested_shares") == "100");
+  }
 
   (void)db.value().close();
   std::filesystem::remove(dbpath, ec);
