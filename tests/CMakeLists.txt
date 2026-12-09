@@ -34,11 +34,16 @@ phantomx_apply_warnings(phantomx_unit_tests)
 add_test(NAME phantomx.unit COMMAND phantomx_unit_tests)
 find_program(PHX_NODE_EXECUTABLE node)
 find_program(PHX_PYTHON_EXECUTABLE python3)
+find_program(PHX_OPENSSL_EXECUTABLE openssl)
 if(PHX_NODE_EXECUTABLE AND PHX_PYTHON_EXECUTABLE)
   add_test(NAME phantomx.pool_only.signer_double_sign
     COMMAND bash ${CMAKE_SOURCE_DIR}/tests/test_verifier_signer_double_sign.sh)
   add_test(NAME phantomx.anti_sybil.audit_backup
     COMMAND bash ${CMAKE_SOURCE_DIR}/tests/test_audit_backup.sh)
+endif()
+if(PHX_OPENSSL_EXECUTABLE)
+  add_test(NAME phantomx.anti_sybil.security_ca
+    COMMAND bash ${CMAKE_SOURCE_DIR}/tests/test_security_ca.sh)
 endif()
 
 if(PHANTOMX_BUILD_INTEGRATION_TESTS)
