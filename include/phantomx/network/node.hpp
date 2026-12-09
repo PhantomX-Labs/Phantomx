@@ -46,6 +46,9 @@ struct NetworkConfig {
   // Optional durable ban list. When set, active bans are loaded at start and
   // saved whenever a peer is banned, so a restart cannot lift them.
   std::string ban_file;
+  // Optional durable peer address book. When set, known addresses survive a
+  // restart instead of being rediscovered from seeds.
+  std::string addr_file;
   std::vector<NetAddress> seed_peers;
   bool discover_peers = true;  // Dial addresses learned via ADDR messages.
   std::size_t max_discovery_dials_per_tick = 4;
@@ -105,6 +108,7 @@ class P2PNode {
     std::string reason;
   };
   [[nodiscard]] std::vector<BanEntry> list_banned() const;
+  [[nodiscard]] std::vector<NetAddress> list_known_addresses() const;
 
  private:
   struct PeerConn;
@@ -131,6 +135,8 @@ class P2PNode {
   void maybe_ban(PeerPtr peer, std::string_view reason);
   void load_bans();
   void save_bans();
+  void load_addrs();
+  void save_addrs();
   bool check_rate_limit(PeerPtr peer);
   bool seen_or_mark(const Hash256Bytes& hash);
   [[nodiscard]] std::vector<NetAddress> known_addresses() const;

@@ -377,4 +377,78 @@ PHX_TEST(p2p_ban_list_persists_across_restart) {
   std::filesystem::remove(other_ban_file, ec);
 }
 
+PHX_TEST(p2p_addr_book_persists_across_restart) {
+  auto db1p = tmp_db("addr1");
+  auto db2p = tmp_db("addr2");
+  auto c1 = phantomx::blockchain::ChainDatabase::open(db1p);
+  auto c2 = phantomx::blockchain::ChainDatabase::open(db2p);
+  PHX_EXPECT(c1.ok() && c2.ok());
+  if (!c1.ok() || !c2.ok()) return;
+  phantomx::Mempool mp1, mp2;
+
+  auto genesis = phantomx::genesis_block(phantomx::Network::kTestnet);
+  auto gh = phantomx::block_hash(genesis.header);
+
+  const auto stamp = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+  const auto addr_file = (std::filesystem::temp_directory_path() / ("phantomx-net-addrs-" + stamp + ".txt")).string();
+  const auto other_file = addr_file + ".other";
+  const auto fresh_file = addr_file + ".fresh";
+  std::error_code ec;
+  std::filesystem::remove(addr_file, ec);
+  std::filesystem::remove(other_file, ec);
+  std::filesystem::remove(fresh_file, ec);
+
+  phantomx::network::NetworkConfig cfg1;
+  cfg1.network_magic = phantomx::network_magic(phantomx::Network::kTestnet);
+  cfg1.genesis_hash = gh;
+  cfg1.listen_host = "127.0.0.1";
+  cfg1.listen_port = 0;
+  cfg1.reconnect_interval_ms = 200;
+  cfg1.addr_file = addr_file;
+
+  phantomx::network::NetworkConfig cfg2 = cfg1;
+  cfg2.addr_file = other_file;
+
+  std::uint16_t peer_port = 0;
+  {
+    phantomx::network::P2PNode n1(cfg1, &c1.value(), &mp1);
+    phantomx::network::P2PNode n2(cfg2, &c2.value(), &mp2);
+    PHX_EXPECT(n1.start().ok());
+    PHX_EXPECT(n2.start().ok());
+    peer_port = n2.listen_port();
+    (void)n2.connect("127.0.0.1", n1.listen_port());
+    PHX_EXPECT(wait_until([&]() {
+      for (const auto& a : n1.list_known_addresses()) if (a.port == peer_port) return true;
+      return false;
+    }, 5000));
+    n1.stop();
+    n2.stop();
+  }
+  PHX_EXPECT(std::filesystem::exists(addr_file));
+
+  // Same address book: the learned peer survives a restart.
+  {
+    phantomx::network::P2PNode n3(cfg1, &c1.value(), &mp1);
+    PHX_EXPECT(n3.start().ok());
+    bool found = false;
+    for (const auto& a : n3.list_known_addresses()) if (a.port == peer_port) found = true;
+    PHX_EXPECT(found);
+    n3.stop();
+  }
+  // Different address book: nothing is inherited.
+  {
+    phantomx::network::NetworkConfig cfg3 = cfg1;
+    cfg3.addr_file = fresh_file;
+    phantomx::network::P2PNode n4(cfg3, &c1.value(), &mp1);
+    PHX_EXPECT(n4.start().ok());
+    bool found = false;
+    for (const auto& a : n4.list_known_addresses()) if (a.port == peer_port) found = true;
+    PHX_EXPECT(!found);
+    n4.stop();
+  }
+  std::filesystem::remove(addr_file, ec);
+  std::filesystem::remove(other_file, ec);
+  std::filesystem::remove(fresh_file, ec);
+}
+
 int main() { return phantomx::test::run_all(); }

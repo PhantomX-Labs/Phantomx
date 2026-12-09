@@ -120,6 +120,7 @@ P2PNode::~P2PNode() { stop(); }
 Result<void> P2PNode::start() {
   if (running_.exchange(true)) return Result<void>{};
   load_bans();
+  load_addrs();
   auto s = setup_listener();
   if (!s.ok()) { running_ = false; return s; }
   std::clog << "{\"event\":\"p2p_listener_ready\",\"port\":" << bound_port_ << ",\"reconnect_interval_ms\":" << config_.reconnect_interval_ms << ",\"seed_peers\":" << config_.seed_peers.size() << "}" << std::endl;
@@ -1128,8 +1129,70 @@ std::vector<NetAddress> P2PNode::known_addresses() const {
 
 void P2PNode::remember_address(const NetAddress& addr) {
   const auto k = addr_key(addr.host, addr.port);
+  bool inserted = false;
+  {
+    std::scoped_lock lock(mu_);
+    inserted = known_addr_keys_.insert(k).second;
+    if (inserted) known_addrs_.push_back(addr);
+  }
+  if (inserted) save_addrs();
+}
+
+std::vector<NetAddress> P2PNode::list_known_addresses() const {
   std::scoped_lock lock(mu_);
-  if (known_addr_keys_.insert(k).second) known_addrs_.push_back(addr);
+  return known_addrs_;
+}
+
+void P2PNode::load_addrs() {
+  if (config_.addr_file.empty()) return;
+  std::ifstream in(config_.addr_file);
+  if (!in) return;
+  std::scoped_lock lock(mu_);
+  std::string line;
+  while (std::getline(in, line)) {
+    if (line.empty()) continue;
+    std::istringstream ls(line);
+    std::string host;
+    std::string port_s;
+    std::string services_s;
+    std::string seen_s;
+    if (!std::getline(ls, host, '\t')) continue;
+    if (!std::getline(ls, port_s, '\t')) continue;
+    std::getline(ls, services_s, '\t');
+    std::getline(ls, seen_s);
+    if (host.empty()) continue;
+    NetAddress addr;
+    addr.host = host;
+    try { addr.port = static_cast<std::uint16_t>(std::stoul(port_s)); } catch (...) { continue; }
+    try { addr.services = std::stoull(services_s); } catch (...) { addr.services = 0; }
+    try { addr.last_seen = std::stoll(seen_s); } catch (...) { addr.last_seen = 0; }
+    if (addr.port == 0) continue;
+    const auto k = addr_key(addr.host, addr.port);
+    if (known_addr_keys_.insert(k).second) known_addrs_.push_back(addr);
+  }
+}
+
+void P2PNode::save_addrs() {
+  if (config_.addr_file.empty()) return;
+  std::vector<NetAddress> addrs;
+  {
+    std::scoped_lock lock(mu_);
+    addrs = known_addrs_;
+  }
+  if (addrs.size() > kMaxAddr) addrs.resize(kMaxAddr);
+  const std::string tmp = config_.addr_file + ".tmp";
+  {
+    std::ofstream out(tmp, std::ios::trunc);
+    if (!out) return;
+    for (const auto& a : addrs) {
+      out << a.host << '\t' << a.port << '\t' << a.services << '\t' << a.last_seen << '\n';
+    }
+    out.flush();
+    if (!out) return;
+  }
+  std::error_code ec;
+  std::filesystem::rename(tmp, config_.addr_file, ec);
+  if (ec) std::filesystem::remove(tmp, ec);
 }
 
 bool P2PNode::is_banned(const std::string& host, std::uint16_t port) const {
