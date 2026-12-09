@@ -2,61 +2,54 @@ package org.phantomx.wallet
 
 import android.content.Intent
 import android.os.Bundle
-import android.widget.Button
-import android.widget.TextView
+import android.view.Menu
+import android.view.MenuItem
 import androidx.appcompat.app.AppCompatActivity
-import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import androidx.fragment.app.Fragment
+import com.google.android.material.bottomnavigation.BottomNavigationView
 import org.phantomx.wallet.config.AppConfig
 import org.phantomx.wallet.data.SecureWalletStore
 import org.phantomx.wallet.data.WalletRepository
-import org.phantomx.wallet.rpc.PhantomXRpc
+import org.phantomx.wallet.ui.HistoryFragment
 import org.phantomx.wallet.ui.OnboardingActivity
+import org.phantomx.wallet.ui.OverviewFragment
+import org.phantomx.wallet.ui.ReceiveFragment
 import org.phantomx.wallet.ui.SettingsActivity
 
 class MainActivity : AppCompatActivity() {
-    private lateinit var repository: WalletRepository
-    private lateinit var config: AppConfig
-    private lateinit var status: TextView
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        config = AppConfig(this)
-        repository = WalletRepository(SecureWalletStore(this), config)
+        val repository = WalletRepository(SecureWalletStore(this), AppConfig(this))
         if (!repository.hasWallet()) {
             startActivity(Intent(this, OnboardingActivity::class.java))
             finish()
             return
         }
         setContentView(R.layout.activity_main)
-        status = findViewById(R.id.status)
-        findViewById<TextView>(R.id.subtitle).text = repository.address() ?: getString(R.string.status_no_wallet)
-        findViewById<Button>(R.id.settingsButton).setOnClickListener {
+        findViewById<BottomNavigationView>(R.id.bottomNav).setOnItemSelectedListener { item ->
+            val fragment: Fragment = when (item.itemId) {
+                R.id.nav_overview -> OverviewFragment()
+                R.id.nav_receive -> ReceiveFragment()
+                R.id.nav_history -> HistoryFragment()
+                else -> return@setOnItemSelectedListener false
+            }
+            supportFragmentManager.beginTransaction()
+                .replace(R.id.fragmentContainer, fragment)
+                .commit()
+            true
+        }
+    }
+
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        menuInflater.inflate(R.menu.main_menu, menu)
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == R.id.action_settings) {
             startActivity(Intent(this, SettingsActivity::class.java))
+            return true
         }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        if (::repository.isInitialized && repository.hasWallet()) refreshStatus()
-    }
-
-    private fun refreshStatus() {
-        status.text = getString(R.string.status_connecting)
-        lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val rpc = PhantomXRpc({ config.nodeUrl }, { config.rpcToken })
-                    rpc.blockCount() to rpc.connectionCount()
-                }
-            }
-            result.onSuccess { (height, peers) ->
-                status.text = getString(R.string.status_connected, height, peers)
-            }.onFailure { error ->
-                status.text = getString(R.string.status_rpc_error, error.message ?: "")
-            }
-        }
+        return super.onOptionsItemSelected(item)
     }
 }

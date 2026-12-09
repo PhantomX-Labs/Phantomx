@@ -1,12 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">PhantomX Wallet</string>
-    <string name="foundation_subtitle">Light-client foundation</string>
+
     <string name="status_rpc_disconnected">RPC: not connected</string>
     <string name="status_connecting">RPC: connecting…</string>
     <string name="status_connected">RPC: connected — height %1$d, peers %2$d</string>
     <string name="status_rpc_error">RPC: %1$s</string>
-    <string name="status_no_wallet">No wallet</string>
+
+    <string name="nav_overview">Overview</string>
+    <string name="nav_receive">Receive</string>
+    <string name="nav_history">History</string>
+    <string name="common_refresh">Refresh</string>
+    <string name="common_copy_address">Copy address</string>
+    <string name="common_copied">Copied</string>
+
+    <string name="overview_balance">%1$s PHX</string>
+    <string name="overview_balance_placeholder">0 PHX</string>
+    <string name="overview_balance_detail">Spendable %1$s PHX · Immature %2$s PHX</string>
+
+    <string name="receive_title">Receive</string>
+    <string name="receive_qr_description">Address QR code</string>
+
+    <string name="history_empty">No transactions yet</string>
+    <string name="history_sent">Sent</string>
+    <string name="history_received">Received</string>
+    <string name="history_pending">Pending</string>
+    <string name="history_confirmed">%1$d confirmations</string>
+    <string name="history_meta">%1$s · %2$s…</string>
+    <string name="history_count">%1$d transactions</string>
 
     <string name="onboarding_title">Welcome to PhantomX Wallet</string>
     <string name="onboarding_subtitle">Create a new wallet or import an existing backup. Your keys stay on this device.</string>
