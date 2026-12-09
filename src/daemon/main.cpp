@@ -430,34 +430,21 @@ int main(int argc, char* argv[]) {
   try { anti_sybil_cfg.audit_max_retry_ms = std::max<std::uint64_t>(1000, std::stoull(cfg_or("anti_sybil.audit_max_retry_ms", "60000"))); } catch (...) {}
   try { anti_sybil_cfg.audit_spool_max_events = std::max<std::size_t>(100, static_cast<std::size_t>(std::stoull(cfg_or("anti_sybil.audit_spool_max_events", "100000")))); } catch (...) {}
   if (anti_sybil_cfg.require_audit_sink) anti_sybil_cfg.audit_sink_enabled = true;
-  if (production_network && anti_sybil_cfg.audit_sink_enabled) {
-    if (anti_sybil_cfg.audit_sink_url.empty() || anti_sybil_cfg.audit_sink_ca_file.empty() ||
-        anti_sybil_cfg.audit_sink_cert_file.empty() || anti_sybil_cfg.audit_sink_key_file.empty()) {
-      logger.error("security_config_rejected", {{"reason", "anti-sybil audit sink enabled on production requires url/ca/cert/key"}});
+  const bool wallet_passphrase_configured = [] {
+    const char* wp = std::getenv("PHANTOMX_WALLET_PASSPHRASE");
+    const char* wpf = std::getenv("PHANTOMX_WALLET_PASSPHRASE_FILE");
+    return (wp != nullptr && *wp != '\0') || (wpf != nullptr && *wpf != '\0');
+  }();
+  {
+    auto sc = phantomx::poi::validate_production_anti_sybil_config(
+        anti_sybil_cfg, production_network, wallet_passphrase_configured);
+    if (!sc.ok()) {
+      logger.error("security_config_rejected", {{"reason", sc.error().to_string()}});
       return 1;
     }
   }
 
   if (production_network) {
-    if (!anti_sybil_cfg.require_verified_identity_remote || !anti_sybil_cfg.require_full_signed_identity_remote) {
-      logger.error("security_config_rejected", {{"reason", "production requires anti_sybil.require_verified_identity_remote=true and anti_sybil.require_full_signed_identity_remote=true"}});
-      return 1;
-    }
-    const bool strict_enforcement =
-        anti_sybil_cfg.enforce_operator_cap && anti_sybil_cfg.enforce_endpoint_cap &&
-        anti_sybil_cfg.enforce_wallet_cap && anti_sybil_cfg.enforce_endpoint_window_cap &&
-        anti_sybil_cfg.enforce_contribution_caps && anti_sybil_cfg.enforce_contribution_window &&
-        anti_sybil_cfg.enforce_collusion_signals;
-    if (!strict_enforcement) {
-      logger.error("security_config_rejected", {{"reason", "production requires all anti-sybil cap/collusion enforcement flags enabled"}});
-      return 1;
-    }
-    const char* wallet_pass = std::getenv("PHANTOMX_WALLET_PASSPHRASE");
-    const char* wallet_pass_file = std::getenv("PHANTOMX_WALLET_PASSPHRASE_FILE");
-    if ((!wallet_pass || !*wallet_pass) && (!wallet_pass_file || !*wallet_pass_file)) {
-      logger.error("security_config_rejected", {{"reason", "production requires an encrypted wallet keystore passphrase (PHANTOMX_WALLET_PASSPHRASE or PHANTOMX_WALLET_PASSPHRASE_FILE)"}});
-      return 1;
-    }
     const char* admin_env = std::getenv("PHANTOMX_ADMIN_TOKEN");
     const std::string admin_cfg = cfg_or("rpc.admin_token", "");
     if ((!admin_env || !*admin_env) && admin_cfg.empty()) {

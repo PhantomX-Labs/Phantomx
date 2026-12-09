@@ -1493,4 +1493,32 @@ Result<void> AntiSybilRegistry::restore_json(const std::string& json_text) {
   return Result<void>{};
 }
 
+Result<void> validate_production_anti_sybil_config(
+    const AntiSybilConfig& cfg, bool production_network, bool wallet_passphrase_configured) {
+  if (!production_network) return Result<void>{};
+  if (!cfg.require_verified_identity_remote || !cfg.require_full_signed_identity_remote) {
+    return MakeError(ErrorCode::kConfigError,
+                     "production requires anti_sybil.require_verified_identity_remote=true and "
+                     "anti_sybil.require_full_signed_identity_remote=true");
+  }
+  if (!(cfg.enforce_operator_cap && cfg.enforce_endpoint_cap && cfg.enforce_wallet_cap &&
+        cfg.enforce_endpoint_window_cap && cfg.enforce_contribution_caps &&
+        cfg.enforce_contribution_window && cfg.enforce_collusion_signals)) {
+    return MakeError(ErrorCode::kConfigError,
+                     "production requires all anti-sybil cap/collusion enforcement flags enabled");
+  }
+  if (!wallet_passphrase_configured) {
+    return MakeError(ErrorCode::kConfigError,
+                     "production requires an encrypted wallet keystore passphrase "
+                     "(PHANTOMX_WALLET_PASSPHRASE or PHANTOMX_WALLET_PASSPHRASE_FILE)");
+  }
+  if (cfg.audit_sink_enabled &&
+      (cfg.audit_sink_url.empty() || cfg.audit_sink_ca_file.empty() ||
+       cfg.audit_sink_cert_file.empty() || cfg.audit_sink_key_file.empty())) {
+    return MakeError(ErrorCode::kConfigError,
+                     "anti-sybil audit sink enabled on production requires url/ca/cert/key");
+  }
+  return Result<void>{};
+}
+
 }  // namespace phantomx::poi

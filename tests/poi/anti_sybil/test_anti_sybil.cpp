@@ -487,6 +487,34 @@ PHX_TEST(anti_sybil_asn_csv_offline_lookup_and_cap) {
   { std::error_code ec; fs::remove_all(tmp, ec); }
 }
 
+PHX_TEST(anti_sybil_production_config_guard) {
+  phantomx::poi::AntiSybilConfig cfg;
+  // Defaults are not production-ready (identity requirements off).
+  PHX_EXPECT(!phantomx::poi::validate_production_anti_sybil_config(cfg, true, false).ok());
+  // Regtest is exempt.
+  PHX_EXPECT(phantomx::poi::validate_production_anti_sybil_config(cfg, false, false).ok());
+
+  cfg.require_verified_identity_remote = true;
+  cfg.require_full_signed_identity_remote = true;
+  // Missing wallet passphrase is rejected on production.
+  PHX_EXPECT(!phantomx::poi::validate_production_anti_sybil_config(cfg, true, false).ok());
+  PHX_EXPECT(phantomx::poi::validate_production_anti_sybil_config(cfg, true, true).ok());
+
+  // Any disabled enforcement flag is rejected.
+  cfg.enforce_endpoint_cap = false;
+  PHX_EXPECT(!phantomx::poi::validate_production_anti_sybil_config(cfg, true, true).ok());
+  cfg.enforce_endpoint_cap = true;
+
+  // Audit sink, when enabled, needs complete TLS material.
+  cfg.audit_sink_enabled = true;
+  PHX_EXPECT(!phantomx::poi::validate_production_anti_sybil_config(cfg, true, true).ok());
+  cfg.audit_sink_url = "https://audit.local";
+  cfg.audit_sink_ca_file = "ca.pem";
+  cfg.audit_sink_cert_file = "client.pem";
+  cfg.audit_sink_key_file = "client.key";
+  PHX_EXPECT(phantomx::poi::validate_production_anti_sybil_config(cfg, true, true).ok());
+}
+
 PHX_TEST(anti_sybil_audit_snapshot_tamper_rejected) {
   phantomx::poi::AntiSybilRegistry reg;
   phantomx::poi::AntiSybilAuditEvent ev;

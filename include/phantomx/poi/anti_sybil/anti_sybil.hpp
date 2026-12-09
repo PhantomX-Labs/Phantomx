@@ -256,5 +256,9 @@ class AntiSybilRegistry {
 
 [[nodiscard]] bool evidence_fresh(std::uint64_t evidence_timestamp, std::uint64_t now, std::uint64_t max_age_seconds);
 [[nodiscard]] std::vector<SuspicionSignal> detect_collusion_signals(const std::vector<NodeIdentity>& identities);
+// Production admission guard (testnet/mainnet only): rejects loose anti-sybil
+// policy and missing wallet-keystore passphrase. Regtest is exempt.
+[[nodiscard]] Result<void> validate_production_anti_sybil_config(
+    const AntiSybilConfig& cfg, bool production_network, bool wallet_passphrase_configured);
 
 }  // namespace phantomx::poi
