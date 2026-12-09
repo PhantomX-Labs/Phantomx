@@ -1,0 +1,34 @@
+name: PhantomXWallet
+options:
+  bundleIdPrefix: org.phantomx
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+targets:
+  PhantomXWallet:
+    type: application
+    platform: iOS
+    sources:
+      - path: PhantomXWallet
+        excludes:
+          - Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.phantomx.wallet
+        INFOPLIST_FILE: PhantomXWallet/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_EMIT_LOC_STRINGS: YES
+schemes:
+  PhantomXWallet:
+    build:
+      targets:
+        PhantomXWallet: all
+    run:
+      config: Debug
