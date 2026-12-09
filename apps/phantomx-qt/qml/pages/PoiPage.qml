@@ -135,6 +135,7 @@ Item {
                     spacing: Theme.spacing12
                     AppButton { text: qsTr("Start PoI"); variant: "primary"; size: "M"; enabled: walletBridge ? (!walletBridge.poiRunning && !page.poiActionCooldown) : false; onClicked: { if (walletBridge) { walletBridge.startPoi(); page.poiActionCooldown = true; poiCooldownTimer.restart() } } }
                     AppButton { text: qsTr("Stop PoI"); variant: "danger"; size: "M"; enabled: walletBridge ? (walletBridge.poiRunning && !page.poiActionCooldown) : false; onClicked: { if (walletBridge) { walletBridge.stopPoi(); page.poiActionCooldown = true; poiCooldownTimer.restart() } } }
+                    AppButton { text: qsTr("Mine CPU Block"); variant: "primary"; size: "M"; enabled: walletBridge ? !page.poiActionCooldown : false; onClicked: { if (walletBridge) { walletBridge.mineCpuBlock(); page.poiActionCooldown = true; poiCooldownTimer.restart() } } }
                     AppButton { text: qsTr("Apply Settings"); variant: "secondary"; size: "M"; onClicked: if (walletBridge) walletBridge.applyPoiSettings(enableSwitch.checked, bwSpin.value, bwUnit.currentText, domainInput.text, workerNameInput.text) }
                     Item { Layout.fillWidth: true }
                 }

@@ -152,6 +152,7 @@ class WalletBridge final : public QObject {
   Q_INVOKABLE void refresh();
   Q_INVOKABLE void startPoi();
   Q_INVOKABLE void stopPoi();
+  Q_INVOKABLE void mineCpuBlock();
   Q_INVOKABLE void applyPoiSettings(bool enabled, int bandwidthValue, const QString& bandwidthUnit, const QString& domain,
                                     const QString& workerName);
   Q_INVOKABLE void copyAddress();

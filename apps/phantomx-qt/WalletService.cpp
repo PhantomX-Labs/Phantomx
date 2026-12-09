@@ -39,10 +39,13 @@
 #include "phantomx/common/paths.hpp"
 #include "phantomx/common/serialization.hpp"
 #include "phantomx/common/types.hpp"
+#include "phantomx/consensus/cpu_mining.hpp"
+#include "phantomx/consensus/mining.hpp"
 #include "phantomx/database/sqlite_db.hpp"
 #include "phantomx/primitives/bech32m.hpp"
 #include "phantomx/primitives/block.hpp"
 #include "phantomx/primitives/hash.hpp"
+#include "phantomx/primitives/merkle.hpp"
 #include "phantomx/primitives/transaction.hpp"
 #include "phantomx/utxo/tx_builder.hpp"
 #include "phantomx/utxo/validation.hpp"
@@ -2306,6 +2309,116 @@ QVariantMap WalletService::stopPoi() {
     emit message(tr("PoI stop RPC not available; setting saved locally."), true);
   }
   emit miningChanged();
+  return out;
+}
+
+QVariantMap WalletService::mineCpuBlock() {
+  QVariantMap out;
+  auto mode = nodeCall("getpoiinfo", {});
+  if (!mode.ok()) {
+    out["ok"] = false;
+    out["error"] = errText(mode.error());
+    return out;
+  }
+  const auto& mres = mode.value().result;
+  const auto active_it = mres.find("cpu_mining_active");
+  if (active_it == mres.end() || active_it->second != "true") {
+    out["ok"] = false;
+    out["error"] = QStringLiteral("CPU mining is not active at this height");
+    return out;
+  }
+  auto tmpl_r = nodeCall("getpooltemplate", {});
+  if (!tmpl_r.ok()) {
+    out["ok"] = false;
+    out["error"] = errText(tmpl_r.error());
+    return out;
+  }
+  const auto& t = tmpl_r.value().result;
+  auto field = [&t](const char* key) -> QString {
+    const auto it = t.find(key);
+    return it == t.end() ? QString() : QString::fromStdString(it->second);
+  };
+  const auto height = field("height").toULongLong();
+  const auto prev_hex = field("previousblockhash");
+  const auto bits = static_cast<std::uint32_t>(field("bits_u32").toULongLong());
+  const auto subsidy = field("coinbasevalue").toULongLong();
+  const auto timestamp_min = field("timestamp_min").toULongLong();
+  const auto reward = address().trimmed();
+  const auto net_opt = phantomx::network_from_string(network_.toStdString());
+  if (!net_opt.has_value()) {
+    out["ok"] = false;
+    out["error"] = QStringLiteral("unknown network: %1").arg(network_);
+    return out;
+  }
+  const auto net = *net_opt;
+  if (height == 0 || prev_hex.isEmpty() || bits == 0 || subsidy == 0 || reward.isEmpty()) {
+    out["ok"] = false;
+    out["error"] = QStringLiteral("pool template or wallet address is incomplete");
+    return out;
+  }
+
+  phantomx::Transaction coinbase;
+  coinbase.version = phantomx::kTxVersionV1;
+  coinbase.kind = phantomx::kTxKindCoinbase;
+  phantomx::TxIn in;
+  in.prevout.txid = phantomx::Hash256Bytes{};
+  in.prevout.vout = 0xFFFFFFFFu;
+  in.sequence = 0xFFFFFFFFu;
+  const std::string cbmsg = "PHXQT-" + std::to_string(height);
+  in.script_sig.assign(cbmsg.begin(), cbmsg.end());
+  coinbase.inputs.push_back(in);
+  auto spk = phantomx::script_pubkey_for_address(reward.toStdString(), phantomx::address_hrp(net));
+  if (!spk.ok()) {
+    out["ok"] = false;
+    out["error"] = errText(spk.error());
+    return out;
+  }
+  phantomx::TxOut coin_out;
+  coin_out.amount_atoms = subsidy;
+  coin_out.script_pubkey = spk.value();
+  coinbase.outputs.push_back(coin_out);
+  coinbase.locktime = 0;
+
+  phantomx::Block block;
+  block.header.version = phantomx::kBlockVersionV1;
+  std::vector<std::uint8_t> prev_bytes;
+  if (!phantomx::from_hex(prev_hex.toStdString(), prev_bytes) || prev_bytes.size() != 32) {
+    out["ok"] = false;
+    out["error"] = QStringLiteral("invalid previous block hash from template");
+    return out;
+  }
+  std::copy(prev_bytes.begin(), prev_bytes.end(), block.header.prev_hash.begin());
+  const auto now = static_cast<std::uint64_t>(std::time(nullptr));
+  block.header.timestamp = std::max<std::uint64_t>(now, static_cast<std::uint64_t>(timestamp_min));
+  block.header.height = static_cast<std::uint32_t>(height);
+  block.header.bits = bits;
+  block.transactions.push_back(coinbase);
+  std::vector<phantomx::Hash256Bytes> ids{phantomx::txid(coinbase)};
+  block.header.merkle_root = phantomx::merkle_root(std::move(ids));
+
+  auto nonce = phantomx::consensus::find_cpu_nonce(block.header, net);
+  if (!nonce.ok()) {
+    out["ok"] = false;
+    out["error"] = errText(nonce.error());
+    return out;
+  }
+  block.header.nonce = nonce.value();
+  const auto raw = phantomx::serialize_block(block);
+  const auto hex = phantomx::to_hex(std::span<const std::uint8_t>(raw.data(), raw.size()));
+  auto submitted = nodeCall("submitblock", {{"hex", hex}});
+  const auto hash = phantomx::block_hash(block.header);
+  out["hash"] = QString::fromStdString(phantomx::to_hex(std::span<const std::uint8_t>(hash.data(), hash.size())));
+  out["height"] = static_cast<qulonglong>(height);
+  out["nonce"] = static_cast<uint>(nonce.value());
+  if (!submitted.ok()) {
+    out["ok"] = false;
+    out["error"] = errText(submitted.error());
+    emit message(tr("CPU mining submit failed: %1").arg(out["error"].toString()), true);
+    return out;
+  }
+  out["ok"] = true;
+  out["status"] = QStringLiteral("accepted");
+  emit message(tr("CPU block mined at height %1").arg(height), false);
   return out;
 }
 

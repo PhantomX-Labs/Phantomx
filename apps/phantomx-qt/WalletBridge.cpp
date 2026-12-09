@@ -344,6 +344,17 @@ void WalletBridge::startPoi() {
   emit poiChanged();
 }
 
+void WalletBridge::mineCpuBlock() {
+  if (!service_) return;
+  const auto r = service_->mineCpuBlock();
+  if (!r.value("ok").toBool()) {
+    emit message(r.value("error").toString(), true);
+  }
+  refreshPoiState();
+  emit stateChanged();
+  emit poiChanged();
+}
+
 void WalletBridge::stopPoi() {
   if (!service_) return;
   service_->stopPoi();

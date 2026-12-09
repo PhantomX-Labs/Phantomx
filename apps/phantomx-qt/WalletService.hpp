@@ -108,6 +108,7 @@ class WalletService final : public QObject {
   QVariantMap miningStatus();
   QVariantMap startPoi();
   QVariantMap stopPoi();
+  QVariantMap mineCpuBlock();
 
   QVariantList getPeerInfo();
   QVariantMap rpcCall(const QString& method, const QVariantMap& params = {});
