@@ -2617,16 +2617,30 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     }
     return result;
   };
-  auto verifier_online = [chainp, mempoolp, poolp, aggp, verifier_eligibility_for](json_t* v) -> bool {
+  // Consensus bootstrap identity: the genesis bootstrap verifier is part of
+  // consensus data (genesis/chainparams), not an operator registration. Its
+  // liveness is therefore derived from the consensus identity itself instead
+  // of an operator heartbeat. Extra verifiers still need explicit
+  // registration + PoP + eligibility + heartbeat.
+  auto is_bootstrap_verifier_json = [](json_t* v) -> bool {
+    const char* pk = json_string_value(json_object_get(v, "pubkey"));
+    if (pk == nullptr) return false;
+    const auto bootstrap_hex = to_hex_local(g_poi_master.bootstrapVerifierNodePubkey);
+    if (bootstrap_hex == std::string(64, '0')) return false;
+    return bootstrap_hex == pk;
+  };
+  auto verifier_online = [chainp, mempoolp, poolp, aggp, verifier_eligibility_for, is_bootstrap_verifier_json](json_t* v) -> bool {
     const char* st = json_string_value(json_object_get(v, "status"));
     const std::string status = st ? st : "ACTIVE";
     if (status != "ACTIVE" && status != "online") return false;
-    json_t* hb = json_object_get(v, "last_heartbeat");
-    if (!hb || !json_is_integer(hb)) return false;
-    const auto now_ts = static_cast<json_int_t>(std::time(nullptr));
-    if (now_ts < json_integer_value(hb)) return false;
-    if (static_cast<std::uint64_t>(now_ts - json_integer_value(hb)) >
-        phantomx::poi::kVerifierHeartbeatMaxAgeMs / 1000ULL) return false;
+    if (!is_bootstrap_verifier_json(v)) {
+      json_t* hb = json_object_get(v, "last_heartbeat");
+      if (!hb || !json_is_integer(hb)) return false;
+      const auto now_ts = static_cast<json_int_t>(std::time(nullptr));
+      if (now_ts < json_integer_value(hb)) return false;
+      if (static_cast<std::uint64_t>(now_ts - json_integer_value(hb)) >
+          phantomx::poi::kVerifierHeartbeatMaxAgeMs / 1000ULL) return false;
+    }
     if (!verifier_eligibility_for(v).eligible) return false;
     return true;
   };
@@ -2638,6 +2652,49 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
     json_decref(arr);
     return n;
   };
+  // Consensus bootstrap: the genesis bootstrap verifier identity is consensus
+  // data, so the node provisions it at startup without operator registration.
+  // Verifier tambahan tetap manual (register + PoP + eligibility + heartbeat).
+  {
+    const auto bootstrap_pubkey_hex = to_hex_local(g_poi_master.bootstrapVerifierNodePubkey);
+    if (bootstrap_pubkey_hex != std::string(64, '0')) {
+      json_t* arr = load_verifiers();
+      bool present = false;
+      size_t i; json_t* v;
+      json_array_foreach(arr, i, v) {
+        const char* pk = json_string_value(json_object_get(v, "pubkey"));
+        if (pk != nullptr && bootstrap_pubkey_hex == pk) { present = true; break; }
+      }
+      if (!present) {
+        const auto now_ts = static_cast<json_int_t>(std::time(nullptr));
+        json_t* entry = json_object();
+        json_object_set_new(entry, "id", json_string("bootstrap-verifier"));
+        json_object_set_new(entry, "address", json_string(g_poi_master.bootstrapVerifierAddress.c_str()));
+        json_object_set_new(entry, "owner", json_string(g_poi_master.bootstrapVerifierAddress.c_str()));
+        json_object_set_new(entry, "endpoint", json_string(""));
+        json_object_set_new(entry, "pubkey", json_string(bootstrap_pubkey_hex.c_str()));
+        json_object_set_new(entry, "node_pubkey", json_string(bootstrap_pubkey_hex.c_str()));
+        json_object_set_new(entry, "status", json_string("ACTIVE"));
+        json_object_set_new(entry, "pop_verified", json_true());
+        json_object_set_new(entry, "pop_challenge_id", json_string("genesis-bootstrap"));
+        json_object_set_new(entry, "pop_verified_at", json_integer(now_ts));
+        json_object_set_new(entry, "network", json_string(std::string(phantomx::network_name(network)).c_str()));
+        json_object_set_new(entry, "name", json_string("bootstrap-verifier"));
+        json_object_set_new(entry, "registered_at", json_integer(now_ts));
+        json_object_set_new(entry, "updated_at", json_integer(now_ts));
+        json_object_set_new(entry, "last_heartbeat", json_integer(now_ts));
+        json_array_append_new(arr, entry);
+        if (save_verifiers(arr)) {
+          std::clog << "{\"event\":\"bootstrap_verifier_provisioned\",\"pubkey\":\""
+                    << bootstrap_pubkey_hex << "\"}" << std::endl;
+        } else {
+          std::clog << "{\"event\":\"bootstrap_verifier_provision_failed\"}" << std::endl;
+        }
+      }
+      json_decref(arr);
+    }
+    g_poi_verifiers_online.store(count_online_verifiers());
+  }
   auto poi_required_quorum = [mempoolp, poolp, aggp, chainp, network](std::uint64_t online) -> std::uint64_t {
     if (poi_eligibility_enforced()) {
       // Quorum follows the candidate block height, not the already-final tip.

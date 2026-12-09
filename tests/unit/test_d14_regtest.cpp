@@ -398,6 +398,69 @@ PHX_TEST(d14_bootstrap_verifier_and_height_8000_activation) {
             << " eligibility_atoms=" << kEligibilityAtoms << " outgoing_phx_revokes=true" << std::endl;
 }
 
+PHX_TEST(d14_bootstrap_verifier_auto_online_without_registration) {
+  namespace fs = std::filesystem;
+  if (PHANTOMX_TEST_POI_D14_CONF[0] == '\0') return;
+  auto tmp = fs::temp_directory_path() / "phx_d14_bootstrap_auto";
+  { std::error_code ec; fs::remove_all(tmp, ec); }
+  fs::create_directories(tmp);
+  setenv("PHANTOMX_POI_MASTER_CONF", PHANTOMX_TEST_POI_D14_CONF, 1);
+  rpc::g_rpc_remote_ip.clear();
+  auto chain = blockchain::ChainDatabase::open(tmp / "chain.db");
+  PHX_EXPECT(chain.ok());
+  if (!chain.ok()) return;
+  Mempool mempool;
+  pool::PoolLedger ledger;
+  aggregator::AggregationEngine agg;
+  rpc::RpcServer server;
+  rpc::register_default_methods(server);
+  server.add_user({"u", "t", {}});
+  PHX_EXPECT(rpc::register_node_rpc_handlers(
+      server, chain.value(), mempool, ledger, agg, "", "", nullptr, nullptr, nullptr, nullptr, nullptr,
+      Network::kRegtest).ok());
+
+  // The bootstrap verifier is consensus identity, not operator registration:
+  // it is ACTIVE/online as soon as the node runs.
+  const std::string bootstrap_pk = hex32(phantomx::bootstrap_verifier_node_pubkey());
+  auto list = call_rpc(server, "verifier_list");
+  PHX_EXPECT(list.ok);
+  PHX_EXPECT(list.result.at("count") == "1");
+  PHX_EXPECT(list.result.at("verifiers_json").find(bootstrap_pk) != std::string::npos);
+  PHX_EXPECT(list.result.at("verifiers_json").find("\"status\":\"online\"") != std::string::npos);
+  auto fin = call_rpc(server, "getfinalityinfo");
+  PHX_EXPECT(fin.ok);
+  PHX_EXPECT(fin.result.at("verifiers_online") == "1");
+
+  // Extra verifiers are not auto-provisioned.
+  auto extra = crypto::generate_keypair(crypto::KeyRole::kVerifierIdentity);
+  PHX_EXPECT(extra.ok());
+  if (!extra.ok()) return;
+  const std::string extra_pk = hex32(extra.value().pub.bytes);
+  PHX_EXPECT(list.result.at("verifiers_json").find(extra_pk) == std::string::npos);
+
+  // Liveness is consensus-derived: an expired operator heartbeat does not
+  // take the bootstrap verifier offline because it never had one.
+  auto meta = chain.value().get_metadata("verifier_registry_json");
+  PHX_EXPECT(meta.ok() && meta.value().has_value());
+  if (meta.ok() && meta.value().has_value()) {
+    std::string text = *meta.value();
+    const std::string needle = "\"last_heartbeat\":";
+    auto pos = text.find(needle);
+    while (pos != std::string::npos) {
+      const auto start = pos + needle.size();
+      const auto end = text.find_first_of(",}", start);
+      text.replace(start, end - start, "1");
+      pos = text.find(needle, start);
+    }
+    PHX_EXPECT(chain.value().set_metadata("verifier_registry_json", text).ok());
+  }
+  auto list_after = call_rpc(server, "verifier_list");
+  PHX_EXPECT(list_after.ok);
+  PHX_EXPECT(list_after.result.at("verifiers_json").find("\"status\":\"online\"") != std::string::npos);
+  std::cout << "D14 EVIDENCE bootstrap verifier auto-online pubkey=" << bootstrap_pk << std::endl;
+}
+
+
 PHX_TEST(d14_bootstrap_quorum_one_certificate_is_valid) {
   PHX_EXPECT(crypto::init().ok());
   auto ag = crypto::generate_keypair(crypto::KeyRole::kNodeIdentity);
