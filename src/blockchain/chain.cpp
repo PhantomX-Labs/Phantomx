@@ -820,6 +820,24 @@ Result<void> ChainDatabase::validate_block_structure(const Block& block) const {
     const auto params = consensus::pool_only_params(network_);
     auto pv = consensus::validate_pool_only_params(params);
     if (!pv.ok()) return pv; // fail closed
+    // B8 pool authorization: the verifier-signed commitment must reference a
+    // real pool allocation. Zero placeholders mean the block was assembled
+    // outside the pool's verifier-attested session and are rejected.
+    if (params.require_pool_allocation) {
+      const std::string zero_hash(64, '0');
+      if (c.pool_id.empty()) {
+        return MakeError(ErrorCode::kInvalidArgument, "pool allocation pool_id missing");
+      }
+      if (c.certificate_hash_hex == zero_hash) {
+        return MakeError(ErrorCode::kInvalidArgument, "pool allocation certificate missing");
+      }
+      if (c.evidence_hash_hex == zero_hash) {
+        return MakeError(ErrorCode::kInvalidArgument, "pool allocation evidence missing");
+      }
+      if (c.attested_weight == 0) {
+        return MakeError(ErrorCode::kInvalidArgument, "pool allocation attested weight missing");
+      }
+    }
     const std::uint64_t bootstrap_end_v = (network_ == Network::kRegtest) ? 80ull : 8000ull;
     consensus::PoolRegistryState reg_st;
     if (block.header.height >= bootstrap_end_v) {

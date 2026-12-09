@@ -4645,52 +4645,54 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
       return err(req.id, RpcErrorCode::kInvalidParams, blk.error().to_string());
     }
     const auto submitted_hash = to_hex_local(phantomx::block_hash(blk.value().header));
-    const bool post_activation = phantomx::consensus::pool_only_active(network, blk.value().header.height);
-    if (!post_activation) {
-      if (g_poi_master.requireActivePoolSession && !poi_session_authorized(
-              static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                  std::chrono::system_clock::now().time_since_epoch()).count()))) {
-        return err(req.id, RpcErrorCode::kForbidden, "submitblock requires an active pool session");
+    // Pool ingress authorization applies at every height. Previously the
+    // checks below ran only before pool-only activation, which let a direct
+    // submitblock bypass the pool (B8) after activation. A block is accepted
+    // here only while the node holds a live verifier-attested pool session;
+    // pool-authorized production uses produce_attested_block instead.
+    if (g_poi_master.requireActivePoolSession && !poi_session_authorized(
+            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count()))) {
+      return err(req.id, RpcErrorCode::kForbidden, "submitblock requires an active pool session");
+    }
+    if (g_poi_master.requireActivePoolSession && poi_certificate_required()) {
+      std::string poolReward;
+      std::string certificate;
+      std::string evidence;
+      std::uint64_t epoch = 0;
+      {
+        std::scoped_lock lk(g_poi_session_mu);
+        poolReward = g_poi_session_pool_reward_address;
+        certificate = g_poi_session_certificate_hash;
+        evidence = g_poi_session_evidence_hash;
+        epoch = g_poi_session_epoch.load();
       }
-      if (g_poi_master.requireActivePoolSession && poi_certificate_required()) {
-        std::string poolReward;
-        std::string certificate;
-        std::string evidence;
-        std::uint64_t epoch = 0;
-        {
-          std::scoped_lock lk(g_poi_session_mu);
-          poolReward = g_poi_session_pool_reward_address;
-          certificate = g_poi_session_certificate_hash;
-          evidence = g_poi_session_evidence_hash;
-          epoch = g_poi_session_epoch.load();
-        }
-        if (poolReward.empty() || certificate.empty() || evidence.empty()) {
-          return err(req.id, RpcErrorCode::kForbidden, "submitblock requires a live attested pool session");
-        }
-        std::string verificationReason;
-        if (!verify_session_certificate(certificate, epoch, evidence, poolReward, verificationReason)) {
-          clear_poi_session();
-          return err(req.id, RpcErrorCode::kForbidden, verificationReason);
-        }
-        std::string selectionReason;
-        const auto selection = select_attested_allocation(
-            epoch, poi_next_height(*chainp), certificate, selectionReason);
-        if (!selection.has_value() || selection->reward_address != poolReward) {
-          return err(req.id, RpcErrorCode::kForbidden,
-                     selectionReason.empty()
-                         ? "submitted block certificate is not the canonical I5 allocation for this slot"
-                         : selectionReason);
-        }
-        if (blk.value().transactions.empty() || blk.value().transactions.front().outputs.empty()) {
-          return err(req.id, RpcErrorCode::kInvalidParams, "submitted block has no coinbase output");
-        }
-        auto expected = phantomx::script_pubkey_for_address(
-            poolReward, phantomx::address_hrp(network));
-        if (!expected.ok() ||
-            blk.value().transactions.front().outputs.front().script_pubkey != expected.value()) {
-          return err(req.id, RpcErrorCode::kForbidden,
-                     "submitblock coinbase does not pay the verifier-attested pool address");
-        }
+      if (poolReward.empty() || certificate.empty() || evidence.empty()) {
+        return err(req.id, RpcErrorCode::kForbidden, "submitblock requires a live attested pool session");
+      }
+      std::string verificationReason;
+      if (!verify_session_certificate(certificate, epoch, evidence, poolReward, verificationReason)) {
+        clear_poi_session();
+        return err(req.id, RpcErrorCode::kForbidden, verificationReason);
+      }
+      std::string selectionReason;
+      const auto selection = select_attested_allocation(
+          epoch, poi_next_height(*chainp), certificate, selectionReason);
+      if (!selection.has_value() || selection->reward_address != poolReward) {
+        return err(req.id, RpcErrorCode::kForbidden,
+                   selectionReason.empty()
+                       ? "submitted block certificate is not the canonical I5 allocation for this slot"
+                       : selectionReason);
+      }
+      if (blk.value().transactions.empty() || blk.value().transactions.front().outputs.empty()) {
+        return err(req.id, RpcErrorCode::kInvalidParams, "submitted block has no coinbase output");
+      }
+      auto expected = phantomx::script_pubkey_for_address(
+          poolReward, phantomx::address_hrp(network));
+      if (!expected.ok() ||
+          blk.value().transactions.front().outputs.front().script_pubkey != expected.value()) {
+        return err(req.id, RpcErrorCode::kForbidden,
+                   "submitblock coinbase does not pay the verifier-attested pool address");
       }
     }
     const auto finalized = chainp->get_metadata("finalized_height");

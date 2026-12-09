@@ -114,6 +114,12 @@ PoolOnlyParams pool_only_params(Network network) {
         p.activation_height = h;
       } catch (...) {}
     }
+    // Real pool-only activation also enables B8 pool-allocation enforcement.
+    p.require_pool_allocation = p.enabled;
+    if (const char* rq = std::getenv("PHX_POOL_ONLY_REQUIRE_ALLOCATION")) {
+      if (std::string(rq) == "0" && p.enabled) p.require_pool_allocation = false;
+      if (std::string(rq) == "1") p.require_pool_allocation = true;
+    }
     // Local/regtest-only verifier pubkeys (hex, comma-separated). Not for mainnet/testnet.
     if (const char* venv = std::getenv("PHX_POOL_ONLY_REGTEST_VERIFIER_PUBKEYS")) {
       std::string vs(venv);
@@ -164,6 +170,7 @@ PoolOnlyParams pool_only_params(Network network) {
     }
   }
   // Regtest fixtures inject deterministic keys via test override/env.
+  if (network != Network::kRegtest) p.require_pool_allocation = p.enabled;
   return p;
 }
 

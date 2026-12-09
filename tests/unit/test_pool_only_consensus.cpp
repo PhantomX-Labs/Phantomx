@@ -206,7 +206,8 @@ static phantomx::Block make_signed_block(const phantomx::Hash256Bytes& prev, std
                                          bool tamper_height = false,
                                          bool tamper_reward = false,
                                          bool tamper_prev = false,
-                                         bool tamper_merkle_noncoinbase = false) {
+                                         bool tamper_merkle_noncoinbase = false,
+                                         bool real_allocation = false) {
   phantomx::Block b;
   b.header.version = phantomx::kBlockVersionV1;
   b.header.prev_hash = prev;
@@ -226,9 +227,10 @@ static phantomx::Block make_signed_block(const phantomx::Hash256Bytes& prev, std
   c.attested_weight = attested_weight;
   c.active_miners = 7; // observability only
   c.epoch = 0;
-  c.certificate_hash_hex = std::string(64, '0');
-  c.evidence_hash_hex = std::string(64, '0');
-  c.snapshot_id_hex = std::string(64, '0');
+  c.certificate_hash_hex = real_allocation ? std::string(64, 'a') : std::string(64, '0');
+  c.evidence_hash_hex = real_allocation ? std::string(64, 'b') : std::string(64, '0');
+  c.snapshot_id_hex = real_allocation ? std::string(64, 'c') : std::string(64, '0');
+  if (real_allocation) c.pool_id = "pool-test-1";
   std::vector<TestVerifier> signers;
   for (auto i : signer_idx) signers.push_back(verifiers[i]);
   const std::string commitment = make_commitment_sig(c, signers, bits);
@@ -301,6 +303,46 @@ PHX_TEST(pool_only_validate_block_self_contained_and_rejects_tamper) {
 
   auto bad_height = make_signed_block(tip.value()->hash, 1, reward, vs, {0,1,2}, phantomx::consensus::kPoolOnlyBits, 100, true, false);
   PHX_EXPECT(!db.value().validate_block_structure(bad_height).ok());
+
+  (void)db.value().close();
+  std::filesystem::remove(dbpath, ec);
+  phantomx::consensus::clear_pool_only_params_for_test();
+}
+
+PHX_TEST(pool_only_requires_verifier_signed_allocation) {
+  auto vs = make_verifiers();
+  auto p = make_params(vs, 1);
+  p.require_pool_allocation = true;
+  phantomx::consensus::set_pool_only_params_for_test(p);
+
+  auto dbpath = std::filesystem::temp_directory_path() / "phantomx_poolonly_allocation.db";
+  std::error_code ec; std::filesystem::remove(dbpath, ec);
+  auto db = phantomx::blockchain::ChainDatabase::open(dbpath);
+  PHX_EXPECT(db.ok());
+  if (!db.ok()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  db.value().set_network(phantomx::Network::kRegtest);
+  auto tip = db.value().tip();
+  PHX_EXPECT(tip.ok() && tip.value().has_value());
+  if (!tip.ok() || !tip.value().has_value()) { phantomx::consensus::clear_pool_only_params_for_test(); return; }
+  const std::string reward = regtest_reward_address();
+  PHX_EXPECT(!reward.empty());
+
+  // Negative: zero-placeholder allocation is rejected.
+  auto no_alloc = make_signed_block(tip.value()->hash, 1, reward, vs, {0,1,2},
+                                    phantomx::consensus::kPoolOnlyBits, 100);
+  PHX_EXPECT(!db.value().validate_block_structure(no_alloc).ok());
+
+  // Positive: verifier-signed allocation with certificate/evidence/weight.
+  auto good = make_signed_block(tip.value()->hash, 1, reward, vs, {0,1,2},
+                                phantomx::consensus::kPoolOnlyBits, 100,
+                                false, false, false, false, true);
+  PHX_EXPECT(db.value().validate_block_structure(good).ok());
+
+  // Negative: allocation without attested weight is rejected.
+  auto no_weight = make_signed_block(tip.value()->hash, 1, reward, vs, {0,1,2},
+                                     phantomx::consensus::kPoolOnlyBits, 0,
+                                     false, false, false, false, true);
+  PHX_EXPECT(!db.value().validate_block_structure(no_weight).ok());
 
   (void)db.value().close();
   std::filesystem::remove(dbpath, ec);

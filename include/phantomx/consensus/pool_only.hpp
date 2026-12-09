@@ -25,6 +25,10 @@ struct PoolOnlyParams {
   std::size_t threshold = kPoolOnlyThreshold;
   std::array<std::array<std::uint8_t, 32>, kPoolOnlyVerifierCount> verifier_pubkeys{};
   std::array<bool, kPoolOnlyVerifierCount> verifier_pubkey_set{};
+  // B8 pool authorization: the verifier-signed commitment must reference a
+  // real pool allocation (certificate + evidence + weight), not zero
+  // placeholders. Enabled together with real pool-only activation.
+  bool require_pool_allocation = false;
   Network network = Network::kRegtest;
 };
 
