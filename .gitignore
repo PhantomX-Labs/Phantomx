@@ -14,6 +14,18 @@ compile_commands.json
 # Node modules
 node_modules/
 
+# Android (mobile/android)
+mobile/android/.gradle/
+mobile/android/**/build/
+mobile/android/local.properties
+mobile/android/keystore.properties
+mobile/android/captures/
+mobile/android/.cxx/
+mobile/android/.kotlin/
+*.jks
+*.apk
+*.aab
+
 # =========================
 # IDE / OS
 # =========================
