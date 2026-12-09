@@ -262,5 +262,5 @@ verifier.interval_seconds=10
 
 ## Phase 14 — Security & Testnet Release
 - [x] Initial security/threat docs created (`THREAT_MODEL.md`, `SECURITY.md`); test baseline passing.
-- [x] Executed testnet evidence, operator guides, monitoring, fuzz/chaos unit tests, CI build/test fixes, and owner-confirmed TESTNET GO / VPS UNFROZEN / READY are recorded in `docs/reports/` and `docs/CHANGELOG_ACTIONS.md`.
+- [x] Executed testnet evidence, operator guides, monitoring, fuzz/chaos unit tests, CI build/test fixes, and owner-confirmed TESTNET GO / VPS UNFROZEN / READY are recorded in `~/Music/Pengembangan/docs-phantomx/reports/` and `~/Music/Pengembangan/docs-phantomx/CHANGELOG_ACTIONS.md`.
 - [ ] External independent audit, full partition/Byzantine/collusion cluster tests, release packaging, and long-running public testnet evidence remain. Mainnet remains NO-GO.

@@ -7,7 +7,7 @@ Run and test a local or small-network PhantomX **testnet** node. This guide is o
 ## Current status
 
 - **Testnet node execution:** runnable with `phantomxd --testnet` (build from source).
-- **Testnet:** **GO / READY** (owner-confirmed 2026-11-30). VPS is **UNFROZEN**; deployment is **READY**. See `docs/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` §Y.
+- **Testnet:** **GO / READY** (owner-confirmed 2026-11-30). VPS is **UNFROZEN**; deployment is **READY**. See `~/Music/Pengembangan/docs-phantomx/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` §Y.
 - **Owner-confirmed testnet/deployment readiness:** **READY** (2026-11-30, `PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` §Y.1). Public exposure is a separate deployment gate; mainnet readiness remains unproven.
 - **Mainnet:** **NO-GO** until mechanically checked formal proof, independent security audit, long-running multi-node adversarial/partition/Byzantine evidence, production VRF/unbiased randomness, and full on-chain slashing settlement economics.
 

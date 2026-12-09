@@ -2,7 +2,7 @@
 
 **Status: DEPLOYED — TESTNET GO, VPS UNFROZEN, READY (owner-confirmed 2026-11-30) — with documented residual gaps.**
 
-This directory contains deployment artifacts for a two-VPS PhantomX testnet topology. Deployment was executed by ops and validated in the owner-authorized TESTNET GO record (`docs/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md`, section Y). It is **not** a claim of consensus safety, independent validator failure domains, or a completed 14-28 day soak test; the approved 30-minute soak and accepted residual gaps are documented in that report.
+This directory contains deployment artifacts for a two-VPS PhantomX testnet topology. Deployment was executed by ops and validated in the owner-authorized TESTNET GO record (`~/Music/Pengembangan/docs-phantomx/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md`, section Y). It is **not** a claim of consensus safety, independent validator failure domains, or a completed 14-28 day soak test; the approved 30-minute soak and accepted residual gaps are documented in that report.
 
 ## Execution evidence (2026-11-27)
 - 4 validators running; connections=3 and ready=3 on all nodes.
@@ -36,7 +36,7 @@ A 4-validator BFT set on 2 physical VPS creates 2 failure domains and cannot be 
 - `scripts/` - bootstrap/deploy/health/backup/restore
 - `monitoring/` - healthcheck/metrics notes
 - `tests/` - smoke/integration test scripts
-- `runbook/` - see `../docs/reports/TV_RUNBOOK.md`
+- `runbook/` - see `../~/Music/Pengembangan/docs-phantomx/reports/TV_RUNBOOK.md`
 
 ## Safety
 - Scripts must be idempotent and must not delete chain/DB data on rerun.

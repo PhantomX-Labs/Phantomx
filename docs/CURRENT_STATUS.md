@@ -4,7 +4,7 @@ This is the authoritative status summary for the current PhantomX PoI worker
 verification. Older reports that say `TESTNET NO-GO`, `VPS FROZEN`, or
 `NOT READY` are point-in-time evidence from before 2026-11-27 and are retained
 as history; they are superseded by the owner decision recorded in
-`docs/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` section Y.1.
+`~/Music/Pengembangan/docs-phantomx/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` section Y.1.
 
 ## Release decisions
 
@@ -113,11 +113,11 @@ a live authorized Core pool session.
 
 ## Related documents
 
-- Owner testnet GO: `docs/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` §Y and owner confirmation §Y.1
+- Owner testnet GO: `~/Music/Pengembangan/docs-phantomx/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` §Y and owner confirmation §Y.1
 - Deployment status: `deploy/testnet/README.md`
-- Local harness residual checks: `docs/evidence/local-harness-residual-checks.md`
-- Public exposure gate: `docs/evidence/public-exposure-gate.md`
-- Owner 2-VPS evidence template: `docs/evidence/owner-2vps-test-template.md`
-- D14 activation gap review: `docs/evidence/d14-activation-gap-review.md`
+- Local harness residual checks: `~/Music/Pengembangan/docs-phantomx/evidence/local-harness-residual-checks.md`
+- Public exposure gate: `~/Music/Pengembangan/docs-phantomx/evidence/public-exposure-gate.md`
+- Owner 2-VPS evidence template: `~/Music/Pengembangan/docs-phantomx/evidence/owner-2vps-test-template.md`
+- D14 activation gap review: `~/Music/Pengembangan/docs-phantomx/evidence/d14-activation-gap-review.md`
 - Worker/PoI operational notes: `ESP32-Miner/docs/TROUBLESHOOTING.md`,
   `MiningPool/README.md`, `poi-pool/README.md`

@@ -448,7 +448,7 @@ A release is **GO** only when all mandatory gates pass. Otherwise **NO-GO**.
 | GATE-12 Randomness | Production VRF/unbiased randomness with verification and withholding penalties | NO-GO |
 
 ### Release Decision Rule
-- **Owner-confirmed testnet/deployment:** **GO / READY** for the approved testnet scope with accepted residual gaps recorded in `docs/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` §Y.1. Public exposure is a separate deployment gate; this status is not a mainnet readiness claim.
+- **Owner-confirmed testnet/deployment:** **GO / READY** for the approved testnet scope with accepted residual gaps recorded in `~/Music/Pengembangan/docs-phantomx/reports/PHANTOMX_TESTNET_READINESS_EXECUTION_REPORT.md` §Y.1. Public exposure is a separate deployment gate; this status is not a mainnet readiness claim.
 - **Public production testnet:** GATE-01..08,10,11,12 are required before making a public production testnet claim; this document does not make that claim.
 - **Mainnet:** all GATE-01..12 required. Current decision: **NO-GO**.
 - **Dev/testnet internal:** may run with foundation gaps, but MUST be labeled non-production and MUST NOT claim security/finality/economic guarantees.
