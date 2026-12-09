@@ -4,6 +4,7 @@
 #include "../test_framework.hpp"
 #include "phantomx/blockchain/genesis.hpp"
 #include "phantomx/consensus/cpu_mining.hpp"
+#include "phantomx/consensus/mining.hpp"
 #include "phantomx/consensus/pow.hpp"
 #include "phantomx/primitives/block.hpp"
 #include "phantomx/primitives/hash.hpp"
@@ -121,4 +122,28 @@ PHX_TEST(cpu_mining_retarget_moves_both_directions) {
   auto again = retarget_bits(parent, expected / 2, expected, 4);
   PHX_EXPECT(faster.ok() && again.ok() && faster.value() == again.value());
   PHX_EXPECT(!retarget_bits(parent, expected, 0, 4).ok());
+}
+
+PHX_TEST(cpu_mining_nonce_search) {
+  using phantomx::Network;
+  phantomx::consensus::CpuMiningParams p;
+  p.network = Network::kRegtest;
+  p.activation_height = 1;
+  p.initial_bits = phantomx::consensus::kRegtestCpuBits;
+  p.retarget_window = 0;
+  phantomx::consensus::set_cpu_mining_params_for_test(p);
+
+  auto header = make_header(1, phantomx::consensus::kRegtestCpuBits);
+  auto nonce = phantomx::consensus::find_cpu_nonce(header, Network::kRegtest, 1000);
+  PHX_EXPECT(nonce.ok());
+  if (nonce.ok()) {
+    header.nonce = nonce.value();
+    PHX_EXPECT(phantomx::consensus::cpu_pow_meets_target(header, Network::kRegtest, 1));
+  }
+  // Impossible target within a tiny search budget fails deterministically.
+  auto hard = make_header(1, 0x03000000u);
+  PHX_EXPECT(!phantomx::consensus::find_cpu_nonce(hard, Network::kRegtest, 8).ok());
+  // Not active at this height: the helper refuses.
+  PHX_EXPECT(!phantomx::consensus::find_cpu_nonce(make_header(0, phantomx::consensus::kRegtestCpuBits), Network::kRegtest, 0).ok());
+  phantomx::consensus::clear_cpu_mining_params_for_test();
 }

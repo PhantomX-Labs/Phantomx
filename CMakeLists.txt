@@ -171,6 +171,7 @@ add_library(phantomx_common
   src/consensus/slot_allocation.cpp
   src/consensus/pool_only.cpp
   src/consensus/cpu_mining.cpp
+  src/consensus/mining.cpp
   src/consensus/checkpoint.cpp
   src/consensus/pow.cpp
   src/consensus/chainwork.cpp
