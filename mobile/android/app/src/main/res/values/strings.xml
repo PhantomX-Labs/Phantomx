@@ -45,12 +45,14 @@
     <string name="send_scan_prompt">Scan a PhantomX address</string>
     <string name="send_amount_hint">Amount (PHX)</string>
     <string name="send_max">MAX</string>
-    <string name="send_fee_hint">Fee (PHX)</string>
-    <string name="send_fee_default">0.001</string>
+    <string name="send_fee_target">Fee target</string>
+    <string name="send_conf_2">2 conf</string>
+    <string name="send_conf_4">4 conf</string>
+    <string name="send_conf_6">6 conf</string>
+    <string name="send_conf_summary">%1$s target</string>
     <string name="send_review">Review &amp; send</string>
     <string name="send_invalid_address">Invalid destination address for this network</string>
     <string name="send_invalid_amount">Invalid amount</string>
-    <string name="send_invalid_fee">Invalid fee</string>
     <string name="send_preparing">Preparing…</string>
     <string name="send_submitting">Submitting…</string>
     <string name="send_failed">Send failed</string>

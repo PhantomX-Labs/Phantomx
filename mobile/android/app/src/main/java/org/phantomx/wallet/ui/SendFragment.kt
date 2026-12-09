@@ -10,6 +10,7 @@ import android.widget.Toast
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
@@ -39,8 +40,7 @@ class SendFragment : Fragment(R.layout.fragment_send) {
     private lateinit var destinationInput: TextInputEditText
     private lateinit var amountLayout: TextInputLayout
     private lateinit var amountInput: TextInputEditText
-    private lateinit var feeLayout: TextInputLayout
-    private lateinit var feeInput: TextInputEditText
+    private lateinit var feeToggle: MaterialButtonToggleGroup
     private lateinit var sendButton: com.google.android.material.button.MaterialButton
 
     private val scanLauncher = registerForActivityResult(ScanContract()) { result ->
@@ -57,8 +57,8 @@ class SendFragment : Fragment(R.layout.fragment_send) {
         destinationInput = view.findViewById(R.id.destinationInput)
         amountLayout = view.findViewById(R.id.amountLayout)
         amountInput = view.findViewById(R.id.amountInput)
-        feeLayout = view.findViewById(R.id.feeLayout)
-        feeInput = view.findViewById(R.id.feeInput)
+        feeToggle = view.findViewById(R.id.feeToggle)
+        feeToggle.check(R.id.btnConf4)
         sendButton = view.findViewById(R.id.sendButton)
 
         destinationLayout.setEndIconOnClickListener { launchScanner() }
@@ -78,6 +78,16 @@ class SendFragment : Fragment(R.layout.fragment_send) {
         )
     }
 
+    /**
+     * App-level convenience presets. The protocol fee is a flat amount, not a
+     * rate, so a faster confirmation target simply pays more.
+     */
+    private fun feeAtoms(): Long = when (feeToggle.checkedButtonId) {
+        R.id.btnConf2 -> 200_000L   // 0.002 PHX - fastest
+        R.id.btnConf6 -> 50_000L    // 0.0005 PHX - cheapest
+        else -> 100_000L           // 0.001 PHX - default
+    }
+
     private fun fillMax() {
         val publicKey = repository.publicKey() ?: return
         viewLifecycleOwner.lifecycleScope.launch {
@@ -88,8 +98,7 @@ class SendFragment : Fragment(R.layout.fragment_send) {
                 }
             }
             max.onSuccess { spendable ->
-                val fee = parsePhxToAtoms(feeInput.text.toString()) ?: 0L
-                val value = spendable - fee
+                val value = spendable - feeAtoms()
                 if (value > 0) amountInput.setText(formatPhx(value))
             }.onFailure { error ->
                 Snackbar.make(requireView(), error.message ?: getString(R.string.send_failed), Snackbar.LENGTH_LONG).show()
@@ -100,7 +109,6 @@ class SendFragment : Fragment(R.layout.fragment_send) {
     private fun review() {
         destinationLayout.error = null
         amountLayout.error = null
-        feeLayout.error = null
 
         val destination = destinationInput.text.toString().trim()
         val amount = parsePhxToAtoms(amountInput.text.toString())
@@ -108,11 +116,7 @@ class SendFragment : Fragment(R.layout.fragment_send) {
             amountLayout.error = getString(R.string.send_invalid_amount)
             return
         }
-        val fee = parsePhxToAtoms(feeInput.text.toString())
-        if (fee == null || fee <= 0) {
-            feeLayout.error = getString(R.string.send_invalid_fee)
-            return
-        }
+        val fee = feeAtoms()
         val destinationScript = try {
             Address.scriptPubkey(config.network, destination)
         } catch (e: Exception) {
