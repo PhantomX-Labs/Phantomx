@@ -3,8 +3,10 @@
     <string name="app_name">PhantomX Wallet</string>
     <string name="foundation_subtitle">Light-client foundation</string>
     <string name="status_rpc_disconnected">RPC: not connected</string>
+    <string name="status_connecting">RPC: connecting…</string>
+    <string name="status_connected">RPC: connected — height %1$d, peers %2$d</string>
+    <string name="status_rpc_error">RPC: %1$s</string>
     <string name="status_no_wallet">No wallet</string>
-    <string name="status_network">Network: %1$s</string>
 
     <string name="onboarding_title">Welcome to PhantomX Wallet</string>
     <string name="onboarding_subtitle">Create a new wallet or import an existing backup. Your keys stay on this device.</string>
@@ -19,4 +21,12 @@
     <string name="onboarding_import_hint">64-byte secret hex (128 characters)</string>
     <string name="onboarding_import_action">Import wallet</string>
     <string name="onboarding_import_failed">Import failed</string>
+
+    <string name="settings_title">Settings</string>
+    <string name="settings_node_url">Node RPC URL</string>
+    <string name="settings_rpc_token">RPC token</string>
+    <string name="settings_network">Network</string>
+    <string name="settings_save">Save</string>
+    <string name="settings_saved">Settings saved</string>
+    <string name="settings_invalid_url">URL must start with http:// or https://</string>
 </resources>
