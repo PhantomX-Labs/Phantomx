@@ -430,6 +430,63 @@ PHX_TEST(anti_sybil_local_audit_chain_required_and_tamper_rejected) {
   { std::error_code ec; fs::remove_all(tmp, ec); }
 }
 
+PHX_TEST(anti_sybil_asn_csv_offline_lookup_and_cap) {
+  namespace fs = std::filesystem;
+  const auto tmp = fs::temp_directory_path() / "phx_anti_sybil_asn";
+  { std::error_code ec; fs::remove_all(tmp, ec); }
+  fs::create_directories(tmp);
+  const auto csv = (tmp / "asn.csv").string();
+  {
+    std::ofstream out(csv);
+    out << "start_ip,end_ip,asn\n"
+        << "10.0.0.0,10.0.255.255,64500\n"
+        << "192.168.1.0,192.168.1.255,AS64501\n";
+  }
+
+  phantomx::poi::AntiSybilConfig cfg;
+  cfg.asn_enabled = true;
+  cfg.asn_db_path = csv;
+  cfg.max_nodes_per_asn = 1;
+  phantomx::poi::AntiSybilRegistry reg(cfg);
+  PHX_EXPECT(reg.load_asn_db().ok());
+  PHX_EXPECT(reg.asn_for_ip("10.0.3.4") == 64500u);
+  PHX_EXPECT(reg.asn_for_ip("192.168.1.7:3000") == 64501u);
+  PHX_EXPECT(reg.asn_for_ip("10.1.0.1") == 0u);
+  PHX_EXPECT(reg.asn_for_ip("not-an-ip") == 0u);
+
+  // Same ASN but different /24: the ASN cap still applies.
+  phantomx::poi::SimpleParticipant a;
+  a.node_key = "a"; a.operator_key = "op-a"; a.network_endpoint = "10.0.0.1:0"; a.registered_at = 1;
+  PHX_EXPECT(reg.register_simple(a, 1).ok());
+  phantomx::poi::SimpleParticipant b;
+  b.node_key = "b"; b.operator_key = "op-b"; b.network_endpoint = "10.0.5.1:0"; b.registered_at = 1;
+  PHX_EXPECT(!reg.register_simple(b, 1).ok());
+
+  // Disabled: a missing path is ignored and lookups are unknown.
+  phantomx::poi::AntiSybilConfig off;
+  off.asn_enabled = false;
+  off.asn_db_path = "/nonexistent/asn.csv";
+  phantomx::poi::AntiSybilRegistry reg2(off);
+  PHX_EXPECT(reg2.load_asn_db().ok());
+  PHX_EXPECT(reg2.asn_for_ip("10.0.0.1") == 0u);
+
+  // Enabled but missing file: fail closed.
+  phantomx::poi::AntiSybilConfig missing = cfg;
+  missing.asn_db_path = "/nonexistent/asn.csv";
+  phantomx::poi::AntiSybilRegistry reg3(missing);
+  PHX_EXPECT(!reg3.load_asn_db().ok());
+
+  // Overlapping ranges are rejected.
+  const auto overlap = (tmp / "overlap.csv").string();
+  { std::ofstream out(overlap); out << "10.0.0.0,10.0.0.255,64500\n10.0.0.128,10.0.1.255,64501\n"; }
+  phantomx::poi::AntiSybilConfig bad = cfg;
+  bad.asn_db_path = overlap;
+  phantomx::poi::AntiSybilRegistry reg4(bad);
+  PHX_EXPECT(!reg4.load_asn_db().ok());
+
+  { std::error_code ec; fs::remove_all(tmp, ec); }
+}
+
 PHX_TEST(anti_sybil_audit_snapshot_tamper_rejected) {
   phantomx::poi::AntiSybilRegistry reg;
   phantomx::poi::AntiSybilAuditEvent ev;

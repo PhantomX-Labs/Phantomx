@@ -418,6 +418,9 @@ int main(int argc, char* argv[]) {
   anti_sybil_cfg.audit_state_path = cfg_or("anti_sybil.audit_state_path", (datadir / "anti_sybil_audit_state.json").string());
   anti_sybil_cfg.local_audit_required = cfg_bool("anti_sybil.local_audit_required", false);
   anti_sybil_cfg.local_audit_path = cfg_or("anti_sybil.local_audit_path", (datadir / "anti_sybil_audit_chain.jsonl").string());
+  anti_sybil_cfg.asn_enabled = cfg_bool("anti_sybil.asn_enabled", false);
+  anti_sybil_cfg.asn_db_path = cfg_or("anti_sybil.asn_db_path", "");
+  try { anti_sybil_cfg.max_nodes_per_asn = std::max<std::size_t>(0, static_cast<std::size_t>(std::stoull(cfg_or("anti_sybil.max_nodes_per_asn", "0")))); } catch (...) { anti_sybil_cfg.max_nodes_per_asn = 0; }
   try { anti_sybil_cfg.audit_flush_interval_ms = std::max<std::uint64_t>(100, std::stoull(cfg_or("anti_sybil.audit_flush_interval_ms", "1000"))); } catch (...) {}
   try { anti_sybil_cfg.audit_max_retry_ms = std::max<std::uint64_t>(1000, std::stoull(cfg_or("anti_sybil.audit_max_retry_ms", "60000"))); } catch (...) {}
   try { anti_sybil_cfg.audit_spool_max_events = std::max<std::size_t>(100, static_cast<std::size_t>(std::stoull(cfg_or("anti_sybil.audit_spool_max_events", "100000")))); } catch (...) {}
@@ -484,6 +487,16 @@ int main(int argc, char* argv[]) {
     }
     if (anti_sybil_cfg.local_audit_required) {
       logger.info("anti_sybil_local_audit_ready", {{"path", anti_sybil_cfg.local_audit_path}});
+    }
+  }
+  {
+    auto ar = anti_sybil_registry.load_asn_db();
+    if (!ar.ok()) {
+      logger.error("anti_sybil_asn_db_failed", {{"error", ar.error().to_string()}});
+      return 1; // enabled ASN DB must be valid; unknown IPs are still allowed
+    }
+    if (anti_sybil_cfg.asn_enabled) {
+      logger.info("anti_sybil_asn_db_loaded", {{"path", anti_sybil_cfg.asn_db_path}});
     }
   }
   {

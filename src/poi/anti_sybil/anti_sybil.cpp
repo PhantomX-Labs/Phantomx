@@ -181,6 +181,17 @@ std::string host_from_endpoint(const std::string& endpoint) {
 }
 }  // namespace
 
+namespace {
+// Converts an IPv4 host string to a host-order integer. Returns 0 for
+// non-IPv4/unknown hosts, which the ASN lookup treats as "unknown".
+std::uint32_t ipv4_host_to_u32(const std::string& host) {
+  std::array<std::uint8_t, 4> v4{};
+  if (!parse_ipv4_host(lower_ascii(host), v4)) return 0;
+  return (static_cast<std::uint32_t>(v4[0]) << 24) | (static_cast<std::uint32_t>(v4[1]) << 16) |
+         (static_cast<std::uint32_t>(v4[2]) << 8) | static_cast<std::uint32_t>(v4[3]);
+}
+}  // namespace
+
 std::string AntiSybilRegistry::endpoint_prefix(const std::string& endpoint) {
   // Endpoint/network prefix is a diversity signal only; it is NOT identity.
   // IPv4 is grouped by /24, IPv6 (including IPv4-mapped) by /64. Normalizing
@@ -224,6 +235,88 @@ std::string AntiSybilRegistry::endpoint_prefix(const std::string& endpoint) {
 }
 
 std::string AntiSybilRegistry::pubkey_hex(const std::array<std::uint8_t, 32>& pk) { return hex_key(pk); }
+
+Result<void> AntiSybilRegistry::load_asn_db() {
+  asn_ranges_.clear();
+  if (!cfg_.asn_enabled) return Result<void>{};
+  if (cfg_.asn_db_path.empty()) {
+    return MakeError(ErrorCode::kInvalidArgument,
+                     "anti_sybil.asn_db_path is required when ASN is enabled");
+  }
+  std::ifstream in(cfg_.asn_db_path);
+  if (!in) {
+    return MakeError(ErrorCode::kInvalidArgument, "ASN database not found: " + cfg_.asn_db_path);
+  }
+  std::string line;
+  std::size_t lineno = 0;
+  while (std::getline(in, line)) {
+    ++lineno;
+    const auto trimmed = trim_ascii(line);
+    if (trimmed.empty() || trimmed.front() == '#') continue;
+    std::vector<std::string> parts;
+    std::size_t start = 0;
+    while (start <= trimmed.size()) {
+      const auto comma = trimmed.find(',', start);
+      auto item = trimmed.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+      parts.push_back(trim_ascii(item));
+      if (comma == std::string::npos) break;
+      start = comma + 1;
+    }
+    if (parts.size() < 3) {
+      return MakeError(ErrorCode::kInvalidArgument,
+                       "ASN CSV line " + std::to_string(lineno) + " needs start_ip,end_ip,asn");
+    }
+    const std::uint32_t range_start = ipv4_host_to_u32(parts[0]);
+    const std::uint32_t range_end = ipv4_host_to_u32(parts[1]);
+    if (range_start == 0 || range_end == 0) {
+      // Header row (e.g. start_ip,end_ip,asn) is allowed only as line 1.
+      if (lineno == 1) continue;
+      return MakeError(ErrorCode::kInvalidArgument,
+                       "ASN CSV line " + std::to_string(lineno) + " has an invalid IPv4 address");
+    }
+    if (range_start > range_end) {
+      return MakeError(ErrorCode::kInvalidArgument,
+                       "ASN CSV line " + std::to_string(lineno) + " has start_ip > end_ip");
+    }
+    std::string asn_text = parts[2];
+    if (asn_text.size() >= 2 && (asn_text[0] == 'A' || asn_text[0] == 'a') &&
+        (asn_text[1] == 'S' || asn_text[1] == 's')) {
+      asn_text = asn_text.substr(2);
+    }
+    std::uint32_t asn = 0;
+    try {
+      asn = static_cast<std::uint32_t>(std::stoul(asn_text));
+    } catch (...) {
+      return MakeError(ErrorCode::kInvalidArgument,
+                       "ASN CSV line " + std::to_string(lineno) + " has an invalid ASN");
+    }
+    if (asn == 0) {
+      return MakeError(ErrorCode::kInvalidArgument,
+                       "ASN CSV line " + std::to_string(lineno) + " has ASN 0");
+    }
+    asn_ranges_.push_back(AsnRange{range_start, range_end, asn});
+  }
+  std::sort(asn_ranges_.begin(), asn_ranges_.end(),
+            [](const AsnRange& a, const AsnRange& b) { return a.start < b.start; });
+  for (std::size_t i = 1; i < asn_ranges_.size(); ++i) {
+    if (asn_ranges_[i - 1].end >= asn_ranges_[i].start) {
+      return MakeError(ErrorCode::kInvalidArgument, "ASN CSV contains overlapping ranges");
+    }
+  }
+  return Result<void>{};
+}
+
+std::uint32_t AntiSybilRegistry::asn_for_ip(const std::string& ip) const {
+  if (!cfg_.asn_enabled || asn_ranges_.empty()) return 0;
+  const std::uint32_t value = ipv4_host_to_u32(host_from_endpoint(ip));
+  if (value == 0) return 0;
+  auto it = std::upper_bound(
+      asn_ranges_.begin(), asn_ranges_.end(), value,
+      [](std::uint32_t v, const AsnRange& r) { return v < r.start; });
+  if (it == asn_ranges_.begin()) return 0;
+  --it;
+  return value <= it->end ? it->asn : 0;
+}
 
 Result<void> AntiSybilRegistry::register_identity(const NodeIdentity& id, std::uint64_t now) {
   if (!verify_identity(id)) return MakeError(ErrorCode::kInvalidArgument, "invalid identity signature");
@@ -529,6 +622,20 @@ Result<void> AntiSybilRegistry::register_simple(const SimpleParticipant& p, std:
     }
   }
 
+  // Offline ASN grouping (local CSV). Unknown ASN never rejects by itself.
+  if (cfg_.asn_enabled && cfg_.max_nodes_per_asn > 0) {
+    const auto asn = asn_for_ip(p.network_endpoint);
+    if (asn != 0) {
+      std::size_t asn_count = 0;
+      for (const auto& [_, r] : simple_records_) {
+        if (asn_for_ip(r.participant.network_endpoint) == asn) ++asn_count;
+      }
+      if (asn_count >= cfg_.max_nodes_per_asn) {
+        return MakeError(ErrorCode::kForbidden, "ASN node cap exceeded");
+      }
+    }
+  }
+
   SimpleRecord rec;
   rec.participant = p;
   rec.participant.registered_at = p.registered_at ? p.registered_at : now;
@@ -545,7 +652,9 @@ AntiSybilAssessment AntiSybilRegistry::assess_simple(const SimpleParticipant& p,
   std::size_t same_endpoint_prefix = 0;
   std::size_t same_wallet = 0;
   std::size_t recent_endpoint_regs = 0;
+  std::size_t same_asn = 0;
   const auto prefix = endpoint_prefix(p.network_endpoint);
+  const auto asn = asn_for_ip(p.network_endpoint);
   for (const auto& [k, r] : simple_records_) {
     if (k == p.node_key) continue;
     if (!p.operator_key.empty() && r.participant.operator_key == p.operator_key) ++same_operator;
@@ -556,6 +665,7 @@ AntiSybilAssessment AntiSybilRegistry::assess_simple(const SimpleParticipant& p,
       }
     }
     if (!p.wallet_address.empty() && !r.participant.wallet_address.empty() && r.participant.wallet_address == p.wallet_address) ++same_wallet;
+    if (asn != 0 && asn_for_ip(r.participant.network_endpoint) == asn) ++same_asn;
   }
   if (cfg_.enforce_operator_cap && same_operator + 1 > cfg_.max_nodes_per_operator) {
     a.signals.push_back({"operator_cap", "too many nodes for operator", 80});
@@ -570,6 +680,13 @@ AntiSybilAssessment AntiSybilRegistry::assess_simple(const SimpleParticipant& p,
     a.signals.push_back({"wallet_cap", "too many nodes for wallet address", 75});
   } else if (same_wallet > 0) {
     a.signals.push_back({"wallet_reuse", "wallet address reused across nodes (signal)", 35});
+  }
+  if (cfg_.asn_enabled && asn != 0) {
+    if (cfg_.max_nodes_per_asn > 0 && same_asn + 1 > cfg_.max_nodes_per_asn) {
+      a.signals.push_back({"asn_cap", "too many nodes from the same ASN", 70});
+    } else if (same_asn > 0) {
+      a.signals.push_back({"asn_cluster", "multiple nodes share an ASN (signal)", 25});
+    }
   }
   if (cfg_.enforce_collusion_signals) {
     if (!p.operator_key.empty() && same_operator + 1 > cfg_.collusion_operator_cluster_max) {

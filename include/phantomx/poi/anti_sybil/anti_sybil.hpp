@@ -136,6 +136,13 @@ struct AntiSybilConfig {
   // tampering, truncation, or divergence from the registry snapshot.
   bool local_audit_required = false;
   std::string local_audit_path;
+
+  // Offline ASN database (local CSV, no network API). Default off. When
+  // enabled, a missing/invalid file fails closed; unknown addresses are not
+  // rejected on their own.
+  bool asn_enabled = false;
+  std::string asn_db_path;
+  std::size_t max_nodes_per_asn = 0; // 0 = signal only, no cap
 };
 
 struct SimpleParticipant {
@@ -204,6 +211,9 @@ class AntiSybilRegistry {
   // Verifies the local audit chain (if any) and prepares it for appends.
   // Must be called after restore_json and before serving RPC.
   [[nodiscard]] Result<void> configure_local_audit();
+  // Loads the optional offline ASN CSV (IPv4 ranges). No network access.
+  [[nodiscard]] Result<void> load_asn_db();
+  [[nodiscard]] std::uint32_t asn_for_ip(const std::string& ip) const;
 
   [[nodiscard]] std::size_t size() const noexcept { return records_.size() + simple_records_.size(); }
   [[nodiscard]] const AntiSybilConfig& config() const noexcept { return cfg_; }
@@ -236,6 +246,12 @@ class AntiSybilRegistry {
   bool local_audit_configured_ = false;
   std::uint64_t local_audit_last_seq_ = 0;
   std::string local_audit_last_hash_;
+  struct AsnRange {
+    std::uint32_t start = 0;
+    std::uint32_t end = 0;
+    std::uint32_t asn = 0;
+  };
+  std::vector<AsnRange> asn_ranges_;
 };
 
 [[nodiscard]] bool evidence_fresh(std::uint64_t evidence_timestamp, std::uint64_t now, std::uint64_t max_age_seconds);
