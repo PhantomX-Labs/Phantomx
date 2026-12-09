@@ -9,6 +9,7 @@
 
     <string name="nav_overview">Overview</string>
     <string name="nav_receive">Receive</string>
+    <string name="nav_send">Send</string>
     <string name="nav_history">History</string>
     <string name="common_refresh">Refresh</string>
     <string name="common_copy_address">Copy address</string>
@@ -28,6 +29,28 @@
     <string name="history_confirmed">%1$d confirmations</string>
     <string name="history_meta">%1$s · %2$s…</string>
     <string name="history_count">%1$d transactions</string>
+
+    <string name="send_title">Send</string>
+    <string name="send_destination_hint">Destination address</string>
+    <string name="send_scan">Scan QR code</string>
+    <string name="send_scan_prompt">Scan a PhantomX address</string>
+    <string name="send_amount_hint">Amount (PHX)</string>
+    <string name="send_fee_hint">Fee (PHX)</string>
+    <string name="send_fee_default">0.001</string>
+    <string name="send_action">Send</string>
+    <string name="send_invalid_address">Invalid destination address for this network</string>
+    <string name="send_invalid_amount">Invalid amount</string>
+    <string name="send_invalid_fee">Invalid fee</string>
+    <string name="send_no_wallet">No wallet available</string>
+    <string name="send_preparing">Preparing transaction…</string>
+    <string name="send_summary">%1$s PHX + %2$s PHX fee to %3$s…</string>
+    <string name="send_confirm_title">Confirm send</string>
+    <string name="send_confirm_message">Send %1$s PHX (fee %2$s PHX) to\n%3$s?</string>
+    <string name="send_confirm_action">Confirm</string>
+    <string name="send_cancel">Cancel</string>
+    <string name="send_submitting">Submitting…</string>
+    <string name="send_submitted">Submitted: %1$s</string>
+    <string name="send_failed">Send failed</string>
 
     <string name="onboarding_title">Welcome to PhantomX Wallet</string>
     <string name="onboarding_subtitle">Create a new wallet or import an existing backup. Your keys stay on this device.</string>
