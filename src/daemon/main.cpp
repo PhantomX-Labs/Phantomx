@@ -452,6 +452,12 @@ int main(int argc, char* argv[]) {
       logger.error("security_config_rejected", {{"reason", "production requires all anti-sybil cap/collusion enforcement flags enabled"}});
       return 1;
     }
+    const char* wallet_pass = std::getenv("PHANTOMX_WALLET_PASSPHRASE");
+    const char* wallet_pass_file = std::getenv("PHANTOMX_WALLET_PASSPHRASE_FILE");
+    if ((!wallet_pass || !*wallet_pass) && (!wallet_pass_file || !*wallet_pass_file)) {
+      logger.error("security_config_rejected", {{"reason", "production requires an encrypted wallet keystore passphrase (PHANTOMX_WALLET_PASSPHRASE or PHANTOMX_WALLET_PASSPHRASE_FILE)"}});
+      return 1;
+    }
     const char* admin_env = std::getenv("PHANTOMX_ADMIN_TOKEN");
     const std::string admin_cfg = cfg_or("rpc.admin_token", "");
     if ((!admin_env || !*admin_env) && admin_cfg.empty()) {

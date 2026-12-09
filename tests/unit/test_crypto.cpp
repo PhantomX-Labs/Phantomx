@@ -1,3 +1,6 @@
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -97,6 +100,68 @@ PHX_TEST(crypto_random_bytes_basic) {
   PHX_EXPECT(r1.ok() && r2.ok());
   // Extremely unlikely to be equal; this is a basic sanity check, not a randomness proof.
   PHX_EXPECT(a != b);
+}
+
+PHX_TEST(keystore_encrypted_at_rest_roundtrip_and_tamper) {
+  phantomx::wallet::Keystore ks;
+  PHX_EXPECT(ks.generate(phantomx::crypto::KeyRole::kWalletSigning).ok());
+  const auto path = std::filesystem::temp_directory_path() / "phantomx-keystore-enc-test.keys";
+  std::filesystem::remove(path);
+
+  const std::string pass = "correct horse battery staple";
+  setenv("PHANTOMX_WALLET_PASSPHRASE", pass.c_str(), 1);
+  PHX_EXPECT(ks.save(path).ok());
+  std::string content;
+  {
+    std::ifstream in(path, std::ios::binary);
+    content.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  }
+  PHX_EXPECT(content.find("ciphertext=") != std::string::npos);
+  const auto kp = ks.get(phantomx::crypto::KeyRole::kWalletSigning);
+  PHX_EXPECT(kp.has_value());
+  if (kp.has_value()) {
+    const auto secret_hex = phantomx::crypto::serialize_secret_key_hex(kp->sec);
+    PHX_EXPECT(content.find(secret_hex) == std::string::npos);
+  }
+
+  auto loaded = phantomx::wallet::Keystore::load(path);
+  PHX_EXPECT(loaded.ok());
+  if (loaded.ok() && kp.has_value()) {
+    auto k2 = loaded.value().get(phantomx::crypto::KeyRole::kWalletSigning);
+    PHX_EXPECT(k2.has_value());
+    if (k2.has_value()) {
+      PHX_EXPECT(phantomx::crypto::serialize_public_key_hex(kp->pub) ==
+                 phantomx::crypto::serialize_public_key_hex(k2->pub));
+    }
+  }
+
+  // Wrong passphrase is rejected (authenticated encryption).
+  setenv("PHANTOMX_WALLET_PASSPHRASE", "wrong passphrase", 1);
+  PHX_EXPECT(!phantomx::wallet::Keystore::load(path).ok());
+
+  // Tampered ciphertext is rejected.
+  setenv("PHANTOMX_WALLET_PASSPHRASE", pass.c_str(), 1);
+  {
+    const auto pos = content.find("ciphertext=");
+    PHX_EXPECT(pos != std::string::npos);
+    if (pos != std::string::npos) {
+      const auto hex_pos = pos + std::string("ciphertext=").size();
+      content[hex_pos] = content[hex_pos] == 'a' ? 'b' : 'a';
+    }
+    std::ofstream out(path, std::ios::trunc);
+    out << content;
+  }
+  PHX_EXPECT(!phantomx::wallet::Keystore::load(path).ok());
+
+  // Missing passphrase is rejected for an encrypted keystore.
+  unsetenv("PHANTOMX_WALLET_PASSPHRASE");
+  PHX_EXPECT(!phantomx::wallet::Keystore::load(path).ok());
+
+  // Legacy plaintext keystores still load when no passphrase is configured.
+  PHX_EXPECT(ks.save(path).ok());
+  auto plain = phantomx::wallet::Keystore::load(path);
+  PHX_EXPECT(plain.ok());
+  std::filesystem::remove(path);
 }
 
 PHX_TEST(keystore_generate_save_load) {
