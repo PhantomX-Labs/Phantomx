@@ -170,6 +170,7 @@ add_library(phantomx_common
   src/consensus/bft_config.cpp
   src/consensus/slot_allocation.cpp
   src/consensus/pool_only.cpp
+  src/consensus/cpu_mining.cpp
   src/consensus/checkpoint.cpp
   src/consensus/pow.cpp
   src/consensus/chainwork.cpp
@@ -185,6 +186,7 @@ add_library(phantomx_common
   src/utxo/validation.cpp
   src/utxo/mempool.cpp
   src/utxo/tx_builder.cpp
+  third_party/phr-256-yp/phr_yp.cpp
 )
 
 add_library(PhantomX::common ALIAS phantomx_common)
@@ -193,6 +195,8 @@ target_include_directories(phantomx_common
   PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/phr-256-yp
 )
 
 target_compile_features(phantomx_common PUBLIC cxx_std_20)

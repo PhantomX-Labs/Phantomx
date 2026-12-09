@@ -44,6 +44,7 @@
 #include "phantomx/consensus/pow.hpp"
 #include "phantomx/consensus/slot_allocation.hpp"
 #include "phantomx/consensus/pool_only.hpp"
+#include "phantomx/consensus/cpu_mining.hpp"
 #include "phantomx/poi/anti_sybil/anti_sybil.hpp"
 #include "phantomx/poi/challenge/challenge.hpp"
 #include "phantomx/poi/score.hpp"
@@ -3899,7 +3900,7 @@ Result<void> register_node_rpc_handlers(RpcServer& server, blockchain::ChainData
 
     for (std::uint32_t nonce = 0;; ++nonce) {
       block.header.nonce = nonce;
-      const auto h = block_hash(block.header);
+      const auto h = phantomx::consensus::pow_hash(block.header, network, block.header.height);
       if (phantomx::consensus::check_proof_of_work(h, block.header.bits)) break;
       if (nonce == 0xFFFFFFFFu) return MakeError(ErrorCode::kInternalError, "nonce exhausted");
     }

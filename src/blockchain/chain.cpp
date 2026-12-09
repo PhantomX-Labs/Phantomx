@@ -25,6 +25,8 @@
 #include "phantomx/utxo/commitment.hpp"
 #include "phantomx/utxo/validation.hpp"
 #include "phantomx/consensus/pool_only.hpp"
+#include "phantomx/consensus/cpu_mining.hpp"
+#include "phantomx/consensus/pow.hpp"
 #include "phantomx/primitives/bech32m.hpp"
 #include "phantomx/rewards/rewards.hpp"
 
@@ -94,6 +96,42 @@ Result<BlockUndoData> decode_undo(std::span<const std::uint8_t> bytes) {
     undo.spent.push_back(std::move(e));
   }
   return undo;
+}
+
+// Expected compact bits for a CPU-mined block. Fixed bits on regtest; simple
+// deterministic retarget on public networks (window-based, clamped both ways).
+Result<std::uint32_t> expected_cpu_bits(const ChainDatabase& chain, const BlockHeader& header,
+                                       const consensus::CpuMiningParams& cpu) {
+  if (cpu.retarget_window == 0) return cpu.initial_bits;
+  const std::uint64_t height = header.height;
+  if (height < cpu.activation_height + cpu.retarget_window) return cpu.initial_bits;
+  auto parent_block = chain.read_block(header.prev_hash);
+  if (!parent_block.ok()) return parent_block.error();
+  const std::uint64_t next = height + 1;
+  if (next % cpu.retarget_window != 0) return parent_block.value().header.bits;
+  auto parent_idx = chain.get_block_index(header.prev_hash);
+  if (!parent_idx.ok()) return parent_idx.error();
+  if (!parent_idx.value().has_value()) {
+    return MakeError(ErrorCode::kInvalidArgument, "retarget parent index missing");
+  }
+  const std::uint64_t old_height = height - cpu.retarget_window;
+  auto old_hash = chain.get_hash_by_height(static_cast<std::uint32_t>(old_height));
+  if (!old_hash.ok()) return old_hash.error();
+  if (!old_hash.value().has_value()) {
+    return MakeError(ErrorCode::kInvalidArgument, "retarget window block missing");
+  }
+  auto old_idx = chain.get_block_index(*old_hash.value());
+  if (!old_idx.ok()) return old_idx.error();
+  if (!old_idx.value().has_value()) {
+    return MakeError(ErrorCode::kInvalidArgument, "retarget window index missing");
+  }
+  const std::uint64_t parent_ts = parent_idx.value()->timestamp;
+  const std::uint64_t old_ts = old_idx.value()->timestamp;
+  const std::uint64_t actual = parent_ts > old_ts ? parent_ts - old_ts : 0;
+  const std::uint64_t expected =
+      cpu.retarget_window * phantomx::target_block_time_seconds(cpu.network);
+  return consensus::retarget_bits(parent_block.value().header.bits, actual, expected,
+                                  cpu.max_adjust_factor);
 }
 
 }  // namespace
@@ -788,8 +826,19 @@ Result<void> ChainDatabase::validate_block_structure(const Block& block) const {
   const auto mr = merkle_root(std::move(txids));
   if (mr != block.header.merkle_root) return MakeError(ErrorCode::kInvalidArgument, "bad_merkle");
 
-  // R0/R1/R3: pool-only consensus enforcement after activation (self-contained).
-  if (consensus::pool_only_active(network_, block.header.height)) {
+  // CPU mining consensus (after activation): PHR-256-YP PoW over the header
+  // with deterministic expected bits. Block identity stays SHA-256d.
+  if (consensus::cpu_mining_active(network_, block.header.height)) {
+    const auto cpu = consensus::cpu_mining_params(network_);
+    auto expected = expected_cpu_bits(*this, block.header, cpu);
+    if (!expected.ok()) return expected.error();
+    if (block.header.bits != expected.value()) {
+      return MakeError(ErrorCode::kInvalidArgument, "bad_bits");
+    }
+    if (!consensus::cpu_pow_meets_target(block.header, network_, block.header.height)) {
+      return MakeError(ErrorCode::kInvalidArgument, "bad_pow");
+    }
+  } else if (consensus::pool_only_active(network_, block.header.height)) {
     if (block.header.bits != consensus::kPoolOnlyBits) {
       return MakeError(ErrorCode::kInvalidArgument, "bad_bits");
     }
